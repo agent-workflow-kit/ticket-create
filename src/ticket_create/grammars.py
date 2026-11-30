@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import re
+import unicodedata
 from collections.abc import Callable
 
 from .config import valid_type_name
@@ -92,8 +93,17 @@ def assign(value: str) -> str:
     raise argparse.ArgumentTypeError("not a valid assignee")
 
 
+# Beyond the schema pattern: surrogates, private use, unassigned, format and line/paragraph
+# separators (the sanitizer's replaced categories), checked in code because the pattern is pinned.
+_BOARD_REJECTED_CATEGORIES = frozenset({"Cs", "Co", "Cn", "Cf", "Zl", "Zp"})
+
+
 def board(value: str) -> str:
-    if not 1 <= len(value) <= BOARD_MAX or not re.fullmatch(BOARD, value):
+    if (
+        not 1 <= len(value) <= BOARD_MAX
+        or not re.fullmatch(BOARD, value)
+        or any(unicodedata.category(ch) in _BOARD_REJECTED_CATEGORIES for ch in value)
+    ):
         raise argparse.ArgumentTypeError("not a valid board id or name")
     return value
 

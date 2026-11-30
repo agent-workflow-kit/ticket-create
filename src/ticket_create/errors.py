@@ -108,6 +108,41 @@ MAX_MESSAGE = 4096  # schemas/defs.json: error_body.message maxLength
 # "run create again (same key)").
 RETRYABLE = frozenset({"unavailable", "outcome_unknown"})
 
+# details members that are plain strings, with the schema's maxLength (None: no cap here).
+_STRING_DETAILS: Mapping[str, int | None] = {
+    "config_key": 256,
+    "hook_stderr": 4096,
+    "minimum": 64,
+    "install": 256,
+    "existing_key": None,
+    "key": None,
+    "hook": None,
+    "step": None,
+}
+_MAPPING_DETAILS = frozenset({"plan", "attempt", "lower_error"})
+_TOOLS = frozenset({"ticketctl", "agent-spawn", "claude-session", "wtctl"})
+MAX_CANDIDATE = 256  # schemas/defs.json: error_details.candidates items maxLength
+MAX_FOUND = 64
+
+
+def _check_details(details: Mapping[str, Any]) -> None:
+    """The value types of ``schemas/defs.json`` ``error_details`` (a programming error if wrong)."""
+    for key, value in details.items():
+        if key == "candidates" or key == "required_fields":
+            ok = isinstance(value, list | tuple) and len(value) <= MAX_CANDIDATES
+            if ok and key == "candidates":
+                ok = all(isinstance(v, str) for v in value)
+        elif key in _STRING_DETAILS:
+            ok = isinstance(value, str)
+        elif key in _MAPPING_DETAILS:
+            ok = isinstance(value, Mapping)
+        elif key == "found":
+            ok = value is None or isinstance(value, str)
+        else:  # tool
+            ok = value in _TOOLS
+        if not ok:
+            raise ValueError(f"details[{key!r}] has a value the schema does not allow")
+
 
 class CliError(Exception):
     """A failure with its exit code, error code, reason and closed ``details``.
@@ -140,12 +175,15 @@ class CliError(Exception):
         extra = set(details or {}) - DETAILS_KEYS
         if extra:
             raise ValueError(f"details keys outside the closed list: {sorted(extra)}")
+        _check_details(details or {})
         super().__init__(message)
         self.code = code
         self.exit_code = exit_code
         self.message = message
         self.reason = reason
         self.details: dict[str, Any] = dict(details or {})
+        if "candidates" in self.details:
+            self.details["candidates"] = list(self.details["candidates"])
         self.draft_id = draft_id
         self.retryable = code in RETRYABLE if retryable is None else retryable
         self.outcome_unknown = (
@@ -193,7 +231,6 @@ def ambiguous_draft(candidates: Sequence[str]) -> CliError:
 
 def error_body(err: CliError, sanitize: Sanitizer) -> dict[str, Any]:
     """The ``error`` member (``schemas/defs.json`` ``error_body``); ``sanitize`` cleans text."""
-    details = {k: _clean(v, sanitize) for k, v in err.details.items()}
     return {
         "code": err.code,
         "message": sanitize(err.message)[:MAX_MESSAGE],
@@ -201,18 +238,35 @@ def error_body(err: CliError, sanitize: Sanitizer) -> dict[str, Any]:
         "retryable": err.retryable,
         "outcome_unknown": err.outcome_unknown,
         "draft_id": err.draft_id,
-        "details": details,
+        "details": _clean_details(err.details, sanitize),
     }
 
 
-def _clean(value: Any, sanitize: Sanitizer) -> Any:
-    """Sanitize every string inside a details value (untrusted provider text lives there)."""
+def _clean_details(details: Mapping[str, Any], sanitize: Sanitizer) -> dict[str, Any]:
+    """Sanitize ``details``, then cut strings to the schema caps (the cap counts what is sent)."""
+    out: dict[str, Any] = {}
+    for key, value in details.items():
+        value = clean(value, sanitize)
+        if key == "candidates":
+            value = [v[:MAX_CANDIDATE] for v in value]
+        elif key == "found" and isinstance(value, str):
+            value = value[:MAX_FOUND]
+        elif _STRING_DETAILS.get(key) is not None:
+            value = value[: _STRING_DETAILS[key]]
+        out[key] = value
+    return out
+
+
+def clean(value: Any, sanitize: Sanitizer) -> Any:
+    """Sanitize every string inside a value, dict keys included (idempotent)."""
     if isinstance(value, str):
         return sanitize(value)
     if isinstance(value, list | tuple):
-        return [_clean(v, sanitize) for v in value]
+        return [clean(v, sanitize) for v in value]
     if isinstance(value, Mapping):
-        return {k: _clean(v, sanitize) for k, v in value.items()}
+        return {
+            (sanitize(k) if isinstance(k, str) else k): clean(v, sanitize) for k, v in value.items()
+        }
     return value
 
 
@@ -220,5 +274,5 @@ def envelope(err: CliError, sanitize: Sanitizer) -> dict[str, Any]:
     """The ``--json`` failure document: the result object with ``error`` or the bare envelope."""
     body = error_body(err, sanitize)
     if err.result is not None:
-        return {**err.result, "error": body}
+        return {**clean(err.result, sanitize), "error": body}
     return {"error": body}

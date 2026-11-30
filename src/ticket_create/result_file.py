@@ -18,8 +18,12 @@ from .sanitize import sanitize
 
 
 def render(document: Mapping[str, Any]) -> str:
-    """One JSON document and a newline (the text ``--json`` prints and the file holds)."""
-    return json.dumps(document, ensure_ascii=False, sort_keys=False) + "\n"
+    """One JSON document and a newline (the text ``--json`` prints and the file holds).
+
+    ASCII only and no NaN or infinity; a document that cannot be rendered raises ``ValueError``
+    (or ``TypeError``), which the caller reports as ``internal``.
+    """
+    return json.dumps(document, ensure_ascii=True, allow_nan=False, sort_keys=False) + "\n"
 
 
 def write_result_file(path: str, document: Mapping[str, Any]) -> bool:
@@ -29,7 +33,7 @@ def write_result_file(path: str, document: Mapping[str, Any]) -> bool:
     class, never the path's contents, and returns False.
     """
     directory = os.path.dirname(path) or "."
-    temp = os.path.join(directory, f".{os.path.basename(path)}.{secrets.token_hex(8)}.tmp")
+    temp = os.path.join(directory, f".tc-{secrets.token_hex(8)}.tmp")  # short: no ENAMETOOLONG
     created = False
     try:
         data = render(document).encode("utf-8")
@@ -41,7 +45,7 @@ def write_result_file(path: str, document: Mapping[str, Any]) -> bool:
             os.fsync(handle.fileno())
         os.replace(temp, path)
         return True
-    except (OSError, ValueError, UnicodeError) as exc:
+    except (OSError, ValueError, TypeError, UnicodeError) as exc:
         reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else type(exc).__name__
         print(
             f"ticket-create: warning: cannot write the result file: {sanitize(reason)}",

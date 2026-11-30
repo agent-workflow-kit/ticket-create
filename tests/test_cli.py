@@ -428,6 +428,7 @@ def test_draft_idea_and_idea_file_conflict(run: Run) -> None:
         ("--type", "Bug"),
         ("--ticket-label", "x"),
         ("--site", "s"),
+        ("--parent", "AB-1"),
     ],
 )
 def test_draft_continue_refuses_seed_and_fixed_fields(run: Run, extra: tuple[str, ...]) -> None:
@@ -577,3 +578,206 @@ def test_result_file_is_a_directory_is_a_warning(run: Run, tmp_path: Path) -> No
     assert sorted(p.name for p in tmp_path.iterdir() if p.name != "home") == [
         "d"
     ]  # no temp file left behind
+
+
+# --- round 1 review ------------------------------------------------------------
+
+
+def _spy_result(monkeypatch: pytest.MonkeyPatch, name: str, result: Any, text: str = "") -> None:
+    from dataclasses import replace
+
+    from ticket_create import commands
+
+    def spy(ctx: Any, args: Any) -> Any:
+        return commands.Outcome(result, text)
+
+    table = tuple(replace(c, run=spy) if c.name == name else c for c in commands.COMMANDS)
+    monkeypatch.setattr("ticket_create.cli.COMMANDS", table)
+
+
+def test_json_output_is_sanitized_ascii_in_values_and_keys(
+    run: Run, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    hostile = "a\u202eb\u2028c\x1bd\ud800e"
+    _spy_result(monkeypatch, "draft", {"title": hostile, hostile: [hostile]})
+    target = tmp_path / "r.json"
+    code, out, _ = run("draft", "--json", "--result-file", str(target))
+    assert code == 0 and out.isascii() and out.endswith("}\n") and not out.endswith("\n\n")
+    doc = json.loads(out)
+    for text in (doc["title"], *doc, *doc[next(k for k in doc if k != "title")]):
+        assert all(c not in text for c in "\u202e\u2028\x1b\ud800")
+    assert "<U+202E>" in doc["title"] and "<U+D800>" in doc["title"]
+    assert target.read_text() == out
+
+
+def test_nan_in_a_result_is_internal_not_a_warning(
+    run: Run, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _spy_result(monkeypatch, "draft", {"n": float("nan")})
+    target = tmp_path / "r.json"
+    code, out, err = run("draft", "--json", "--result-file", str(target))
+    assert code == 1 and err_of(out)["code"] == "internal"
+    assert "warning" not in err
+    assert target.read_text() == out
+
+
+def test_error_result_with_sanitized_and_nan_members(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    from ticket_create import commands
+
+    def plan(ctx: Any, args: Any) -> Any:
+        raise commands.CliError("refused", "x", reason="declined", result={"k\u202e": "v\x1b"})
+
+    table = tuple(replace(c, run=plan) if c.name == "list" else c for c in commands.COMMANDS)
+    monkeypatch.setattr("ticket_create.cli.COMMANDS", table)
+    code, out, _ = run("list", "--json")
+    assert code == 20 and "\\u202e" not in out and "\\u001b" not in out
+    assert json.loads(out)["k<U+202E>"] == "v<U+001B>"
+
+
+class _BrokenOut:
+    def write(self, text: str) -> int:
+        raise BrokenPipeError
+
+    def flush(self) -> None:
+        raise BrokenPipeError
+
+    def fileno(self) -> int:
+        raise OSError("no fd")
+
+
+def test_output_failure_keeps_a_success_exit_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    _spy_result(monkeypatch, "list", {"ok": True}, "done\n")
+    monkeypatch.setattr("sys.stdout", _BrokenOut())
+    assert main(["list", "--json"], human_present=lambda: True) == 0
+    assert main(["list"], human_present=lambda: True) == 0
+
+
+def test_output_failure_keeps_an_error_exit_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sys.stdout", _BrokenOut())
+    monkeypatch.setattr("sys.stderr", _BrokenOut())
+    assert main(["prune", "--json"], human_present=lambda: True) == 1
+    assert main(["prune"], human_present=lambda: True) == 1
+
+
+def test_result_file_is_written_when_the_parse_fails(run: Run, tmp_path: Path) -> None:
+    for form in (["--result-file", str(tmp_path / "a.json")], [f"--result-file={tmp_path}/b.json"]):
+        code, out, _ = run("draft", "--project", "bad", *form, "--json")
+        assert code == 2
+    assert json.loads((tmp_path / "a.json").read_text())["error"]["reason"] == "invalid_argument"
+    assert json.loads((tmp_path / "b.json").read_text())["error"]["reason"] == "invalid_argument"
+
+
+def test_result_file_is_written_when_the_flag_merge_fails(run: Run, tmp_path: Path) -> None:
+    target = tmp_path / "r.json"
+    code, out, _ = run("--verbose", "draft", "--quiet", "--result-file", str(target), "--json")
+    assert code == 2
+    assert json.loads(target.read_text()) == json.loads(out)
+    assert err_of(out)["reason"] == "invalid_combination"
+
+
+def test_result_file_is_written_for_too_many_decision_ids(run: Run, tmp_path: Path) -> None:
+    target = tmp_path / "r.json"
+    argv: list[str] = []
+    for i in range(17):
+        argv += ["--decision-id", f"d{i}"]
+    code, _, _ = run(*argv, "create", ID_A, "--result-file", str(target))
+    assert code == 2
+    assert err_of(target.read_text())["reason"] == "invalid_argument"
+
+
+def test_result_file_prescan_ignores_commands_without_it_and_stops_at_double_dash(
+    run: Run, tmp_path: Path
+) -> None:
+    target = tmp_path / "r.json"
+    assert run("list", "--result-file", str(target), "--json")[0] == 2
+    assert run("create", "--", "--result-file", str(target))[0] == 2
+    assert list(tmp_path.iterdir()) == [] or [p.name for p in tmp_path.iterdir()] == ["home"]
+
+
+def test_json_scan_stops_at_double_dash_and_skips_option_values(run: Run) -> None:
+    code, out, err = run("show", "--", "--json")
+    assert code == 2 and out == "" and "error:" in err
+    code, out, err = run("draft", "--idea", "--json")
+    assert code == 2 and out == "" and "error:" in err
+
+
+@pytest.mark.parametrize(
+    "flag,a,b", [("--config", "x.yaml", "y.yaml"), ("--actor", "human:a", "human:b")]
+)
+def test_conflicting_global_flags_in_two_positions_are_refused(
+    run: Run, flag: str, a: str, b: str
+) -> None:
+    code, out, _ = run(flag, a, "list", flag, b, "--json")
+    assert code == 2 and err_of(out)["reason"] == "invalid_combination"
+
+
+def test_equal_global_flags_in_two_positions_are_fine(
+    run: Run, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("mode: headless\n")
+    seen = _spy_table(monkeypatch, "list")
+    code = run(
+        "--config", str(cfg), "--actor", "auto:a", "list", "--config", str(cfg), "--actor", "auto:a"
+    )[0]
+    assert code == 0 and seen[0].actor == "auto:a" and seen[0].config_path == cfg
+
+
+def test_config_and_actor_in_one_position_each_are_used(
+    run: Run, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("mode: headless\n")
+    seen = _spy_table(monkeypatch, "list")
+    assert run("--actor", "auto:a", "list", "--config", str(cfg))[0] == 0
+    assert run("--config", str(cfg), "list", "--actor", "auto:b")[0] == 0
+    assert (seen[0].actor, seen[0].config_path) == ("auto:a", cfg)
+    assert (seen[1].actor, seen[1].config_path) == ("auto:b", cfg)
+
+
+def test_create_with_auto_actor_and_no_human_is_needs_human(run: Run) -> None:
+    code, out, _ = run("create", ID_A, "--actor", "auto:bot", "--json", human=False)
+    assert code == 13 and err_of(out)["code"] == "needs_human"
+
+
+def test_draft_idea_file_other_than_stdin_is_not_a_stdin_conflict(run: Run) -> None:
+    assert run("draft", "--idea-file", "notes.txt")[0] == 1
+
+
+def test_list_default_limit_is_100(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    from ticket_create import commands
+
+    seen: list[int] = []
+
+    def spy(ctx: Any, args: Any) -> Any:
+        seen.append(args.limit)
+        return commands.Outcome({}, "")
+
+    table = tuple(replace(c, run=spy) if c.name == "list" else c for c in commands.COMMANDS)
+    monkeypatch.setattr("ticket_create.cli.COMMANDS", table)
+    main(["list"], human_present=lambda: True)
+    assert seen == [100]
+
+
+def test_result_file_temp_symlink_is_never_followed(
+    run: Run, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("ticket_create.result_file.secrets.token_hex", lambda n: "f" * 16)
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    os.symlink(victim, tmp_path / ".tc-ffffffffffffffff.tmp")
+    code, _, err = run("draft", "--result-file", str(tmp_path / "r.json"), "--json")
+    assert code == 1 and victim.read_text() == "keep"
+    assert "warning" in err and not (tmp_path / "r.json").exists()
+
+
+def test_result_file_with_a_very_long_basename(run: Run, tmp_path: Path) -> None:
+    target = tmp_path / ("n" * 250)
+    run("draft", "--result-file", str(target), "--json")
+    assert err_of(target.read_text())["code"] == "internal"

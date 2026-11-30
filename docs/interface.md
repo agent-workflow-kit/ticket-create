@@ -35,7 +35,7 @@ Flag grammars: `--project` `^[A-Z][A-Z0-9_]*$`; `--repo` a claude-session repo i
 
 ### Global flags
 
-`--json`, `--config PATH`, `--verbose`, `--quiet`, `--version`, `--actor STRING` (grammar `^(human|auto):[A-Za-z0-9._@-]{1,64}$`; the default is `human:<user>` when a human is present, else `auto:unknown`, where `<user>` is `me.name` normalized to the actor grammar: disallowed characters become `_` and the name is cut to 64 characters) and `--decision-id ID` (repeatable, recorded in the audit and forwarded to every ticketctl write and every agent-spawn launch and resume). `--yes` exists only on `discard` (see below). There is no `--yes` on `create`: nothing makes ticket creation skip the human's answer. `create` exits 2 `human_only` with an `auto:` actor (not with `--dry-run`, which builds its plan as `human:<user>`).
+`--json`, `--config PATH`, `--verbose`, `--quiet`, `--version`, `--actor STRING` (grammar `^(human|auto):[A-Za-z0-9._@-]{1,64}$`; the default is `human:<user>` when a human is present, else `auto:unknown`, where `<user>` is `me.name` normalized to the actor grammar: disallowed characters become `_` and the name is cut to 64 characters) and `--decision-id ID` (repeatable, recorded in the audit and forwarded to every ticketctl write and every agent-spawn launch and resume). `--yes` exists only on `discard` (see below). There is no `--yes` on `create`: nothing makes ticket creation skip the human's answer. `create` exits 2 `human_only` with an `auto:` actor when a human is present (not with `--dry-run`, which builds its plan as `human:<user>`); without a human the exit is 13 `needs_human` first. A global flag may be given before and after the command; for `--config` and `--actor` two different values in the two positions exit 2 `invalid_combination` (equal values are fine).
 
 With `--json`, exit 0 prints the result object; an exit that adopted a run or built a plan prints that one document, the result object with the error as its `error` member; other failures print the envelope of Output by exit code and error envelope. `--result-file PATH` (on `draft` and `create`) holds the same document, written atomically with mode 0600, whatever the exit code, replacing an existing file; a write failure is a warning on stderr and never changes the exit code. It exists for callers whose terminal the interactive session occupies. The member names of the result objects are those of `schemas/cli/`.
 
@@ -243,7 +243,7 @@ Resume flags (all passed every time so safety does not depend on the carried val
 
 ## Create order
 
-`create` is human-only as a whole. `--actor auto:...` exits 2 `human_only` (except with `--dry-run`), the actor passed to ticketctl on every call is `human:<user>`, and the audit records the same actor.
+`create` is human-only as a whole. With a human present, `--actor auto:...` exits 2 `human_only` (except with `--dry-run`); without a human the gate's first step already exited 13 `needs_human`. The actor passed to ticketctl on every call is `human:<user>`, and the audit records the same actor.
 
 ```text
 def create(draft_id, flags):

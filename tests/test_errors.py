@@ -13,6 +13,8 @@ from ticket_create.draft_ids import resolve_all, resolve_draft_id
 from ticket_create.errors import CliError, envelope
 from ticket_create.sanitize import sanitize
 
+from .test_cli import assert_envelope
+
 ROOT = Path(__file__).parent.parent
 DEFS = json.loads((ROOT / "schemas" / "defs.json").read_text())["$defs"]
 INTERFACE = (ROOT / "docs" / "interface.md").read_text()
@@ -105,6 +107,82 @@ def test_retryable_and_outcome_unknown_defaults() -> None:
     unknown = CliError("outcome_unknown", "x")
     assert unknown.retryable and unknown.outcome_unknown
     assert not CliError("draft_not_found", "x").retryable
+
+
+def _make(code: str, **kw: object) -> CliError:
+    reasons = errors.REASONS.get(code, frozenset())
+    reason = sorted(reasons)[0] if reasons else None
+    return CliError(code, "m", reason=reason, **kw)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("code", sorted(errors.EXIT_CODES))
+def test_retryable_flag_per_code(code: str) -> None:
+    assert _make(code).retryable is (code in ("unavailable", "outcome_unknown"))
+    assert _make(code, retryable=True).retryable is True
+    assert _make(code).outcome_unknown is (code == "outcome_unknown")
+
+
+@pytest.mark.parametrize("code", sorted(errors.EXIT_CODES))
+def test_every_code_makes_a_schema_valid_envelope(code: str) -> None:
+    assert_envelope(envelope(_make(code), sanitize))
+
+
+def test_envelope_with_every_details_member_is_schema_valid_and_capped() -> None:
+    err = CliError(
+        "lower_failed",
+        "\x01" * 4096,
+        details={
+            "candidates": ["\x01" * 300] * 3,
+            "config_key": "k" * 300,
+            "hook_stderr": "\x02" * 5000,
+            "tool": "wtctl",
+            "found": None,
+            "minimum": "1.0",
+            "install": "i",
+        },
+    )
+    doc = envelope(err, sanitize)
+    assert len(doc["error"]["message"]) <= 4096
+    assert_envelope(doc)
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        {"candidates": "abc"},
+        {"candidates": [1]},
+        {"candidates": ["x"] * 201},
+        {"config_key": 5},
+        {"hook_stderr": b"x"},
+        {"tool": "other"},
+        {"found": 3},
+        {"plan": []},
+    ],
+)
+def test_details_with_wrong_value_types_are_programming_errors(details: dict) -> None:
+    with pytest.raises(ValueError):
+        CliError("internal", "x", details=details)
+
+
+def test_envelope_error_member_wins_over_the_results_own() -> None:
+    err = CliError("internal", "x", result={"draft": {}, "error": None})
+    assert envelope(err, sanitize)["error"]["code"] == "internal"
+
+
+def test_ambiguous_draft_candidates_are_sorted() -> None:
+    assert errors.ambiguous_draft(["b", "a"]).details["candidates"] == ["a", "b"]
+
+
+@pytest.mark.parametrize("ref", ["ab%def", "ab_def", "ab*def", "ab?def", "ab[def", "ABCDEF"])
+def test_draft_ref_grammar_rejects_pattern_characters_and_uppercase(ref: str) -> None:
+    import argparse
+
+    from ticket_create import grammars
+
+    with pytest.raises(argparse.ArgumentTypeError):
+        grammars.draft_ref(ref)
+    with pytest.raises(CliError):  # and the resolver never treats them as a pattern
+        resolve_draft_id(ref, [A])
 
 
 # --- draft id resolution -------------------------------------------------------

@@ -216,3 +216,31 @@ def test_sequence_number(value: str, ok: bool) -> None:
     else:
         with pytest.raises(argparse.ArgumentTypeError):
             grammars.sequence_number(value)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "a\ud800b",
+        "a\U000e0041b",
+        "a\ue000b",
+        "a\uffffb",
+        "a\u202eb",
+        "a\u200bb",
+        "a\u2028b",
+        "a\u2029b",
+    ],
+)
+def test_board_rejects_surrogates_tags_private_use_noncharacters_and_format_chars(bad: str) -> None:
+    with pytest.raises(argparse.ArgumentTypeError):
+        grammars.board(bad)
+
+
+def test_board_still_accepts_ordinary_text() -> None:
+    assert grammars.board("My Board 1") == "My Board 1"
+
+
+def test_project_length_limit_is_128() -> None:
+    assert grammars.project("A" * 128) == "A" * 128
+    with pytest.raises(argparse.ArgumentTypeError):
+        grammars.project("A" * 129)
