@@ -34,10 +34,11 @@ Rules:
 The lease seam: ``apply`` requires ``check_lease``, a callable run inside the write
 transaction before the row is read. It has no default, so a caller can never skip the
 lease by accident; ``NO_LEASE`` is the explicit no-op for T1, T2 and the tests.
-TODO(#12): the gate (#12, enter) and the commands that create (#36, #37) pass a closure
-that raises ``LeaseLost`` when ``lease.token_matches(conn, draft_id, token)`` is false, so
-every transition is conditional on the lease token and a foreign token changes nothing
-(#37 also needs the freshness check of the lease before T10). ``lease.transaction``
+The gate (``gate.enter``) returns the closure to pass (``Lease.check_token``, which raises
+``LeaseLost`` when ``lease.token_matches(conn, draft_id, token)`` is false), so every
+transition is conditional on the lease token and a foreign token changes nothing. TODO(#37):
+the commands that create run ``Lease.check_fresh`` themselves before T10. T2, T18 and T19
+delete the draft's lease row with the draft. ``lease.transaction``
 opens its own ``BEGIN IMMEDIATE`` and so does ``apply``: they cannot be nested, which is
 why the lease reaches ``apply`` as this closure and not as a surrounding transaction.
 
@@ -403,8 +404,7 @@ def _t2(ctx: _Ctx, *, run_token: str, agent_id: str | None = None) -> Applied:
     if row.run_token != token:
         raise LostRace("the draft belongs to another run")
     if agent_id is None:
-        # TODO(#12): delete the draft's lease row together with the draft.
-        drafts.delete_draft(ctx.conn, ctx.draft_id)
+        _delete_row(ctx)
         return Applied(ctx.tid, row.status, None, True)
     # The launch made an agent record whose teardown failed: keep the row so that
     # `discard` and `prune` retry the teardown.
@@ -763,12 +763,20 @@ def _t17(
 # caller must treat an in-flight create as live.
 
 
+def _delete_row(ctx: _Ctx) -> None:
+    """Delete the draft and its lease row in the transaction (a crashed holder's row too).
+
+    The holder's own later ``Lease.release`` then finds no row and returns False.
+    """
+    drafts.delete_draft(ctx.conn, ctx.draft_id)
+    ctx.conn.execute("DELETE FROM lease WHERE draft_id = ?", (ctx.draft_id,))
+
+
 def _delete(ctx: _Ctx, teardown_failed: bool) -> Applied:
     row = _row(ctx)
     if teardown_failed:  # the row stays so that a later discard or prune retries
         return Applied(ctx.tid, row.status, row, False, refusal="teardown_failed")
-    # TODO(#12): delete the draft's lease row together with the draft.
-    drafts.delete_draft(ctx.conn, ctx.draft_id)
+    _delete_row(ctx)
     return Applied(ctx.tid, row.status, None, True)
 
 
