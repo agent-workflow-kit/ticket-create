@@ -35,9 +35,9 @@ Flag grammars: `--project` `^[A-Z][A-Z0-9_]*$`; `--repo` a claude-session repo i
 
 ### Global flags
 
-`--json`, `--config PATH`, `--verbose`, `--quiet`, `--version`, `--actor STRING` (grammar `^(human|auto):[A-Za-z0-9._@-]{1,64}$`; the default is `human:<user>` when a human is present, else `auto:unknown`, where `<user>` is `me.name` normalized to the actor grammar: disallowed characters become `_` and the name is cut to 64 characters) and `--decision-id ID` (repeatable, recorded in the audit and forwarded to every ticketctl write and every agent-spawn launch and resume). `--yes` exists only on `discard` (see below). There is no `--yes` on `create`: nothing makes ticket creation skip the human's answer. `create` exits 2 `human_only` with an `auto:` actor (not with `--dry-run`, which builds its plan as `human:<user>`).
+`--json`, `--config PATH`, `--verbose`, `--quiet`, `--version`, `--actor STRING` (grammar `^(human|auto):[A-Za-z0-9._@-]{1,64}$`; the default is `human:<user>` when a human is present, else `auto:unknown`, where `<user>` is `me.name` normalized to the actor grammar: disallowed characters become `_` and the name is cut to 64 characters) and `--decision-id ID` (repeatable, recorded in the audit and forwarded to every ticketctl write and every agent-spawn launch and resume). `--yes` exists only on `discard` (see below). There is no `--yes` on `create`: nothing makes ticket creation skip the human's answer. `create` exits 2 `human_only` with an `auto:` actor when a human is present (not with `--dry-run`, which builds its plan as `human:<user>`); without a human the exit is 13 `needs_human` first. A global flag may be given before and after the command; for `--config` and `--actor` two different values in the two positions exit 2 `invalid_combination` (equal values are fine).
 
-With `--json`, exit 0 prints the result object; an exit that adopted a run or built a plan prints that one document, the result object with the error as its `error` member; other failures print the envelope of Output by exit code and error envelope. `--result-file PATH` (on `draft` and `create`) holds the same document, written atomically with mode 0600, whatever the exit code, replacing an existing file; a write failure is a warning on stderr and never changes the exit code. It exists for callers whose terminal the interactive session occupies. The member names of the result objects are those of `schemas/cli/`.
+With `--json`, exit 0 prints the result object; an exit that adopted a run or built a plan prints that one document, the result object with the error as its `error` member; other failures print the envelope of Output by exit code and error envelope. `--result-file PATH` (on `draft` and `create`) holds the same document, written atomically with mode 0600, whatever the exit code, replacing an existing file; a write failure is a warning on stderr and never changes the exit code. It exists for callers whose terminal the interactive session occupies. The member names of the result objects are those of `schemas/cli/`. Every string in a `--json` document and in the result file passes the sanitizer, and `--json` output is ASCII-only JSON (non-ASCII characters are escaped).
 
 ### draft
 
@@ -243,7 +243,7 @@ Resume flags (all passed every time so safety does not depend on the carried val
 
 ## Create order
 
-`create` is human-only as a whole. `--actor auto:...` exits 2 `human_only` (except with `--dry-run`), the actor passed to ticketctl on every call is `human:<user>`, and the audit records the same actor.
+`create` is human-only as a whole. With a human present, `--actor auto:...` exits 2 `human_only` (except with `--dry-run`); without a human the gate's first step already exited 13 `needs_human`. The actor passed to ticketctl on every call is `human:<user>`, and the audit records the same actor.
 
 ```text
 def create(draft_id, flags):
@@ -706,6 +706,8 @@ Agents get `owner=ticket-create`, `draft=<draft_id>` and, when there is a repo, 
 
 All under `~/.local/state/ticket-create/` (`XDG_STATE_HOME` respected), directories mode 0700, files 0600: `state.db` (private SQLite, WAL), `log.jsonl` and `audit.jsonl` (public contracts), `prompts/`, `results/`, `tmp/` (random names, deleted when the call ends; `prune` removes entries older than a day in all three). The state directory, `state.db`, `log.jsonl` and `audit.jsonl` are opened `O_NOFOLLOW` and checked to be owned by the caller.
 
+Conservative clarifications of those rules: a directory or file the caller owns whose mode differs is set to exactly 0700 or 0600 (a mode that locks the caller out, such as 0400 or 0000, is repaired the same way), and missing parent directories are created at 0700 whatever the umask. A foreign owner, a symlink, a FIFO or other non-regular file, an extra hard link, or a non-regular, foreign-owned or hard-linked `-wal`, `-shm` or `-journal` sidecar exits 1 `internal`, as does a corrupt or foreign SQLite file. When another process holds the database and the open does not get it within 5 seconds in total, the open exits 12 `unavailable` with a null `reason`. A relative `HOME` or `XDG_STATE_HOME` is ignored, as for `XDG_CONFIG_HOME`.
+
 ## Audit and log
 
 `audit.jsonl` has one `attempted` record just before each `ticketctl create --yes` and `sprint add --yes` call and an outcome record after it, paired by `attempt_id` (ticket-create's own; `finish` closes every `attempted` record the call opened, with `unknown` when the answer is not known and with `failed` and code `not_sent` when the call was never started), plus one `outcome` record per `draft` run and one per `accept` (no `attempted` record: there was no write call). Fields: `ts`, `actor`, `decision_id` (list), `phase` (`attempted`, `outcome`), `attempt_id`, `action` (`create`, `sprint_add`, `draft`), `target` (`<site>/<project>` or the draft id), `inputs` (`draft_id`, `dedupe_key`, `plan_sha256`, `body_sha256`, `origin`, `overrides` (the closed list of Draft record and statuses), `override_count`, `override_escalation` (null or `ticketctl`), `agent_id`), `result` (`key`, `reused`, `ticketctl_attempt_id`, `outcome`, `code`), `seq`. `result.outcome` is one of `attempted`, `created`, `reused`, `accepted`, `failed`, `unknown`, `done` (sprint), `ready`, `abandoned`. `log.jsonl` records each command with counts and hashes; its events are `command`, `hook_result`, `lower_call`, `session`, `draft_state`, `lease` and `warning`, each written when its thing happens (a command ends, a hook returns, a lower tool call ends, a session outcome is read, a status changes, a lease is acquired, released, taken over, lost or stalled, a warning is raised). Neither file holds the title, body, notes or any model text, and neither holds secrets.
@@ -727,7 +729,7 @@ A missing sibling exits 12 `tool_missing` naming its install command; one below 
 
 ## Upgrades
 
-The state database has a version and only additive migrations; a database newer than the tool exits 12 `schema_newer`. Config keys are added, never repurposed.
+The state database has a version and only additive migrations; a database newer than the tool exits 12 `schema_newer`, and that refusal changes nothing on disk (no mode, no sidecar, no checkpoint). Exception: when a crashed database has a `-wal` but no `-shm` and the database plus `-wal` exceed 16 MB, the version probe may recreate the `-shm`; the main file and `-wal` stay unchanged. Below that size the probe reads a private temporary copy and creates nothing next to the database. Config keys are added, never repurposed.
 
 ## Residual risks
 
