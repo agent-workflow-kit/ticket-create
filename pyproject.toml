@@ -1,6 +1,6 @@
 [project]
 name = "ticket-create"
-version = "0.0.2"
+version = "0.0.3"
 description = "Skill-wrapper that drafts tickets with Claude and creates them after confirmation."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -48,6 +48,8 @@ addopts = "-m 'not live'"
 
 [tool.semantic_release]
 version_toml = ["pyproject.toml:project.version"]
+# The Claude Code plugin manifest follows the package version (JSON, so not version_toml).
+version_variables = ["plugin/.claude-plugin/plugin.json:version"]
 commit_parser = "conventional"
 allow_zero_version = true
 major_on_zero = false
