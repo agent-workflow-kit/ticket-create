@@ -8,10 +8,13 @@ the interface, so editing either side alone fails.
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
+import threading
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -31,15 +34,18 @@ from ticket_create.drafts import (
     rest_status,
     update_draft,
 )
+from ticket_create.errors import EXIT_CODES, REASONS
 from ticket_create.state import StateError, Store, open_store
 from ticket_create.transitions import (
+    NO_LEASE,
     TABLE,
     Applied,
     ArtifactContent,
+    LostRace,
     NoSuchDraft,
     Refused,
+    Spec,
     UndefinedTransition,
-    apply,
 )
 
 ROOT = Path(__file__).parent.parent
@@ -50,11 +56,31 @@ D1 = "fedcba9876543210fedcba9876543210"
 NOW = "2026-01-02T03:04:05.123456Z"
 SHA = "a" * 64
 STATUSES = sorted(drafts.STATUSES)
+TOK0 = "a0" * 16
+TOK1 = "a1" * 16
+TOK_NEW = "b0" * 16
+TOK_A = "b1" * 16
+TOK_B = "b2" * 16
+TOK_3 = "b3" * 16
+TOK_OTHER = "c0" * 16
+FAR = "9999-01-01T00:00:00.000000Z"
+
+
+def apply(conn: sqlite3.Connection, draft_id: str, tid: str, **kw: Any) -> Applied:
+    """``transitions.apply`` with the explicit no-op lease the tests pass on purpose."""
+    kw.setdefault("check_lease", NO_LEASE)
+    if tid == "T5":
+        kw.setdefault("run_token", TOK0)
+    return transitions.apply(conn, draft_id, tid, **kw)
 
 
 @pytest.fixture
-def store(tmp_path: Path) -> Iterator[Store]:
-    env = {"XDG_STATE_HOME": str(tmp_path / "xdg"), "HOME": str(tmp_path / "home")}
+def env(tmp_path: Path) -> dict[str, str]:
+    return {"XDG_STATE_HOME": str(tmp_path / "xdg"), "HOME": str(tmp_path / "home")}
+
+
+@pytest.fixture
+def store(env: dict[str, str]) -> Iterator[Store]:
     with open_store(env) as s:
         yield s
 
@@ -68,37 +94,144 @@ class DocRow:
     sources: frozenset[str] | None  # None: "none" (no row yet)
     targets: frozenset[str]
     event: str
+    attempts: str
+    outcomes: frozenset[str]
+    generation: str
+
+
+_T2_FROM = "the `drafting` row T1 just wrote, untouched since"
+_ANY_FROM = r"any status(?:, when the draft is not (?:locked or )?live)?"
+_FROM_NOISE = ("(orphan)", "(from T10)")
+_TO_WORDS = drafts.STATUSES | {"rest_status", "failure"}
+_OUTCOMES = frozenset({"created", "reused", "failed", "unknown"})
+# Phrases of a notes cell that name an outcome without describing an attempt rule.
+_NOTES_PHRASES = (
+    "kept as `failed`",
+    "`draft_not_ready` for `unknown`",
+    "the `already_created` state",
+)
+_ATTEMPT_ONE = r"^attempt `(created|reused|failed)`(?: or `(created|reused|failed)`)?"
+_ATTEMPT_INSERT = r"attempt inserted with outcome `(unknown)`"
+_ATTEMPT_ALL = r"every `unknown` attempt of the current generation becomes `(reused)`"
+_ATTEMPT_OTHERS = (
+    r"every other `unknown` attempt of the same generation becomes `reused` with the same key"
+)
+_ATTEMPT_STAYS = r"attempt stays `unknown`"
 
 
 def _tokens(cell: str) -> set[str]:
-    return set(re.findall(r"`([a-z_]+)`", cell))
+    return set(re.findall(r"`([^`]*)`", cell))
 
 
-def parse_table() -> dict[str, DocRow]:
+def _doc_sources(src: str, rows: dict[str, DocRow]) -> frozenset[str] | None:
+    if src == "none":
+        return None
+    if src == _T2_FROM:
+        return frozenset({"drafting"})
+    if src == "the states of T3":
+        sources = rows["T3"].sources
+        assert sources is not None
+        return sources
+    if re.fullmatch(_ANY_FROM, src):
+        return frozenset(drafts.STATUSES)
+    rest = src
+    for noise in _FROM_NOISE:
+        rest = rest.replace(noise, "")
+    tokens = _tokens(src)
+    assert tokens <= drafts.STATUSES, f"unknown word in a From cell: {src!r}"
+    assert not re.sub(r"`[^`]*`|[ ,;]", "", rest), f"unrecognised From cell: {src!r}"
+    return frozenset(tokens)
+
+
+def _doc_targets(dst: str) -> frozenset[str]:
+    tokens = _tokens(dst)
+    assert tokens <= _TO_WORDS, f"unknown word in a To cell: {dst!r}"
+    targets = tokens & (drafts.STATUSES | {"rest_status"})
+    if dst.startswith("unchanged"):
+        targets.add("unchanged")
+    if dst.startswith(("none", "row deleted")):
+        targets.add("deleted")
+    return frozenset(targets)
+
+
+def _doc_attempts(notes: str, dst: str, tid: str) -> tuple[str, frozenset[str]]:
+    """The attempt rule and the outcomes the notes cell states; unknown phrasing fails."""
+    rest = notes
+    for phrase in _NOTES_PHRASES:
+        rest = rest.replace(phrase, "")
+    kind, outcomes = "none", set[str]()
+    for regex, name in (
+        (_ATTEMPT_INSERT, "insert"),
+        (_ATTEMPT_ONE, "resolve_one"),
+        (_ATTEMPT_ALL, "resolve_all"),
+        (_ATTEMPT_STAYS, "none"),
+    ):
+        found = re.search(regex, rest)
+        if found is not None:
+            assert kind == "none", f"two attempt rules in the notes of {tid}"
+            kind = name
+            outcomes |= {g for g in found.groups() if g}
+            rest = rest.replace(found.group(0), "")
+    if kind == "resolve_one" and re.search(_ATTEMPT_OTHERS, rest):
+        outcomes.add("reused")
+        rest = re.sub(_ATTEMPT_OTHERS, "", rest)
+    left = _tokens(rest) & _OUTCOMES
+    assert not left, f"{tid}: an attempt outcome the parser does not understand: {sorted(left)}"
+    if dst.startswith("row deleted"):
+        kind = "delete"
+    if kind == "none":
+        outcomes = set()
+    return kind, frozenset(outcomes)
+
+
+def _doc_generation(notes: str, tid: str) -> str:
+    plus = re.findall(r"plus ([0-9]+)", notes)
+    assert all(n == "1" for n in plus), f"{tid}: generation moves by one only"
+    if "`--again`" not in notes:
+        assert not plus, f"{tid}: a generation change needs --again"
+        return "same"
+    if plus:
+        return "plus_one_under_again"
+    assert "unchanged" in notes, f"{tid}: --again named without a generation rule"
+    return "same"
+
+
+def parse_table(text: str = INTERFACE) -> dict[str, DocRow]:
     rows: dict[str, DocRow] = {}
-    for line in INTERFACE.splitlines():
+    for line in text.splitlines():
         match = re.fullmatch(r"\| (T[0-9]+) \|(.*)\|", line)
         if match is None:
             continue
         cells = [c.strip() for c in match.group(2).split("|")]
         assert len(cells) == 4, line
-        src, event, dst, _notes = cells
-        sources: frozenset[str] | None
-        if src == "none":
-            sources = None
-        elif src.startswith("the states of T3"):
-            sources = rows["T3"].sources
-        elif src.startswith("any status"):
-            sources = frozenset(drafts.STATUSES)
-        else:
-            sources = frozenset(_tokens(src) & drafts.STATUSES)
-        targets = _tokens(dst) & (drafts.STATUSES | {"rest_status"})
-        if dst.startswith("unchanged"):
-            targets.add("unchanged")
-        if dst.startswith(("none", "row deleted")):
-            targets.add("deleted")
-        rows[match.group(1)] = DocRow(match.group(1), sources, frozenset(targets), event)
+        src, event, dst, notes = cells
+        assert event, line
+        tid = match.group(1)
+        attempts, outcomes = _doc_attempts(notes, dst, tid)
+        rows[tid] = DocRow(
+            tid,
+            _doc_sources(src, rows),
+            _doc_targets(dst),
+            event,
+            attempts,
+            outcomes,
+            _doc_generation(notes, tid),
+        )
     return rows
+
+
+def check_drift(doc: dict[str, DocRow], table: dict[str, Spec]) -> None:
+    assert list(table) == list(doc)
+    for tid, row in doc.items():
+        spec = table[tid]
+        assert spec.targets == row.targets, tid
+        if row.sources is None:  # T1 has no row yet
+            assert spec.sources == frozenset(), tid
+        else:
+            assert spec.sources == row.sources, tid
+        assert spec.attempts == row.attempts, tid
+        assert spec.outcomes == row.outcomes, tid
+        assert spec.generation == row.generation, tid
 
 
 DOC = parse_table()
@@ -112,15 +245,44 @@ def test_the_interface_table_has_the_rows_t1_to_t19_in_order() -> None:
 
 
 def test_the_data_table_matches_the_interface_table() -> None:
-    assert list(TABLE) == list(DOC)
-    for tid, doc in DOC.items():
-        spec = TABLE[tid]
-        assert spec.targets == doc.targets, tid
-        if doc.sources is None:
-            # T1 has no row yet; T2 acts on the row T1 just wrote (a new draft's `drafting` row).
-            assert spec.sources == {"T1": frozenset(), "T2": frozenset({"drafting"})}[tid], tid
-        else:
-            assert spec.sources == doc.sources, tid
+    check_drift(DOC, TABLE)
+
+
+def _mutated(old: str, new: str) -> str:
+    assert INTERFACE.count(old) == 1, old
+    return INTERFACE.replace(old, new)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        pytest.param(
+            "attempt `failed`; the screen shows", "attempt `created`; the screen shows", id="t12"
+        ),
+        pytest.param("plus 1, `created_key`", "plus 2, `created_key`", id="t10-plus-2"),
+        pytest.param(
+            "| T19 | any status, when", "| T19 | any status except `failed`, when", id="t19-except"
+        ),
+        pytest.param(
+            "| T5 | `drafting`, `ready` |", "| T5 | `drafting`, `foo`, `ready` |", id="unknown-from"
+        ),
+        pytest.param(
+            "| T4 | the states of T3 |", "| T4 | the states of T3 plus nothing |", id="t3-plus"
+        ),
+        pytest.param(
+            "| `ready` | content replaced", "| `ready` or `foo` | content replaced", id="unknown-to"
+        ),
+        pytest.param(
+            "current generation becomes `reused`",
+            "current generation becomes `failed`",
+            id="t15-outcome",
+        ),
+        pytest.param("with the same key", "with the same key and `--again`", id="t11-again"),
+    ],
+)
+def test_a_changed_interface_table_fails_the_drift_test(old: str, new: str) -> None:
+    with pytest.raises(AssertionError):
+        check_drift(parse_table(_mutated(old, new)), TABLE)
 
 
 # --- builders ---------------------------------------------------------------------
@@ -145,7 +307,7 @@ def build(
     *,
     seed: Seed | None = None,
     origin: str = "interactive",
-    run_token: str = "tok-0",
+    run_token: str = TOK0,
 ) -> Draft:
     """A stored draft in ``status``, built from the data-layer primitives (not the machine)."""
     conn = store.conn
@@ -212,11 +374,11 @@ def unchanged(store: Store, before: Draft) -> None:
 def _inputs(tid: str, status: str | None) -> dict[str, Any]:
     again = status in ("created", "sprint_failed")
     table: dict[str, dict[str, Any]] = {
-        "T1": {"origin": "interactive", "site": "main", "project": "PROJ", "run_token": "tok-1"},
-        "T2": {"run_token": "tok-0"},
-        "T3": {"run_token": "tok-new"},
+        "T1": {"origin": "interactive", "site": "main", "project": "PROJ", "run_token": TOK1},
+        "T2": {"run_token": TOK0},
+        "T3": {"run_token": TOK_NEW},
         "T4": {},
-        "T5": {"content": content()},
+        "T5": {"content": content(), "run_token": TOK0},
         "T6": {"failure": Failure("outcome", "killed")},
         "T7": {},
         "T8": {},
@@ -230,7 +392,7 @@ def _inputs(tid: str, status: str | None) -> dict[str, Any]:
         "T16": {"step": "failed"},
         "T17": {"succeeded": True},
         "T18": {"live": False},
-        "T19": {"live": False, "locked": False, "cutoff": "9999-01-01T00:00:00.000000Z"},
+        "T19": {"live": False, "locked": False, "cutoff": FAR},
     }
     return table[tid]
 
@@ -255,50 +417,151 @@ def _negatives() -> list[tuple[str, str]]:
     return out
 
 
+Change = tuple[dict[str, object], list[tuple[int, int, str, str | None]], bool]
+
+
+def _view(row: Draft) -> list[tuple[int, int, str, str | None]]:
+    return [(a.n, a.generation, a.outcome, a.ticket_key) for a in row.attempts]
+
+
+def _resolved(
+    before: Draft, outcomes: dict[int, tuple[str, str | None]]
+) -> list[tuple[int, int, str, str | None]]:
+    out = []
+    for n, gen, outcome, key in _view(before):
+        if n in outcomes and outcome == "unknown" and gen == before.generation:
+            outcome, key = outcomes[n]
+        out.append((n, gen, outcome, key))
+    return out
+
+
+def _expected(tid: str, status: str, before: Draft) -> Change | None:
+    """What the interface's row does to a draft in ``status``: the changed columns, the
+    attempts afterwards and whether anything is written; ``None`` when the row is deleted."""
+    view = _view(before)
+    if tid in ("T2", "T18", "T19"):
+        return None
+    if tid in ("T4", "T7", "T14"):
+        return {}, view, False
+    if tid == "T3":
+        return (
+            {"run_token": TOK_NEW, "status": "ready" if status == "ready" else "drafting"},
+            view,
+            True,
+        )
+    if tid == "T5":
+        changes: dict[str, object] = {
+            "status": "ready",
+            "type": "Task",
+            "title": "A title",
+            "body_md": "A body",
+            "parent": None,
+            "assignee": None,
+            "ticket_labels": (),
+            "fields": {},
+            "notes": None,
+            "overrides": (),
+            "warnings": (),
+            "failure": None,
+            "artifact": ArtifactRef("c" * 64, 12),
+        }
+        return changes, view, True
+    if tid == "T6":
+        return (
+            {
+                "failure": Failure("outcome", "killed"),
+                "status": "ready" if before.artifact else "failed",
+            },
+            view,
+            True,
+        )
+    if tid == "T9":
+        return {"title": "Edited title", "overrides": ("title",)}, view, True
+    if tid == "T10":
+        again = status in ("created", "sprint_failed")
+        gen = before.generation + (1 if again else 0)
+        changes = {"status": "unknown"}
+        if again:
+            changes |= {"generation": gen, "created_key": None, "created_url": None}
+            changes["sprint"] = Sprint()
+        return changes, [*view, (len(view) + 1, gen, "unknown", None)], True
+    if tid == "T11":
+        changes = {"created_key": "PROJ-7", "created_url": None, "status": "created"}
+        return changes, _resolved(before, {1: ("created", "PROJ-7")}), True
+    if tid in ("T12", "T13"):
+        return {"status": "ready"}, _resolved(before, {1: ("failed", None)}), True
+    if tid == "T15":
+        changes = {"created_key": "PROJ-7", "created_url": None, "status": "created"}
+        return changes, _resolved(before, {1: ("reused", "PROJ-7")}), True
+    if tid == "T16":
+        return (
+            {"sprint": replace(before.sprint, step="failed"), "status": "sprint_failed"},
+            view,
+            True,
+        )
+    assert tid == "T17"
+    return {"sprint": replace(before.sprint, step="done"), "status": "created"}, view, True
+
+
 @pytest.mark.parametrize(("tid", "status"), _cases())
-def test_every_row_of_the_interface_table_moves_along_its_edge(
+def test_every_row_of_the_interface_table_has_the_effects_it_states(
     store: Store, tid: str, status: str | None
 ) -> None:
-    before = None if status is None else build(store, status)
+    if status is None:  # T1: a new row
+        result = apply(store.conn, D0, tid, **_inputs(tid, status))
+        row = result.draft
+        assert row is not None
+        assert (result.before, row.status, row.origin, row.run_token) == (
+            None,
+            "drafting",
+            "interactive",
+            TOK1,
+        )
+        assert (row.attempts, row.generation, row.created_key, row.failure) == ((), 0, None, None)
+        assert row.updated_at == row.created_at
+        assert get_draft(store.conn, D0) == row
+        return
+    before = build(store, status)
+    if tid == "T8":  # a refusal (exit 20), not a result
+        with pytest.raises(Refused) as info:
+            apply(store.conn, D0, tid)
+        assert (info.value.code, info.value.exit_code) == ("refused", 20)
+        assert info.value.reason == (
+            "draft_not_ready" if status == "unknown" else "already_created"
+        )
+        unchanged(store, before)
+        return
     result = apply(store.conn, D0, tid, **_inputs(tid, status))
     assert isinstance(result, Applied)
-    assert result.transition == tid
-    assert result.before == status
+    assert (result.transition, result.before) == (tid, status)
     assert not store.conn.in_transaction
     stored = get_draft(store.conn, D0)
     assert stored == result.draft
-    allowed: set[str | None] = set()
-    for target in DOC[tid].targets:
-        if target == "unchanged":
-            allowed.add(status)
-        elif target == "deleted":
-            allowed.add(None)
-        elif target == "rest_status":
-            assert stored is not None
-            allowed.add(rest_status(stored))
-        else:
-            allowed.add(target)
-    assert (None if stored is None else stored.status) in allowed
-    if tid in ("T4", "T7", "T8", "T14"):
-        assert before is not None
-        unchanged(store, before)
-        assert not result.changed
-    if before is not None and stored is not None:
-        # attempts are append-only: the old rows keep their identity, only T10 appends
-        old = [(a.n, a.generation, a.key, a.attempt_id, a.plan_sha256) for a in before.attempts]
-        new = [(a.n, a.generation, a.key, a.attempt_id, a.plan_sha256) for a in stored.attempts]
-        assert new[: len(old)] == old
-        assert len(new) - len(old) == (1 if tid == "T10" else 0)
-        # generation moves only under --again
-        again = _inputs(tid, status).get("again", False)
-        assert stored.generation == before.generation + (1 if again else 0)
-        # the seed and the draft's identity never move
-        assert (stored.seed, stored.created_at, stored.site, stored.project) == (
-            before.seed,
-            before.created_at,
-            before.site,
-            before.project,
-        )
+    expected = _expected(tid, status, before)
+    if expected is None:
+        assert stored is None
+        assert store.conn.execute("SELECT count(*) FROM attempts").fetchone()[0] == 0
+        assert result.changed
+        return
+    assert stored is not None
+    changes, attempts, wrote = expected
+    # every column not named in ``changes`` keeps its value (the seed, the identity, the key ...)
+    assert replace(stored, updated_at="", attempts=()) == replace(
+        before, updated_at="", attempts=(), **changes
+    )
+    assert _view(stored) == attempts
+    assert (stored.updated_at != before.updated_at) is wrote
+    assert result.changed is wrote
+    # attempts are append-only: the old rows keep their identity
+    old = [(a.n, a.generation, a.key, a.attempt_id, a.plan_sha256) for a in before.attempts]
+    new = [(a.n, a.generation, a.key, a.attempt_id, a.plan_sha256) for a in stored.attempts]
+    assert new[: len(old)] == old
+    allowed = {t for t in DOC[tid].targets if t not in ("unchanged", "deleted", "rest_status")}
+    if "unchanged" in DOC[tid].targets:
+        allowed.add(status)
+    if "rest_status" in DOC[tid].targets:
+        allowed.add(rest_status(stored))
+    assert stored.status in allowed
 
 
 @pytest.mark.parametrize(("tid", "status"), _negatives())
@@ -310,6 +573,7 @@ def test_a_pair_the_table_does_not_allow_raises_and_changes_nothing(
         apply(store.conn, D0, tid, **_inputs(tid, status))
     assert info.value.code == "internal"
     assert info.value.exit_code == 1
+    assert info.value.reason is None
     unchanged(store, before)
 
 
@@ -337,7 +601,7 @@ def test_a_missing_draft_is_not_found(store: Store) -> None:
 def test_an_undeclared_input_raises_and_changes_nothing(store: Store) -> None:
     before = build(store, "ready")
     with pytest.raises(TypeError):
-        apply(store.conn, D0, "T3", run_token="tok-new", status="failed")
+        apply(store.conn, D0, "T3", run_token=TOK_NEW, status="failed")
     unchanged(store, before)
 
 
@@ -345,8 +609,9 @@ def test_apply_refuses_to_nest_in_a_caller_transaction(store: Store) -> None:
     before = build(store, "ready")
     store.conn.execute("BEGIN IMMEDIATE")
     try:
-        with pytest.raises(StateError):
-            apply(store.conn, D0, "T3", run_token="tok-new")
+        with pytest.raises(StateError) as info:
+            apply(store.conn, D0, "T3", run_token=TOK_NEW)
+        assert (info.value.code, info.value.exit_code) == ("internal", 1)
         assert store.conn.in_transaction
     finally:
         store.conn.execute("ROLLBACK")
@@ -363,7 +628,7 @@ def test_a_failing_lease_check_changes_nothing(store: Store) -> None:
         raise StateError("unavailable", 12, "the lease is held by another process")
 
     with pytest.raises(StateError) as info:
-        apply(store.conn, D0, "T3", check_lease=foreign, run_token="tok-new")
+        apply(store.conn, D0, "T3", check_lease=foreign, run_token=TOK_NEW)
     assert info.value.code == "unavailable"
     unchanged(store, before)
 
@@ -375,7 +640,7 @@ def test_the_lease_check_runs_inside_the_write_transaction(store: Store) -> None
     def check(conn: sqlite3.Connection) -> None:
         seen.append(conn.in_transaction)
 
-    apply(store.conn, D0, "T3", check_lease=check, run_token="tok-new")
+    apply(store.conn, D0, "T3", check_lease=check, run_token=TOK_NEW)
     assert seen == [True]
 
 
@@ -391,7 +656,7 @@ def test_t1_writes_the_row_with_origin_seed_and_token_and_no_attempts(store: Sto
         origin="headless",
         site="main",
         project="PROJ",
-        run_token="tok-1",
+        run_token=TOK1,
         seed=seed,
         repo="host/org/repo",
         type="Bug",
@@ -401,7 +666,7 @@ def test_t1_writes_the_row_with_origin_seed_and_token_and_no_attempts(store: Sto
     assert (row.status, row.origin, row.run_token, row.attempts) == (
         "drafting",
         "headless",
-        "tok-1",
+        TOK1,
         (),
     )
     assert row.seed == seed
@@ -411,21 +676,21 @@ def test_t1_writes_the_row_with_origin_seed_and_token_and_no_attempts(store: Sto
 
 def test_t1_with_a_bad_value_writes_nothing(store: Store) -> None:
     with pytest.raises(ValueError):
-        apply(store.conn, D0, "T1", origin="sideways", site="main", project="PROJ", run_token="t")
+        apply(store.conn, D0, "T1", origin="sideways", site="main", project="PROJ", run_token=TOK1)
     assert get_draft(store.conn, D0) is None
     assert not store.conn.in_transaction
 
 
 def test_t2_deletes_the_row_of_a_new_draft(store: Store) -> None:
     build(store, "drafting")
-    result = apply(store.conn, D0, "T2", run_token="tok-0")
+    result = apply(store.conn, D0, "T2", run_token=TOK0)
     assert result.draft is None
     assert get_draft(store.conn, D0) is None
 
 
 def test_t2_keeps_the_row_as_failed_when_the_agent_teardown_failed(store: Store) -> None:
     build(store, "drafting")
-    result = apply(store.conn, D0, "T2", run_token="tok-0", agent_id="ag-abcdefgh")
+    result = apply(store.conn, D0, "T2", run_token=TOK0, agent_id="ag-abcdefgh")
     row = result.draft
     assert row is not None
     assert row.status == "failed"
@@ -438,14 +703,14 @@ def test_t2_refuses_a_row_that_is_not_a_new_draft(store: Store) -> None:
     update_draft(store.conn, D0, {"artifact": ArtifactRef("d" * 64, 1)})
     before = _get(store)
     with pytest.raises(UndefinedTransition):
-        apply(store.conn, D0, "T2", run_token="tok-0")
+        apply(store.conn, D0, "T2", run_token=TOK0)
     unchanged(store, before)
 
 
 def test_t2_with_another_runs_token_changes_nothing(store: Store) -> None:
     before = build(store, "drafting")
     with pytest.raises(StateError):
-        apply(store.conn, D0, "T2", run_token="someone-else")
+        apply(store.conn, D0, "T2", run_token=TOK_OTHER)
     unchanged(store, before)
 
 
@@ -465,10 +730,10 @@ def test_t3_sets_a_new_token_and_keeps_artifact_attempts_and_failure(
     store: Store, status: str, after: str
 ) -> None:
     before = build(store, status)
-    row = apply(store.conn, D0, "T3", run_token="tok-new").draft
+    row = apply(store.conn, D0, "T3", run_token=TOK_NEW).draft
     assert row is not None
     assert row.status == after
-    assert row.run_token == "tok-new"
+    assert row.run_token == TOK_NEW
     assert (row.artifact, row.attempts, row.failure) == (
         before.artifact,
         before.attempts,
@@ -480,7 +745,7 @@ def test_t3_sets_a_new_token_and_keeps_artifact_attempts_and_failure(
 def test_t3_on_a_ready_draft_with_a_failure_keeps_ready_and_the_failure(store: Store) -> None:
     build(store, "ready")
     update_draft(store.conn, D0, {"failure": Failure("needs_human", "blocked")})
-    row = apply(store.conn, D0, "T3", run_token="tok-new").draft
+    row = apply(store.conn, D0, "T3", run_token=TOK_NEW).draft
     assert row is not None
     assert row.status == "ready"
     assert row.failure == Failure("needs_human", "blocked")
@@ -489,26 +754,28 @@ def test_t3_on_a_ready_draft_with_a_failure_keeps_ready_and_the_failure(store: S
 def test_t3_refuses_to_reuse_the_old_token(store: Store) -> None:
     before = build(store, "failed")
     with pytest.raises(ValueError):
-        apply(store.conn, D0, "T3", run_token="tok-0")
+        apply(store.conn, D0, "T3", run_token=TOK0)
     unchanged(store, before)
 
 
 def test_origin_goes_from_interactive_to_headless_at_t3(store: Store) -> None:
     build(store, "failed")
-    row = apply(store.conn, D0, "T3", run_token="tok-new", headless=True).draft
+    row = apply(store.conn, D0, "T3", run_token=TOK_NEW, headless=True).draft
     assert row is not None
     assert row.origin == "headless"
 
 
 def test_an_interactive_continuation_never_relabels_a_headless_draft(store: Store) -> None:
     build(store, "failed", origin="headless")
-    row = apply(store.conn, D0, "T3", run_token="tok-new", headless=False).draft
+    row = apply(store.conn, D0, "T3", run_token=TOK_NEW, headless=False).draft
     assert row is not None
     assert row.origin == "headless"
-    row = apply(store.conn, D0, "T5", content=content(), run_headless=False).draft
+    row = apply(
+        store.conn, D0, "T5", content=content(), run_headless=False, run_token=TOK_NEW
+    ).draft
     assert row is not None
     assert row.origin == "headless"
-    row = apply(store.conn, D0, "T3", run_token="tok-3", headless=False).draft
+    row = apply(store.conn, D0, "T3", run_token=TOK_3, headless=False).draft
     assert row is not None
     assert row.origin == "headless"
 
@@ -680,10 +947,10 @@ def test_t5_stores_hostile_text_verbatim_through_parameters(store: Store) -> Non
 def test_t5_with_a_run_token_that_is_not_the_stored_one_changes_nothing(store: Store) -> None:
     before = build(store, "drafting")
     with pytest.raises(StateError) as info:
-        apply(store.conn, D0, "T5", content=content(), run_token="stale")
+        apply(store.conn, D0, "T5", content=content(), run_token=TOK_OTHER)
     assert info.value.code == "unavailable"
     unchanged(store, before)
-    apply(store.conn, D0, "T5", content=content(), run_token="tok-0")
+    apply(store.conn, D0, "T5", content=content(), run_token=TOK0)
 
 
 def test_t5_with_an_invalid_value_leaves_the_stored_artifact_alone(store: Store) -> None:
@@ -745,7 +1012,7 @@ def test_t6_without_an_artifact_is_failed_with_the_failure(store: Store) -> None
 
 def test_t6_abandoned_has_no_failure_and_clears_an_old_one(store: Store) -> None:
     build(store, "failed")
-    apply(store.conn, D0, "T3", run_token="tok-new")
+    apply(store.conn, D0, "T3", run_token=TOK_NEW)
     row = apply(store.conn, D0, "T6", abandoned=True).draft
     assert row is not None
     assert row.status == "abandoned"
@@ -776,11 +1043,11 @@ def test_t6_inputs_that_contradict_the_status_are_refused(store: Store) -> None:
         ("unknown", "draft_not_ready"),
     ],
 )
-def test_t8_reports_the_refusal_and_writes_nothing(store: Store, status: str, reason: str) -> None:
+def test_t8_refuses_with_exit_20_and_writes_nothing(store: Store, status: str, reason: str) -> None:
     before = build(store, status)
-    result = apply(store.conn, D0, "T8")
-    assert result.refusal == reason
-    assert not result.changed
+    with pytest.raises(Refused) as info:
+        apply(store.conn, D0, "T8")
+    assert (info.value.code, info.value.exit_code, info.value.reason) == ("refused", 20, reason)
     unchanged(store, before)
 
 
@@ -841,7 +1108,11 @@ def test_t9_after_an_attempt_a_different_site_or_project_is_refused(store: Store
         for column, value in (("site", "other"), ("project", "OTHER")):
             with pytest.raises(Refused) as info:
                 apply(store.conn, D0, "T9", edits={column: value, "title": "x"})
-            assert (info.value.code, info.value.exit_code) == ("attempt_recorded", 20)
+            assert (info.value.code, info.value.exit_code, info.value.reason) == (
+                "refused",
+                20,
+                "attempt_recorded",
+            )
             unchanged(store, before)
         # the same value is not a change
         apply(store.conn, D0, "T9", edits={"site": "main"})
@@ -885,8 +1156,6 @@ def test_t10_from_ready_inserts_the_unknown_attempt_in_one_transaction(store: St
     assert (attempt.n, attempt.outcome, attempt.generation) == (1, "unknown", 0)
     assert attempt.key == f"ticket-create:{D0}"
     assert (attempt.site, attempt.project, attempt.plan_sha256) == ("main", "PROJ", SHA)
-    import hashlib
-
     assert attempt.body_sha256 == hashlib.sha256(b"Stored body").hexdigest()
 
 
@@ -936,7 +1205,11 @@ def test_t10_from_a_created_draft_needs_again(store: Store, status: str) -> None
     before = build(store, status)
     with pytest.raises(Refused) as info:
         apply(store.conn, D0, "T10", plan_sha256=SHA)
-    assert (info.value.code, info.value.exit_code) == ("already_created", 20)
+    assert (info.value.code, info.value.exit_code, info.value.reason) == (
+        "refused",
+        20,
+        "already_created",
+    )
     unchanged(store, before)
 
 
@@ -944,7 +1217,11 @@ def test_t10_again_from_ready_is_an_invalid_combination(store: Store) -> None:
     before = build(store, "ready")
     with pytest.raises(Refused) as info:
         apply(store.conn, D0, "T10", plan_sha256=SHA, again=True)
-    assert (info.value.code, info.value.exit_code) == ("invalid_combination", 2)
+    assert (info.value.code, info.value.exit_code, info.value.reason) == (
+        "usage",
+        2,
+        "invalid_combination",
+    )
     unchanged(store, before)
 
 
@@ -1152,16 +1429,19 @@ def test_t15_with_a_sprint_requested_sets_it_pending_and_is_sprint_failed(
     assert row.sprint.step == "pending"
 
 
-def test_t15_under_again_sets_the_new_generation_first(store: Store) -> None:
+def test_t15_under_again_resolves_the_old_generation_then_bumps(store: Store) -> None:
     build(store, "unknown")
-    row = apply(
-        store.conn, D0, "T15", ticket_key="PROJ-7", again=True, sprint_selector="next"
-    ).draft
+    result = apply(store.conn, D0, "T15", ticket_key="PROJ-7", again=True, sprint_selector="next")
+    assert result.resolved == 1
+    row = result.draft
     assert row is not None
     assert row.generation == 1
-    assert row.created_key == "PROJ-7"
+    assert (row.created_key, row.status) == ("PROJ-7", "sprint_failed")  # the sprint is pending
     assert row.sprint == Sprint(selector="next", step="pending")
-    assert row.attempts[0].outcome == "unknown"  # generation 0 is not the accepted generation
+    # the attempt of the generation before the bump is the one `accept` resolves
+    assert [(a.generation, a.outcome, a.ticket_key) for a in row.attempts] == [
+        (0, "reused", "PROJ-7")
+    ]
 
 
 def test_t15_again_from_ready_is_an_invalid_combination(store: Store) -> None:
@@ -1252,7 +1532,7 @@ def test_t18_of_a_live_draft_is_refused_with_reason_live(store: Store) -> None:
     before = build(store, "drafting")
     with pytest.raises(Refused) as info:
         apply(store.conn, D0, "T18", live=True)
-    assert (info.value.code, info.value.exit_code) == ("live", 20)
+    assert (info.value.code, info.value.exit_code, info.value.reason) == ("refused", 20, "live")
     unchanged(store, before)
 
 
@@ -1270,7 +1550,11 @@ def test_t19_deletes_only_past_the_cutoff(store: Store) -> None:
     before = _get(store)
     with pytest.raises(Refused) as info:
         apply(store.conn, D0, "T19", live=False, locked=False, cutoff=NOW)
-    assert info.value.code == "retained"
+    assert (info.value.code, info.value.exit_code, info.value.reason) == (
+        "refused",
+        20,
+        "retained",
+    )
     unchanged(store, before)
     apply(store.conn, D0, "T19", live=False, locked=False, cutoff="2026-01-02T03:04:05.123457Z")
     assert get_draft(store.conn, D0) is None
@@ -1280,13 +1564,17 @@ def test_t19_skips_a_locked_or_live_draft_and_a_failed_teardown_keeps_the_row(
     store: Store,
 ) -> None:
     before = build(store, "ready")
-    cutoff = "9999-01-01T00:00:00.000000Z"
+    cutoff = FAR
     with pytest.raises(Refused) as info:
         apply(store.conn, D0, "T19", live=False, locked=True, cutoff=cutoff)
-    assert (info.value.code, info.value.exit_code) == ("locked", 12)
+    assert (info.value.code, info.value.exit_code, info.value.reason) == (
+        "unavailable",
+        12,
+        "locked",
+    )
     with pytest.raises(Refused) as info:
         apply(store.conn, D0, "T19", live=True, locked=False, cutoff=cutoff)
-    assert (info.value.code, info.value.exit_code) == ("live", 20)
+    assert (info.value.code, info.value.exit_code, info.value.reason) == ("refused", 20, "live")
     result = apply(
         store.conn, D0, "T19", live=False, locked=False, cutoff=cutoff, teardown_failed=True
     )
@@ -1300,9 +1588,9 @@ def test_t19_skips_a_locked_or_live_draft_and_a_failed_teardown_keeps_the_row(
 def test_a_run_never_destroys_a_stored_artifact(store: Store) -> None:
     before = build(store, "ready")
     steps: list[Callable[[], Applied]] = [
-        lambda: apply(store.conn, D0, "T3", run_token="tok-a", headless=True),
+        lambda: apply(store.conn, D0, "T3", run_token=TOK_A, headless=True),
         lambda: apply(store.conn, D0, "T6", failure=Failure("outcome", "timeout")),
-        lambda: apply(store.conn, D0, "T3", run_token="tok-b"),
+        lambda: apply(store.conn, D0, "T3", run_token=TOK_B),
         lambda: apply(store.conn, D0, "T6", failure=Failure("no_report", "exited-unreported")),
     ]
     for step in steps:
@@ -1314,8 +1602,8 @@ def test_a_run_never_destroys_a_stored_artifact(store: Store) -> None:
 
 
 def test_a_full_create_flow_walks_the_table(store: Store) -> None:
-    apply(store.conn, D0, "T1", origin="interactive", site="main", project="PROJ", run_token="t1")
-    apply(store.conn, D0, "T5", content=content())
+    apply(store.conn, D0, "T1", origin="interactive", site="main", project="PROJ", run_token=TOK1)
+    apply(store.conn, D0, "T5", content=content(), run_token=TOK1)
     apply(store.conn, D0, "T9", edits={"title": "Edited"})
     apply(store.conn, D0, "T10", plan_sha256=SHA)
     apply(store.conn, D0, "T14", attempt_n=1)
@@ -1327,7 +1615,813 @@ def test_a_full_create_flow_walks_the_table(store: Store) -> None:
     assert get_draft(store.conn, D0) is None
 
 
+# --- R1, R2: T11 and T15 agree with rest_status --------------------------------------------
+
+
+def test_t11_also_resolves_the_other_unknown_attempts_of_the_generation(store: Store) -> None:
+    build(store, "ready")
+    apply(store.conn, D0, "T10", plan_sha256=SHA)
+    apply(store.conn, D0, "T14", attempt_n=1)
+    apply(store.conn, D0, "T10", plan_sha256=SHA)
+    row = apply(store.conn, D0, "T11", attempt_n=2, outcome="created", ticket_key="PROJ-7").draft
+    assert row is not None
+    assert [(a.n, a.outcome, a.ticket_key) for a in row.attempts] == [
+        (1, "reused", "PROJ-7"),
+        (2, "created", "PROJ-7"),
+    ]
+    assert row.status == rest_status(row) == "created"
+
+
+def test_t11_leaves_the_unknown_attempts_of_an_earlier_generation_alone(store: Store) -> None:
+    build(store, "unknown")
+    apply(store.conn, D0, "T10", plan_sha256=SHA, again=True)
+    row = apply(store.conn, D0, "T11", attempt_n=2, outcome="created", ticket_key="PROJ-7").draft
+    assert row is not None
+    assert [(a.generation, a.outcome) for a in row.attempts] == [(0, "unknown"), (1, "created")]
+    assert row.status == rest_status(row) == "created"
+
+
+def test_t11_on_an_attempt_that_is_not_the_unresolved_current_one_stays_refused(
+    store: Store,
+) -> None:
+    build(store, "unknown")
+    apply(store.conn, D0, "T10", plan_sha256=SHA)
+    apply(store.conn, D0, "T12", attempt_n=1)  # attempt 1 is resolved, attempt 2 is unknown
+    before = _get(store)
+    with pytest.raises(UndefinedTransition):
+        apply(store.conn, D0, "T11", attempt_n=1, outcome="created", ticket_key="PROJ-7")
+    unchanged(store, before)
+    with pytest.raises(UndefinedTransition):
+        apply(store.conn, D0, "T14", attempt_n=1)
+    unchanged(store, before)
+    apply(store.conn, D0, "T11", attempt_n=2, outcome="created", ticket_key="PROJ-7")
+
+
+def test_t11_an_attempt_of_an_older_generation_is_refused(store: Store) -> None:
+    build(store, "unknown")
+    apply(store.conn, D0, "T10", plan_sha256=SHA, again=True)
+    before = _get(store)
+    with pytest.raises(UndefinedTransition):
+        apply(store.conn, D0, "T11", attempt_n=1, outcome="created", ticket_key="PROJ-7")
+    unchanged(store, before)
+
+
+@pytest.mark.parametrize("tid", ["T11", "T12"])
+def test_a_resolve_that_matches_no_row_is_a_lost_race_and_changes_nothing(
+    store: Store, monkeypatch: pytest.MonkeyPatch, tid: str
+) -> None:
+    before = build(store, "unknown")
+    monkeypatch.setattr(drafts, "resolve_attempt", lambda *a, **k: False)
+    kw: dict[str, Any] = {"attempt_n": 1}
+    if tid == "T11":
+        kw |= {"outcome": "created", "ticket_key": "PROJ-7"}
+    with pytest.raises(LostRace):
+        apply(store.conn, D0, tid, **kw)
+    unchanged(store, before)
+
+
+# --- R3: T2 only deletes the row T1 just wrote ---------------------------------------------
+
+
+def test_t2_never_deletes_a_continued_draft(store: Store) -> None:
+    apply(store.conn, D0, "T1", origin="interactive", site="main", project="PROJ", run_token=TOK0)
+    apply(store.conn, D0, "T6", abandoned=True, agent_id="ag-abcdefgh")
+    apply(store.conn, D0, "T3", run_token=TOK_NEW)
+    before = _get(store)
+    assert before.status == "drafting"
+    with pytest.raises(UndefinedTransition):
+        apply(store.conn, D0, "T2", run_token=TOK_NEW)
+    unchanged(store, before)
+
+
+@pytest.mark.parametrize(
+    "touch",
+    [
+        "INSERT INTO attempts (draft_id, n, generation, site, project, attempt_id, key, "
+        "plan_sha256, body_sha256, outcome, started_at) VALUES "
+        f"('{D0}', 1, 0, 'main', 'PROJ', 'aaaaaaaaaaaaaaaaaaaaaa', 'k', '{SHA}', '{SHA}', "
+        "'unknown', '2026-01-02T03:04:05.123456Z')",
+        'UPDATE drafts SET failure = \'{"code":"launch_failed","outcome":null,"detail":null}\'',
+        "UPDATE drafts SET agent_id = 'ag-abcdefgh'",
+        "UPDATE drafts SET artifact_sha256 = '" + "d" * 64 + "', artifact_size = 1",
+        "UPDATE drafts SET updated_at = '2026-01-02T03:04:06.000000Z'",
+    ],
+    ids=["attempts", "failure", "agent_id", "artifact", "updated_at"],
+)
+def test_t2_refuses_a_row_touched_in_any_one_way(store: Store, touch: str) -> None:
+    build(store, "drafting")
+    store.conn.execute(touch)
+    before = _get(store)
+    with pytest.raises(UndefinedTransition):
+        apply(store.conn, D0, "T2", run_token=TOK0)
+    unchanged(store, before)
+
+
+# --- R4: the lease seam is explicit --------------------------------------------------------
+
+
+def test_apply_has_no_default_lease_check(store: Store) -> None:
+    before = build(store, "failed")
+    with pytest.raises(TypeError):
+        transitions.apply(store.conn, D0, "T3", run_token=TOK_NEW)  # type: ignore[call-arg]
+    unchanged(store, before)
+
+
+@pytest.mark.parametrize("bad", [None, 0, "lease"])
+def test_a_lease_check_that_is_not_callable_is_refused(store: Store, bad: Any) -> None:
+    before = build(store, "failed")
+    with pytest.raises(ValueError):
+        transitions.apply(store.conn, D0, "T3", check_lease=bad, run_token=TOK_NEW)
+    unchanged(store, before)
+
+
+def test_no_lease_is_a_deliberate_no_op(store: Store) -> None:
+    assert NO_LEASE(store.conn) is None
+
+
+class _LeaseLost(Exception):
+    pass
+
+
+def _adapter(
+    tokens: dict[str, str], draft_id: str, mine: str
+) -> Callable[[sqlite3.Connection], None]:
+    """The shape of the lease seam: a closure over ``token_matches(conn, draft_id, token)``."""
+
+    def token_matches(conn: sqlite3.Connection, did: str, token: str) -> bool:
+        assert conn.in_transaction
+        return tokens.get(did) == token
+
+    def check(conn: sqlite3.Connection) -> None:
+        if not token_matches(conn, draft_id, mine):
+            raise _LeaseLost
+
+    return check
+
+
+def test_a_token_matches_adapter_lets_the_holder_through_and_stops_a_foreign_token(
+    store: Store,
+) -> None:
+    before = build(store, "failed")
+    tokens = {D0: "mine"}
+    with pytest.raises(_LeaseLost):
+        apply(store.conn, D0, "T3", check_lease=_adapter(tokens, D0, "stale"), run_token=TOK_NEW)
+    unchanged(store, before)
+    apply(store.conn, D0, "T3", check_lease=_adapter(tokens, D0, "mine"), run_token=TOK_NEW)
+    assert _get(store).run_token == TOK_NEW
+
+
+def test_the_lease_check_runs_before_the_row_is_read(store: Store) -> None:
+    def foreign(conn: sqlite3.Connection) -> None:
+        raise _LeaseLost
+
+    with pytest.raises(_LeaseLost):
+        apply(store.conn, D1, "T3", check_lease=foreign, run_token=TOK_NEW)  # no such draft
+    with pytest.raises(NoSuchDraft):
+        apply(store.conn, D1, "T3", run_token=TOK_NEW)
+
+
+# --- R5: the project's error codes ---------------------------------------------------------
+
+
+def test_every_error_carries_a_project_code_its_exit_code_and_a_known_reason(
+    store: Store,
+) -> None:
+    errors: list[transitions.TransitionError] = [
+        UndefinedTransition("x"),
+        NoSuchDraft(),
+        LostRace("x"),
+        Refused("refused", "live", "x"),
+        Refused("usage", "invalid_combination", "x"),
+        Refused("unavailable", "locked", "x"),
+        Refused("refused", "retained", "x"),
+    ]
+    for err in errors:
+        assert err.code in EXIT_CODES
+        assert err.exit_code == EXIT_CODES[err.code]
+        assert err.reason is None or err.reason in REASONS[err.code]
+    assert (LostRace("x").code, LostRace("x").reason) == ("unavailable", "locked")
+
+
+def test_a_refusal_with_a_code_or_reason_the_project_does_not_have_is_a_programming_error() -> None:
+    with pytest.raises(ValueError):
+        Refused("nope", "live", "x")
+    with pytest.raises(ValueError):
+        Refused("refused", "nope", "x")
+    with pytest.raises(ValueError):
+        Refused("usage", "live", "x")
+
+
+# --- R7: T18 and T19 inputs are validated -------------------------------------------------
+
+
+@pytest.mark.parametrize("bad", [None, 0, 1, "yes", ()])
+@pytest.mark.parametrize("name", ["live", "teardown_failed"])
+def test_t18_flags_must_be_booleans(store: Store, name: str, bad: Any) -> None:
+    before = build(store, "ready")
+    kw: dict[str, Any] = {"live": False, name: bad}
+    with pytest.raises(ValueError):
+        apply(store.conn, D0, "T18", **kw)
+    unchanged(store, before)
+
+
+@pytest.mark.parametrize("bad", [None, 0, 1, "yes", ()])
+@pytest.mark.parametrize("name", ["live", "locked", "teardown_failed"])
+def test_t19_flags_must_be_booleans(store: Store, name: str, bad: Any) -> None:
+    before = build(store, "ready")
+    kw: dict[str, Any] = {"live": False, "locked": False, "cutoff": FAR, name: bad}
+    with pytest.raises(ValueError):
+        apply(store.conn, D0, "T19", **kw)
+    unchanged(store, before)
+
+
+@pytest.mark.parametrize(
+    "cutoff",
+    [
+        None,
+        0,
+        "",
+        "9999",
+        "Z",
+        "9999-01-01T00:00:00Z",
+        "9999-01-01T00:00:00.000000+00:00",
+        "9999-01-01T00:00:00.000000Z\n",
+        "9999-01-01T00:00:00.000000z",
+        "2026-13-01T00:00:00.000000Z",
+        "2026-02-30T00:00:00.000000Z",
+        "2026-01-01T25:00:00.000000Z",
+    ],
+)
+def test_t19_cutoff_must_be_a_timestamp_of_the_ts_grammar(store: Store, cutoff: Any) -> None:
+    before = build(store, "ready")
+    with pytest.raises(ValueError):
+        apply(store.conn, D0, "T19", live=False, locked=False, cutoff=cutoff)
+    unchanged(store, before)
+
+
+def test_t19_a_valid_cutoff_still_deletes(store: Store) -> None:
+    build(store, "ready")
+    assert datetime.strptime(FAR, "%Y-%m-%dT%H:%M:%S.%fZ")
+    apply(store.conn, D0, "T19", live=False, locked=False, cutoff=FAR)
+    assert get_draft(store.conn, D0) is None
+
+
+# --- R8: expect_status and expect_generation -----------------------------------------------
+
+
+def test_expect_status_and_generation_must_match_the_row(store: Store) -> None:
+    before = build(store, "unknown")
+    for kw in ({"expect_status": "ready"}, {"expect_generation": 1}):
+        with pytest.raises(LostRace) as info:
+            apply(store.conn, D0, "T14", attempt_n=1, **kw)
+        assert (info.value.code, info.value.exit_code) == ("unavailable", 12)
+        unchanged(store, before)
+    apply(store.conn, D0, "T14", attempt_n=1, expect_status="unknown", expect_generation=0)
+
+
+def test_a_transition_no_longer_defined_after_a_concurrent_move_is_a_lost_race(
+    store: Store,
+) -> None:
+    build(store, "created")  # the row moved on from `unknown` while the caller held its answer
+    before = _get(store)
+    kw: dict[str, Any] = {"attempt_n": 1, "outcome": "created", "ticket_key": "PROJ-7"}
+    with pytest.raises(LostRace):
+        apply(store.conn, D0, "T11", expect_status="unknown", **kw)
+    unchanged(store, before)
+    with pytest.raises(UndefinedTransition):  # a caller that observed `created` made a mistake
+        apply(store.conn, D0, "T11", expect_status="created", **kw)
+    with pytest.raises(UndefinedTransition):
+        apply(store.conn, D0, "T11", **kw)
+
+
+@pytest.mark.parametrize(
+    "kw", [{"expect_status": "nope"}, {"expect_status": 5}, {"expect_generation": "0"}]
+)
+def test_a_bad_expectation_is_refused(store: Store, kw: dict[str, Any]) -> None:
+    before = build(store, "unknown")
+    with pytest.raises(ValueError):
+        apply(store.conn, D0, "T14", attempt_n=1, **kw)
+    unchanged(store, before)
+
+
+def _race(
+    env: dict[str, str],
+    store: Store,
+    tid: str,
+    status: str,
+    inputs: dict[str, Any],
+    expect_status: str,
+    rounds: int = 20,
+) -> list[str]:
+    """Two connections apply the same transition to the same draft at the same moment."""
+    ids = [f"{i:032x}" for i in range(1, rounds + 1)]
+    for draft_id in ids:
+        build(store, status, draft_id)
+    barrier = threading.Barrier(2, timeout=20)
+    results: list[list[Any]] = [[], []]
+
+    def worker(k: int) -> None:
+        try:
+            with open_store(env) as mine:
+                for draft_id in ids:
+                    barrier.wait()
+                    try:
+                        transitions.apply(
+                            mine.conn,
+                            draft_id,
+                            tid,
+                            check_lease=NO_LEASE,
+                            expect_status=expect_status,
+                            expect_generation=0,
+                            **inputs,
+                        )
+                        results[k].append("won")
+                    except LostRace:
+                        results[k].append("lost")
+        except BaseException as exc:  # noqa: BLE001 - reported below
+            results[k].append(exc)
+            barrier.abort()
+
+    threads = [threading.Thread(target=worker, args=(k,), daemon=True) for k in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=90)
+    assert not any(t.is_alive() for t in threads)
+    for r in results:
+        assert all(isinstance(x, str) for x in r), r
+        assert len(r) == rounds
+    for i in range(rounds):
+        assert sorted(r[i] for r in results) == ["lost", "won"]
+    return ids
+
+
+def test_two_t11_of_one_attempt_have_one_winner(env: dict[str, str], store: Store) -> None:
+    inputs = {"attempt_n": 1, "outcome": "created", "ticket_key": "PROJ-7"}
+    ids = _race(env, store, "T11", "unknown", inputs, "unknown")
+    for draft_id in ids:
+        row = get_draft(store.conn, draft_id)
+        assert row is not None
+        assert (row.status, row.created_key) == ("created", "PROJ-7")
+        assert [a.outcome for a in row.attempts] == ["created"]
+
+
+def test_two_t10_of_one_draft_have_one_winner_and_one_attempt(
+    env: dict[str, str], store: Store
+) -> None:
+    ids = _race(env, store, "T10", "ready", {"plan_sha256": SHA}, "ready")
+    for draft_id in ids:
+        row = get_draft(store.conn, draft_id)
+        assert row is not None
+        assert (row.status, len(row.attempts)) == ("unknown", 1)
+
+
+# --- R9: sqlite errors never escape raw ------------------------------------------------------
+
+
+class _BeginFails:
+    """A connection whose ``BEGIN IMMEDIATE`` fails with ``error``."""
+
+    def __init__(self, conn: sqlite3.Connection, error: sqlite3.Error) -> None:
+        self._conn = conn
+        self._error = error
+
+    @property
+    def in_transaction(self) -> bool:
+        return self._conn.in_transaction
+
+    def execute(self, sql: str, *args: Any) -> Any:
+        if sql == "BEGIN IMMEDIATE":
+            raise self._error
+        return self._conn.execute(sql, *args)
+
+
+def test_a_busy_database_is_unavailable(store: Store) -> None:
+    conn: Any = _BeginFails(store.conn, sqlite3.OperationalError("database is locked"))
+    with pytest.raises(StateError) as info:
+        transitions.apply(conn, D0, "T3", check_lease=NO_LEASE, run_token=TOK_NEW)
+    assert (info.value.code, info.value.exit_code) == ("unavailable", 12)
+
+
+def test_another_failure_to_begin_is_an_internal_error(store: Store) -> None:
+    conn: Any = _BeginFails(store.conn, sqlite3.OperationalError("disk I/O error"))
+    with pytest.raises(StateError) as info:
+        transitions.apply(conn, D0, "T3", check_lease=NO_LEASE, run_token=TOK_NEW)
+    assert (info.value.code, info.value.exit_code) == ("internal", 1)
+
+
+def test_a_sqlite_error_mid_transition_rolls_back_and_is_an_internal_error(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = build(store, "failed")
+
+    def boom(*args: Any, **kwargs: Any) -> bool:
+        raise sqlite3.IntegrityError("trigger said no")
+
+    monkeypatch.setattr(drafts, "update_draft", boom)
+    with pytest.raises(StateError) as info:
+        apply(store.conn, D0, "T3", run_token=TOK_NEW)
+    assert (info.value.code, info.value.exit_code) == ("internal", 1)
+    assert "trigger said no" not in info.value.message
+    monkeypatch.undo()
+    unchanged(store, before)
+
+
+def test_a_trigger_that_refuses_the_row_update_leaves_the_attempt_unknown(store: Store) -> None:
+    before = build(store, "unknown")
+    store.conn.execute(
+        "CREATE TRIGGER refuse_key BEFORE UPDATE ON drafts WHEN NEW.created_key IS NOT NULL "
+        "BEGIN SELECT RAISE(ABORT, 'refused'); END"
+    )
+    with pytest.raises(StateError) as info:
+        apply(store.conn, D0, "T11", attempt_n=1, outcome="created", ticket_key="PROJ-7")
+    assert (info.value.code, info.value.exit_code) == ("internal", 1)
+    unchanged(store, before)
+    assert [a.outcome for a in _get(store).attempts] == ["unknown"]
+
+
+def test_a_failure_between_the_row_update_and_the_attempt_insert_rolls_back_both(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = build(store, "created")
+
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("injected")
+
+    monkeypatch.setattr(drafts, "insert_attempt", boom)
+    with pytest.raises(RuntimeError):
+        apply(store.conn, D0, "T10", plan_sha256=SHA, again=True)
+    monkeypatch.undo()
+    unchanged(store, before)
+
+
+@pytest.mark.parametrize("bad", [None, 5, "", "x", D0.upper(), D0[:-1], D0 + "0", "\ud800" * 32])
+def test_a_bad_draft_id_is_a_value_error_and_nothing_is_open(store: Store, bad: Any) -> None:
+    with pytest.raises(ValueError):
+        apply(store.conn, bad, "T3", run_token=TOK_NEW)
+    assert not store.conn.in_transaction
+
+
+@pytest.mark.parametrize("seed", [{"type": "Bug"}, "Bug", 5])
+def test_t1_takes_a_seed_object_only(store: Store, seed: Any) -> None:
+    with pytest.raises(ValueError):
+        apply(
+            store.conn,
+            D0,
+            "T1",
+            origin="interactive",
+            site="main",
+            project="PROJ",
+            run_token=TOK1,
+            seed=seed,
+        )
+    assert get_draft(store.conn, D0) is None
+
+
+# --- R10: flags are booleans ---------------------------------------------------------------
+
+_FLAG_CASES: list[tuple[str, str, dict[str, Any]]] = [
+    ("T3", "failed", {"run_token": TOK_NEW, "headless": 1}),
+    ("T5", "drafting", {"content": content(), "run_headless": "yes"}),
+    ("T6", "drafting", {"abandoned": 1}),
+    ("T6", "drafting", {"failure": Failure("outcome", "killed"), "abandoned": None}),
+    ("T9", "ready", {"edits": {"title": "x"}, "again": 1}),
+    ("T10", "created", {"plan_sha256": SHA, "again": 1}),
+    ("T10", "ready", {"plan_sha256": SHA, "again": 1}),
+    ("T15", "unknown", {"ticket_key": "PROJ-7", "again": "yes"}),
+    ("T17", "created", {"succeeded": 1}),
+]
+
+
+@pytest.mark.parametrize(("tid", "status", "kw"), _FLAG_CASES)
+def test_a_flag_that_is_not_a_boolean_is_refused(
+    store: Store, tid: str, status: str, kw: dict[str, Any]
+) -> None:
+    before = build(store, status)
+    with pytest.raises(ValueError):
+        apply(store.conn, D0, tid, **kw)
+    unchanged(store, before)
+
+
+# --- R11: run tokens -----------------------------------------------------------------------
+
+_BAD_TOKENS = [None, 5, "", "tok", "A0" * 16, "a0" * 15, "a0" * 17, "g0" * 16, "a0" * 16 + "\n"]
+
+
+@pytest.mark.parametrize("bad", _BAD_TOKENS)
+def test_t1_needs_a_well_formed_run_token(store: Store, bad: Any) -> None:
+    with pytest.raises(ValueError):
+        apply(
+            store.conn, D0, "T1", origin="interactive", site="main", project="PROJ", run_token=bad
+        )
+    assert get_draft(store.conn, D0) is None
+
+
+@pytest.mark.parametrize(
+    ("tid", "status", "kw"),
+    [
+        ("T2", "drafting", {}),
+        ("T3", "failed", {}),
+        ("T5", "drafting", {"content": content()}),
+    ],
+)
+@pytest.mark.parametrize("bad", _BAD_TOKENS)
+def test_the_other_transitions_need_a_well_formed_run_token(
+    store: Store, tid: str, status: str, kw: dict[str, Any], bad: Any
+) -> None:
+    before = build(store, status)
+    with pytest.raises(ValueError):
+        apply(store.conn, D0, tid, run_token=bad, **kw)
+    unchanged(store, before)
+
+
+@pytest.mark.parametrize("bad", [x for x in _BAD_TOKENS if x is not None])
+def test_t6_validates_a_run_token_when_one_is_given(store: Store, bad: Any) -> None:
+    before = build(store, "drafting")
+    with pytest.raises(ValueError):
+        apply(store.conn, D0, "T6", failure=Failure("outcome", "killed"), run_token=bad)
+    unchanged(store, before)
+
+
+def test_t5_and_t6_with_another_runs_token_are_a_lost_race(store: Store) -> None:
+    before = build(store, "drafting")
+    with pytest.raises(LostRace):
+        apply(store.conn, D0, "T5", content=content(), run_token=TOK_OTHER)
+    with pytest.raises(LostRace):
+        apply(store.conn, D0, "T6", failure=Failure("outcome", "killed"), run_token=TOK_OTHER)
+    unchanged(store, before)
+    row = apply(store.conn, D0, "T6", failure=Failure("outcome", "killed"), run_token=TOK0).draft
+    assert row is not None
+    assert row.status == "failed"
+
+
+def test_t5_has_no_default_run_token(store: Store) -> None:
+    before = build(store, "drafting")
+    with pytest.raises(TypeError):
+        transitions.apply(store.conn, D0, "T5", check_lease=NO_LEASE, content=content())
+    unchanged(store, before)
+
+
+# --- R12: T1 cannot create a draft that T5 can never fill -----------------------------------
+
+
+@pytest.mark.parametrize("bad", ["x\x00", "x" * 500, "", " x", "x\ud800"])
+def test_t1_checks_the_seed_type_against_the_type_grammar(store: Store, bad: str) -> None:
+    with pytest.raises(ValueError):
+        apply(
+            store.conn,
+            D0,
+            "T1",
+            origin="interactive",
+            site="main",
+            project="PROJ",
+            run_token=TOK1,
+            seed=Seed(type=bad),
+        )
+    assert get_draft(store.conn, D0) is None
+
+
+def test_t1_checks_the_seed_parent_and_labels(store: Store) -> None:
+    for seed in (Seed(parent="bad"), Seed(ticket_labels=("bad label",))):
+        with pytest.raises(ValueError):
+            apply(
+                store.conn,
+                D0,
+                "T1",
+                origin="interactive",
+                site="main",
+                project="PROJ",
+                run_token=TOK1,
+                seed=seed,
+            )
+    assert get_draft(store.conn, D0) is None
+
+
+# --- R13: T9 --again and the freeze ---------------------------------------------------------
+
+
+def test_t9_again_lifts_the_attempt_freeze_for_the_new_generation(store: Store) -> None:
+    build(store, "created")
+    with pytest.raises(Refused):
+        apply(store.conn, D0, "T9", edits={"site": "other"})
+    row = apply(store.conn, D0, "T9", edits={"site": "other", "project": "OTHER"}, again=True).draft
+    assert row is not None
+    assert (row.site, row.project) == ("other", "OTHER")
+    assert (row.generation, row.created_key) == (0, "PROJ-1")  # T10 makes the generation
+
+
+def test_t9_freezes_site_and_project_once_a_ticket_is_accepted(store: Store) -> None:
+    build(store, "ready")
+    apply(store.conn, D0, "T15", ticket_key="PROJ-7")  # accept on ready: a key, no attempt row
+    before = _get(store)
+    assert before.attempts == ()
+    with pytest.raises(Refused) as info:
+        apply(store.conn, D0, "T9", edits={"site": "other"})
+    assert info.value.reason == "attempt_recorded"
+    unchanged(store, before)
+    apply(store.conn, D0, "T9", edits={"site": "other"}, again=True)
+
+
+def test_t9_an_attempt_of_an_older_generation_or_a_failed_one_does_not_freeze(
+    store: Store,
+) -> None:
+    build(store, "created")
+    apply(store.conn, D0, "T10", plan_sha256=SHA, again=True)
+    apply(store.conn, D0, "T13", attempt_n=2)  # generation 1 failed; generation 0 created
+    assert _get(store).created_key is None
+    row = apply(store.conn, D0, "T9", edits={"site": "other"}).draft
+    assert row is not None
+    assert row.site == "other"
+
+
+@pytest.mark.parametrize(
+    "sprint",
+    [
+        Sprint(selector="open", id="5"),
+        Sprint(selector="open", name="S"),
+        Sprint(selector="open", step="pending"),
+        Sprint(selector="open", step="done"),
+        "open",
+        None,
+    ],
+)
+def test_t9_a_sprint_edit_is_a_selector_only(store: Store, sprint: Any) -> None:
+    before = build(store, "ready")
+    with pytest.raises(ValueError):
+        apply(store.conn, D0, "T9", edits={"sprint": sprint})
+    unchanged(store, before)
+
+
+def test_t9_a_selector_with_a_board_is_a_valid_sprint_edit(store: Store) -> None:
+    build(store, "ready")
+    row = apply(store.conn, D0, "T9", edits={"sprint": Sprint(selector="next", board="B")}).draft
+    assert row is not None
+    assert row.sprint == Sprint(selector="next", board="B")
+
+
+@pytest.mark.parametrize(("tid", "status"), [("T10", "created"), ("T15", "ready")])
+def test_a_sprint_selector_needs_again(store: Store, tid: str, status: str) -> None:
+    before = build(store, status)
+    kw: dict[str, Any] = {"plan_sha256": SHA} if tid == "T10" else {"ticket_key": "PROJ-7"}
+    with pytest.raises(ValueError):
+        apply(store.conn, D0, tid, sprint_selector="open", **kw)
+    unchanged(store, before)
+
+
+# --- R14: shapes ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "art",
+    [
+        "not content",
+        None,
+        content(title=5),
+        content(title=""),
+        content(labels="abc"),
+        content(labels=5),
+        content(labels=("a", 5)),
+        content(notes=5),
+        content(fields="abc"),
+        content(fields=5),
+        content(fields={1: "x"}),
+        content(fields=[("a", "b")]),
+        content(parent=5),
+        content(assignee=5),
+        content(body_md=None),
+    ],
+    ids=lambda a: repr(a)[:40],
+)
+def test_t5_checks_the_shape_of_the_artifact_content(store: Store, art: Any) -> None:
+    before = build(store, "ready")
+    with pytest.raises(ValueError):
+        apply(store.conn, D0, "T5", content=art)
+    unchanged(store, before)
+
+
+def test_t10_refuses_an_empty_body_as_it_refuses_none(store: Store) -> None:
+    build(store, "ready")
+    store.conn.execute("UPDATE drafts SET body_md = '' WHERE draft_id = ?", (D0,))
+    before = _get(store)
+    with pytest.raises(UndefinedTransition):
+        apply(store.conn, D0, "T10", plan_sha256=SHA)
+    unchanged(store, before)
+
+
+@pytest.mark.parametrize("tid", ["T16", "T17"])
+@pytest.mark.parametrize(
+    "kw", [{"sprint_name": 5}, {"sprint_name": "a\ud800"}, {"board": 5}, {"sprint_id": "x"}]
+)
+def test_the_sprint_steps_check_the_text_they_store(
+    store: Store, tid: str, kw: dict[str, Any]
+) -> None:
+    before = build(store, "created")
+    base: dict[str, Any] = {"step": "failed"} if tid == "T16" else {"succeeded": True}
+    with pytest.raises(ValueError):
+        apply(store.conn, D0, tid, **base, **kw)
+    unchanged(store, before)
+
+
+def test_a_later_sprint_step_keeps_what_an_earlier_one_stored(store: Store) -> None:
+    build(store, "sprint_failed")
+    apply(store.conn, D0, "T16", step="pending", sprint_id="12", sprint_name="S", board="B")
+    row = apply(store.conn, D0, "T17", succeeded=True, sprint_name="S2").draft
+    assert row is not None
+    assert (row.sprint.id, row.sprint.name, row.sprint.board) == ("12", "S2", "B")
+    row = apply(store.conn, D0, "T16", step="failed", board="C").draft
+    assert row is not None
+    assert (row.sprint.id, row.sprint.name, row.sprint.board) == ("12", "S2", "C")
+
+
+# --- R15: a stored ticketctl_attempt_id is never replaced ------------------------------------
+
+
+@pytest.mark.parametrize("tid", ["T11", "T12", "T13"])
+def test_an_attempt_keeps_its_ticketctl_attempt_id(store: Store, tid: str) -> None:
+    build(store, "ready")
+    apply(store.conn, D0, "T10", plan_sha256=SHA, ticketctl_attempt_id="tc-1")
+    before = _get(store)
+    kw: dict[str, Any] = {"attempt_n": 1, "ticketctl_attempt_id": "tc-2"}
+    if tid == "T11":
+        kw |= {"outcome": "created", "ticket_key": "PROJ-7"}
+    with pytest.raises(ValueError):
+        apply(store.conn, D0, tid, **kw)
+    unchanged(store, before)
+    kw["ticketctl_attempt_id"] = "tc-1"  # the same value is no overwrite
+    row = apply(store.conn, D0, tid, **kw).draft
+    assert row is not None
+    assert row.attempts[0].ticketctl_attempt_id == "tc-1"
+
+
+# --- R16: labels --------------------------------------------------------------------------
+
+
+def test_t5_a_fixed_label_listed_twice_is_stored_once(store: Store) -> None:
+    build(store, "drafting", seed=Seed(ticket_labels=("fixed", "fixed", "two")))
+    row = apply(store.conn, D0, "T5", content=content(labels=("two", "x"))).draft
+    assert row is not None
+    assert row.ticket_labels == ("fixed", "two", "x")
+
+
+def test_t5_labels_over_the_cap_are_dropped_from_the_end(store: Store) -> None:
+    build(store, "drafting", seed=Seed(ticket_labels=("fixed",)))
+    extra = tuple(f"x{n}" for n in range(30))
+    row = apply(store.conn, D0, "T5", content=content(labels=extra)).draft
+    assert row is not None
+    assert row.ticket_labels == ("fixed", *extra[: drafts.LABELS_MAX - 1])
+
+
+# --- Q3: guards and rollbacks ------------------------------------------------------------------
+
+
+def test_write_is_conditional_on_the_status_and_generation_just_read(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    build(store, "failed")
+    seen: list[Any] = []
+    real = drafts.update_draft
+
+    def spy(conn: Any, draft_id: Any, changes: Any, **kw: Any) -> bool:
+        seen.append(kw.get("expect"))
+        return real(conn, draft_id, changes, **kw)
+
+    monkeypatch.setattr(drafts, "update_draft", spy)
+    apply(store.conn, D0, "T3", run_token=TOK_NEW)
+    assert seen == [{"status": "failed", "generation": 0}]
+
+
+def test_a_conditional_write_that_matches_no_row_is_a_lost_race(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = build(store, "failed")
+    monkeypatch.setattr(drafts, "update_draft", lambda *a, **k: False)
+    with pytest.raises(LostRace):
+        apply(store.conn, D0, "T3", run_token=TOK_NEW)
+    monkeypatch.undo()
+    unchanged(store, before)
+
+
+# --- R17, R18: the seams are marked ----------------------------------------------------------
+
+_SOURCE = Path(transitions.__file__).read_text(encoding="utf-8")
+
+
 def test_the_module_names_the_lease_seam() -> None:
     doc = transitions.__doc__ or ""
-    assert "lease" in doc
-    assert "TODO(#12)" in (Path(transitions.__file__).read_text(encoding="utf-8"))
+    for word in ("lease", "NO_LEASE", "TODO(#12)", "#36", "#37", "token_matches", "nested"):
+        assert word in doc, word
+    assert "TODO(#12)" in _SOURCE
+
+
+def test_every_delete_of_a_row_carries_the_lease_cleanup_marker() -> None:
+    lines = _SOURCE.splitlines()
+    calls = [i for i, line in enumerate(lines) if "drafts.delete_draft(" in line]
+    assert len(calls) == 2  # T2, and the shared delete of T18 and T19
+    for i in calls:
+        assert any("TODO(#12)" in line for line in lines[max(0, i - 3) : i + 1]), i
+
+
+def test_artifact_content_names_who_builds_it() -> None:
+    doc = ArtifactContent.__doc__ or ""
+    assert "#26" in doc and "#27" in doc
+    assert "TODO(#26)" in _SOURCE
