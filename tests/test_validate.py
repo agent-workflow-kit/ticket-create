@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -271,6 +273,26 @@ def test_a_symlinked_profile_is_read(s: Setup) -> None:
     _, doc, _, _ = s.run(config=f"permission_profile: {link}\ncredential_env: [T]\n")
     assert "profile_missing_deny" not in codes(doc)
     assert doc["profile_denies"] == FULL_DENY
+
+
+def test_a_fifo_profile_is_unreadable_and_does_not_hang(tmp_path: Path) -> None:
+    fifo = tmp_path / "profile.fifo"
+    os.mkfifo(fifo)
+    result: list[Any] = []
+    worker = threading.Thread(
+        target=lambda: result.append(validate.read_denies(str(fifo))), daemon=True
+    )
+    worker.start()
+    worker.join(timeout=3)
+    hung = worker.is_alive()
+    if hung:  # unblock the reader so the thread ends
+        try:
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+        worker.join(timeout=3)
+    assert not hung, "read_denies blocked on a FIFO"
+    assert result == [([], "the file cannot be read or is not JSON")]
 
 
 def test_a_long_control_character_deny_still_fits_the_schema(s: Setup) -> None:

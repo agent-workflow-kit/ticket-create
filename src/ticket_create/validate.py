@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import stat
 from collections.abc import Mapping
 from typing import Any
 
@@ -72,11 +74,23 @@ def _document(
 
 def _read_profile(path: str) -> object | None:
     """The profile's JSON, following symlinks (a dotfile setup), or ``None`` when unusable."""
+    # O_NONBLOCK so a FIFO cannot hang the open; only a regular file is read.
+    flags = os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC | os.O_NOCTTY
     try:
-        with open(path, "rb") as handle:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1  # the file object owns it now
             raw = handle.read(PROFILE_CAP + 1)
     except OSError:
         return None
+    finally:
+        if fd >= 0:
+            os.close(fd)
     if len(raw) > PROFILE_CAP:
         return None
     try:
