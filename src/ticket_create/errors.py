@@ -71,6 +71,7 @@ REASONS: Mapping[str, frozenset[str]] = {
             "sprint_closed",
             "no_sprint",
             "attempt_recorded",
+            "retained",
         }
     ),
     "artifact_missing": frozenset({"artifact_missing"}),

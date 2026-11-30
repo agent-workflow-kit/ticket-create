@@ -1583,6 +1583,7 @@
         "sprint_closed",
         "no_sprint",
         "attempt_recorded",
+        "retained",
         "locked",
         "artifact_missing",
         "artifact_invalid",
