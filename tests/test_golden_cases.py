@@ -11,7 +11,9 @@ How to add a golden case (see also the docstring of ``tests/golden.py``):
 
 Cases here are rendered by the real code where it exists (the error envelope). The hook payloads
 and the audit and log records have no writer yet, so their cases are specimens written out by
-hand: they pin the shape the writers must produce.
+hand, not output of the real writers: they pin the shape the writers must produce, and the issue
+that owns each writer (hooks #28, audit and log #13) must replace them with output rendered by
+that code.
 """
 
 from __future__ import annotations
@@ -93,13 +95,32 @@ def test_error_envelope_goldens(case: str) -> None:
     golden.assert_golden("cli", "error", case, envelope(ERRORS[case], sanitize))
 
 
-def test_the_error_envelope_is_the_text_the_cli_prints(capsys: pytest.CaptureFixture[str]) -> None:
+# Cases rendered through ``main``: case name -> argv.
+ARGV_CASES: dict[str, list[str]] = {
+    "usage-from-argv": ["--json", "list", "--limit", "0"],
+    "usage-from-argv-unicode": ["--json", "--caf\u00e9-\u2603"],
+}
+
+
+@pytest.mark.parametrize("case", sorted(ARGV_CASES))
+def test_the_error_envelope_is_the_text_the_cli_prints(
+    case: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     from ticket_create.cli import main
 
-    assert main(["--json", "list", "--limit", "0"]) == 2
-    doc: dict[str, Any] = json.loads(capsys.readouterr().out)
+    assert main(ARGV_CASES[case]) == 2
+    out = capsys.readouterr().out
+    assert out.isascii(), "--json output is ASCII-only JSON (interface: Global flags)"
+    doc: dict[str, Any] = json.loads(out)
     assert set(doc) == {"error"}
-    golden.assert_golden("cli", "error", "usage-from-argv", doc)
+    golden.assert_golden("cli", "error", case, doc)
+
+
+def test_a_non_ascii_message_reaches_the_golden_unescaped() -> None:
+    doc = json.loads(
+        (golden.GOLDEN / "cli" / "error" / "usage-from-argv-unicode.json").read_text("utf-8")
+    )
+    assert "caf\u00e9-\u2603" in doc["error"]["message"]
 
 
 # --- hooks: specimens, to be rendered by the hook runner (TODO(#28)) --------------------------
@@ -119,6 +140,23 @@ HOOKS: dict[tuple[str, str], dict[str, Any]] = {
         "has_seed": True,
         "seed_bytes": 42,
         "continue": False,
+        "reads_third_party": False,
+        "tainted": False,
+    },
+    ("pre-draft", "headless-continue"): {
+        "tool": "ticket-create",
+        "hook": "pre-draft",
+        "object_type": "draft",
+        "object_id": DRAFT_ID,
+        "origin": "headless",
+        "site": "site-a",
+        "project": "PROJ",
+        "type": None,
+        "mode": "headless",
+        "skill": "draft-ticket",
+        "has_seed": False,
+        "seed_bytes": 0,
+        "continue": True,
         "reads_third_party": False,
         "tainted": False,
     },
@@ -174,6 +212,54 @@ HOOKS: dict[tuple[str, str], dict[str, Any]] = {
         "reads_third_party": False,
         "tainted": False,
     },
+    ("post-create", "reused"): {
+        "tool": "ticket-create",
+        "hook": "post-create",
+        "object_type": "draft",
+        "object_id": DRAFT_ID,
+        "result": "reused",
+        "site": "site-a",
+        "project": "PROJ",
+        "key": "PROJ-12",
+        "sprint_step": "done",
+        "attempt": {"n": 2, "plan_sha256": SHA_B},
+        "event_id": "ev-abcdefghijklmnop",
+        "dedupe_key": "ticket-create:" + DRAFT_ID,
+        "reads_third_party": False,
+        "tainted": False,
+    },
+    ("post-create", "failed"): {
+        "tool": "ticket-create",
+        "hook": "post-create",
+        "object_type": "draft",
+        "object_id": DRAFT_ID,
+        "result": "failed",
+        "site": "site-a",
+        "project": "PROJ",
+        "key": None,
+        "sprint_step": "none",
+        "attempt": {"n": 2, "plan_sha256": SHA_B},
+        "event_id": "ev-abcdefghijklmnop",
+        "dedupe_key": "ticket-create:" + DRAFT_ID,
+        "reads_third_party": False,
+        "tainted": False,
+    },
+    ("post-create", "unknown"): {
+        "tool": "ticket-create",
+        "hook": "post-create",
+        "object_type": "draft",
+        "object_id": DRAFT_ID,
+        "result": "unknown",
+        "site": "site-a",
+        "project": "PROJ",
+        "key": None,
+        "sprint_step": "none",
+        "attempt": {"n": 2, "plan_sha256": SHA_B},
+        "event_id": "ev-abcdefghijklmnop",
+        "dedupe_key": "ticket-create:" + DRAFT_ID,
+        "reads_third_party": False,
+        "tainted": False,
+    },
     ("post-create", "sprint-only"): {
         "tool": "ticket-create",
         "hook": "post-create",
@@ -207,7 +293,7 @@ AUDIT: dict[str, dict[str, Any]] = {
         "phase": "attempted",
         "attempt_id": "A" * 22,
         "actor": "human:tester",
-        "decision_id": None,
+        "decision_id": [],
         "action": "create",
         "target": "site-a/PROJ",
         "inputs": {
@@ -246,11 +332,119 @@ AUDIT: dict[str, dict[str, Any]] = {
         "phase": "outcome",
         "attempt_id": None,
         "actor": "auto:tester",
-        "decision_id": None,
+        "decision_id": [],
         "action": "draft",
         "target": DRAFT_ID,
         "inputs": {"draft_id": DRAFT_ID, "origin": "headless", "agent_id": "ag-abcdefgh"},
         "result": {"outcome": "ready"},
+    },
+    "outcome-reused": {
+        "ts": TS,
+        "seq": 4,
+        "phase": "outcome",
+        "attempt_id": "B" * 22,
+        "actor": "human:tester",
+        "decision_id": [],
+        "action": "create",
+        "target": "site-a/PROJ",
+        "inputs": {"draft_id": DRAFT_ID},
+        "result": {
+            "key": "PROJ-12",
+            "reused": True,
+            "ticketctl_attempt_id": None,
+            "outcome": "reused",
+            "code": None,
+        },
+    },
+    "outcome-failed": {
+        "ts": TS,
+        "seq": 5,
+        "phase": "outcome",
+        "attempt_id": "C" * 22,
+        "actor": "human:tester",
+        "decision_id": [],
+        "action": "create",
+        "target": "site-a/PROJ",
+        "inputs": {"draft_id": DRAFT_ID},
+        "result": {
+            "key": None,
+            "reused": False,
+            "ticketctl_attempt_id": None,
+            "outcome": "failed",
+            "code": "not_sent",
+        },
+    },
+    "outcome-unknown": {
+        "ts": TS,
+        "seq": 6,
+        "phase": "outcome",
+        "attempt_id": "D" * 22,
+        "actor": "human:tester",
+        "decision_id": [],
+        "action": "create",
+        "target": "site-a/PROJ",
+        "inputs": {"draft_id": DRAFT_ID},
+        "result": {
+            "key": None,
+            "reused": False,
+            "ticketctl_attempt_id": "tc-2",
+            "outcome": "unknown",
+            "code": None,
+        },
+    },
+    "attempted-sprint-add": {
+        "ts": TS,
+        "seq": 7,
+        "phase": "attempted",
+        "attempt_id": "E" * 22,
+        "actor": "human:tester",
+        "decision_id": ["decision-1"],
+        "action": "sprint_add",
+        "target": "site-a/PROJ",
+        "inputs": {"draft_id": DRAFT_ID},
+        "result": {"outcome": "attempted"},
+    },
+    "outcome-sprint-add": {
+        "ts": TS,
+        "seq": 8,
+        "phase": "outcome",
+        "attempt_id": "E" * 22,
+        "actor": "human:tester",
+        "decision_id": ["decision-1"],
+        "action": "sprint_add",
+        "target": "site-a/PROJ",
+        "inputs": {"draft_id": DRAFT_ID},
+        "result": {
+            "key": "PROJ-12",
+            "reused": False,
+            "ticketctl_attempt_id": "tc-3",
+            "outcome": "done",
+            "code": None,
+        },
+    },
+    "outcome-accepted": {
+        "ts": TS,
+        "seq": 9,
+        "phase": "outcome",
+        "attempt_id": None,
+        "actor": "human:tester",
+        "decision_id": [],
+        "action": "draft",
+        "target": DRAFT_ID,
+        "inputs": {"draft_id": DRAFT_ID, "origin": "interactive"},
+        "result": {"outcome": "accepted"},
+    },
+    "outcome-abandoned": {
+        "ts": TS,
+        "seq": 10,
+        "phase": "outcome",
+        "attempt_id": None,
+        "actor": "auto:tester",
+        "decision_id": [],
+        "action": "draft",
+        "target": DRAFT_ID,
+        "inputs": {"draft_id": DRAFT_ID, "origin": "headless"},
+        "result": {"outcome": "abandoned"},
     },
 }
 
@@ -292,6 +486,44 @@ LOG: dict[str, dict[str, Any]] = {
         "outcome": "done",
         "end_reason": "report_done",
     },
+    "lower-call": {
+        "ts": TS,
+        "seq": 4,
+        "level": "debug",
+        "event": "lower_call",
+        "tool": "ticketctl",
+        "call": "create",
+        "exit_code": None,
+        "duration_ms": 800,
+        "draft_id": DRAFT_ID,
+    },
+    "draft-state": {
+        "ts": TS,
+        "seq": 5,
+        "level": "info",
+        "event": "draft_state",
+        "draft_id": DRAFT_ID,
+        "from": None,
+        "to": "drafting",
+        "reason": "draft_started",
+    },
+    "lease": {
+        "ts": TS,
+        "seq": 6,
+        "level": "info",
+        "event": "lease",
+        "draft_id": DRAFT_ID,
+        "action": "taken_over",
+    },
+    "warning": {
+        "ts": TS,
+        "seq": 7,
+        "level": "warn",
+        "event": "warning",
+        "code": "sprint_add_failed",
+        "draft_id": DRAFT_ID,
+        "key": "PROJ-12",
+    },
 }
 
 
@@ -306,6 +538,21 @@ def test_log_record_goldens(case: str) -> None:
 
 
 # --- the contract the goldens carry -----------------------------------------------------------
+
+
+def expected_goldens() -> set[str]:
+    """The golden files the case tables above render, relative to ``tests/golden``."""
+    return (
+        {f"cli/error/{case}.json" for case in (*ERRORS, *ARGV_CASES)}
+        | {f"hooks/{hook}/{case}.json" for hook, case in HOOKS}
+        | {f"records/audit/{case}.json" for case in AUDIT}
+        | {f"records/log/{case}.json" for case in LOG}
+    )
+
+
+def test_every_golden_file_is_rendered_by_a_case_and_every_case_has_a_file() -> None:
+    """Static, so it holds under ``-k``: a renamed or removed case leaves no orphan golden."""
+    assert golden.case_drift(expected_goldens()) == []
 
 
 def test_the_repository_tree_is_consistent() -> None:

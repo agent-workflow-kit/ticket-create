@@ -1,0 +1,18 @@
+{
+  "ts": "2026-01-02T03:04:05.123456Z",
+  "seq": 7,
+  "phase": "attempted",
+  "attempt_id": "EEEEEEEEEEEEEEEEEEEEEE",
+  "actor": "human:tester",
+  "decision_id": [
+    "decision-1"
+  ],
+  "action": "sprint_add",
+  "target": "site-a/PROJ",
+  "inputs": {
+    "draft_id": "0123456789abcdef0123456789abcdef"
+  },
+  "result": {
+    "outcome": "attempted"
+  }
+}

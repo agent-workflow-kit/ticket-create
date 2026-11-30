@@ -4,7 +4,7 @@
   "phase": "outcome",
   "attempt_id": null,
   "actor": "auto:tester",
-  "decision_id": null,
+  "decision_id": [],
   "action": "draft",
   "target": "0123456789abcdef0123456789abcdef",
   "inputs": {

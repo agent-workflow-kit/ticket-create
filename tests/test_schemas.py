@@ -1,9 +1,11 @@
-"""The schema files are valid draft 2020-12 and every pattern runs in the engine CI uses (#7).
+"""The schema files are valid draft 2020-12 and every pattern runs in Python's ``re`` (#7).
 
 CI also runs ``check-jsonschema --check-metaschema`` (awkit-ci's ``schemas`` job, pinned there).
-These tests run the same metaschema through ``jsonschema``, plus what that job cannot see: that a
+These tests run the metaschema through ``jsonschema`` and check what that job cannot see: that a
 pattern compiles in Python's ``re`` (the engine ``jsonschema`` uses to evaluate ``pattern``), so a
-pattern that only an ECMAScript or PCRE engine accepts fails here, not on the first document.
+pattern that only an ECMAScript or PCRE engine accepts fails here, not on the first document. The
+CI job accepts the ``\\p{L}`` patterns listed in ``KNOWN_BAD_PATTERN`` (the metaschema only asks
+for a string), so the ``re`` check below is the real guard for them, not a copy of CI.
 """
 
 from __future__ import annotations
@@ -14,18 +16,24 @@ from typing import Any
 
 import pytest
 from jsonschema import Draft202012Validator
-from jsonschema.exceptions import SchemaError
 
 from tests import golden
 
 DRAFT = "https://json-schema.org/draft/2020-12/schema"
 FILES = sorted(p.relative_to(golden.SCHEMAS).as_posix() for p in golden.SCHEMAS.rglob("*.json"))
 
-# Files with a pattern Python's ``re`` rejects (``\p{L}``, ``\p{N}`` in ``type_name``), until the
-# slot validator replaces it with ``[^\W_]``. Remove the entries in that change: a file that no
-# longer fails is reported as stale, so the list can only shrink.
+# Files with a pattern Python's ``re`` rejects (``\p{L}``, ``\p{N}`` in ``type_name``), with the
+# exact JSON pointers of the bad patterns, until the slot validator replaces them with
+# ``[^\W_]``. Remove the entries in that change: a file that no longer fails is reported as
+# stale, so the list can only shrink.
 # TODO(#16): remove both entries when type_name stops using \p{...}.
-KNOWN_BAD_PATTERN = frozenset({"defs.json", "config.json"})
+KNOWN_BAD_PATTERN: dict[str, frozenset[str]] = {
+    "defs.json": frozenset({"/$defs/type_name/pattern"}),
+    "config.json": frozenset({"/$defs/type_name/pattern"}),
+}
+
+# Subtrees that hold data, not schema: a ``pattern`` key inside them is not a pattern.
+_DATA_KEYWORDS = frozenset({"const", "enum", "default", "examples"})
 
 # Keywords whose value maps a user-chosen name to a schema (the names are not keywords).
 _NAME_MAPS = frozenset({"properties", "$defs", "definitions", "patternProperties"})
@@ -40,6 +48,8 @@ def patterns(node: Any, where: str = "") -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     if isinstance(node, dict):
         for key, value in node.items():
+            if key in _DATA_KEYWORDS:
+                continue
             if key == "pattern" and isinstance(value, str):
                 found.append((f"{where}/pattern", value))
             if key == "patternProperties" and isinstance(value, dict):
@@ -75,24 +85,22 @@ def test_the_draft_is_2020_12_and_the_id_matches_the_path(rel: str) -> None:
     assert doc["$id"] == f"ticket-create/{rel}"
 
 
-@pytest.mark.parametrize("rel", FILES)
+@pytest.mark.parametrize("rel", [f for f in FILES if f not in KNOWN_BAD_PATTERN])
 def test_every_schema_passes_the_metaschema(rel: str) -> None:
-    doc = load(rel)
-    if rel in KNOWN_BAD_PATTERN:
-        with pytest.raises(SchemaError):
-            Draft202012Validator.check_schema(doc)
-    else:
-        Draft202012Validator.check_schema(doc)
+    """The files in ``KNOWN_BAD_PATTERN`` are left out: whether the metaschema check rejects a
+    pattern is a property of the library version (CI's pinned check-jsonschema accepts them), and
+    the ``re`` test below is their guard."""
+    Draft202012Validator.check_schema(load(rel))
 
 
 @pytest.mark.parametrize("rel", FILES)
-def test_every_pattern_runs_in_the_engine_ci_uses(rel: str) -> None:
-    bad = [(ptr, pat) for ptr, pat in patterns(load(rel)) if not runs(pat)]
+def test_every_pattern_runs_in_python_re(rel: str) -> None:
+    bad = {ptr for ptr, pat in patterns(load(rel)) if not runs(pat)}
     if rel in KNOWN_BAD_PATTERN:
         assert bad, f"{rel} has no failing pattern left: remove it from KNOWN_BAD_PATTERN"
-        assert all(ptr.endswith("/type_name/pattern") or "type_name" in ptr for ptr, _ in bad)
+        assert bad == KNOWN_BAD_PATTERN[rel]
     else:
-        assert bad == []
+        assert bad == set()
 
 
 def test_the_pattern_walk_sees_nested_and_named_patterns() -> None:
@@ -100,6 +108,10 @@ def test_the_pattern_walk_sees_nested_and_named_patterns() -> None:
         "properties": {"pattern": {"type": "string"}, "x": {"pattern": "^a$"}},
         "$defs": {"y": {"items": {"pattern": "["}}},
         "patternProperties": {"^k+$": {}},
+        "const": {"pattern": "["},
+        "default": {"pattern": "["},
+        "examples": [{"pattern": "["}],
+        "enum": [{"pattern": "["}],
     }
     found = dict(patterns(doc))
     assert found == {

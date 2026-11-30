@@ -4,7 +4,7 @@
   "phase": "attempted",
   "attempt_id": "AAAAAAAAAAAAAAAAAAAAAA",
   "actor": "human:tester",
-  "decision_id": null,
+  "decision_id": [],
   "action": "create",
   "target": "site-a/PROJ",
   "inputs": {

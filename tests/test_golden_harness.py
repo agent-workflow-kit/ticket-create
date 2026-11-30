@@ -8,6 +8,7 @@ in ``test_golden_cases.py``.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +31,12 @@ def _no_update_mode(monkeypatch: pytest.MonkeyPatch) -> None:
 def write(path: Path, doc: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def write_golden(path: Path, doc: Any) -> None:
+    """A golden file as ``assert_golden`` writes it (and compares it: byte for byte)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(golden.render(doc), encoding="utf-8")
 
 
 def schema_doc(rel: str, props: dict[str, Any], description: str = "first") -> dict[str, Any]:
@@ -64,7 +71,7 @@ def make_tree(root: Path) -> tuple[Path, Path]:
     write(schemas / "audit.json", schema_doc("audit.json", {"n": {"type": "integer"}}))
     goldens = root / "golden"
     for kind, name in (("cli", "a"), ("cli", "b"), ("hooks", "h"), ("records", "audit")):
-        write(goldens / kind / name / "x.json", {"n": 1})
+        write_golden(goldens / kind / name / "x.json", {"n": 1})
     golden.write_manifest(schemas, goldens)
     return schemas, goldens
 
@@ -198,10 +205,24 @@ def test_assert_golden_accepts_the_golden_output(tree: tuple[Path, Path]) -> Non
     golden.assert_golden("records", "audit", "x", {"n": 1}, schemas=schemas, golden_dir=goldens)
 
 
-def test_assert_golden_ignores_key_order(tree: tuple[Path, Path]) -> None:
+def test_assert_golden_rejects_a_golden_with_reordered_keys(tree: tuple[Path, Path]) -> None:
     schemas, goldens = tree
-    write(goldens / "cli" / "a" / "x.json", {"n": 1})
-    golden.assert_golden("cli", "a", "x", {"n": 1}, schemas=schemas, golden_dir=goldens)
+    write(schemas / "cli" / "two.json", schema_doc("cli/two.json", {"a": {}, "b": {}}))
+    write_golden(goldens / "cli" / "two" / "x.json", {"b": 2, "a": 1})
+    with pytest.raises(AssertionError, match="differs"):
+        golden.assert_golden(
+            "cli", "two", "x", {"a": 1, "b": 2}, schemas=schemas, golden_dir=goldens
+        )
+
+
+def test_assert_golden_rejects_a_golden_that_is_not_indented_json(tree: tuple[Path, Path]) -> None:
+    schemas, goldens = tree
+    (goldens / "cli" / "a" / "x.json").write_text('{"n": 1}\n', encoding="utf-8")
+    with pytest.raises(AssertionError, match="differs"):
+        golden.assert_golden("cli", "a", "x", {"n": 1}, schemas=schemas, golden_dir=goldens)
+    (goldens / "cli" / "a" / "x.json").write_text('{\n  "n": 1\n}', encoding="utf-8")
+    with pytest.raises(AssertionError, match="differs"):
+        golden.assert_golden("cli", "a", "x", {"n": 1}, schemas=schemas, golden_dir=goldens)
 
 
 def test_assert_golden_rejects_output_that_violates_the_schema(tree: tuple[Path, Path]) -> None:
@@ -246,10 +267,18 @@ def test_golden_names_are_restricted(kind: str, name: str, case: str) -> None:
         golden.assert_golden(kind, name, case, {})
 
 
-def test_golden_comparison_is_type_strict() -> None:
-    assert golden.canonical({"a": 1}) != golden.canonical({"a": True})
-    assert golden.canonical({"a": 1}) != golden.canonical({"a": 1.0})
-    assert golden.canonical({"a": 1, "b": 2}) == golden.canonical({"b": 2, "a": 1})
+def test_golden_comparison_is_type_strict(tree: tuple[Path, Path]) -> None:
+    schemas, goldens = tree
+    write(schemas / "cli" / "any.json", schema_doc("cli/any.json", {"v": {}}))
+    for in_file, actual in (("true", 1), ("1", True), ("1.0", 1), ("1", 1.0)):
+        (goldens / "cli" / "any").mkdir(exist_ok=True)
+        (goldens / "cli" / "any" / "x.json").write_text(
+            '{\n  "v": ' + in_file + "\n}\n", encoding="utf-8"
+        )
+        with pytest.raises(AssertionError, match="differs"):
+            golden.assert_golden(
+                "cli", "any", "x", {"v": actual}, schemas=schemas, golden_dir=goldens
+            )
 
 
 def test_assert_golden_rejects_an_integer_written_as_a_float(tree: tuple[Path, Path]) -> None:
@@ -318,15 +347,121 @@ def test_updating_one_schema_does_not_bless_the_stale_digest_of_another(
     assert problems_of(tree) == []
 
 
-def test_update_mode_is_refused_when_ci_is_set(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_partial_update_run_does_not_bless_the_schema_digest(
+    tree: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``-k`` run rewrites some goldens of a schema; the rest still await review."""
+    schemas, goldens = tree
+    write_golden(goldens / "cli" / "a" / "y.json", {"n": 2})
+    golden.write_manifest(schemas, goldens)
+    path = schemas / "cli" / "a.json"
+    doc = read(path)
+    doc["description"] = "second"
+    write(path, doc)
     monkeypatch.setenv(golden.UPDATE_ENV, "1")
-    monkeypatch.setenv("CI", "")
-    with pytest.raises(RuntimeError, match="CI"):
-        golden.updating()
-    monkeypatch.delenv("CI")
-    assert golden.updating() is True
+    golden.assert_golden("cli", "a", "x", {"n": 1}, schemas=schemas, golden_dir=goldens)
     monkeypatch.delenv(golden.UPDATE_ENV)
-    monkeypatch.setenv("CI", "true")
+    assert any("cli/a.json: the schema" in p for p in problems_of(tree))
+    monkeypatch.setenv(golden.UPDATE_ENV, "1")
+    golden.assert_golden("cli", "a", "y", {"n": 2}, schemas=schemas, golden_dir=goldens)
+    monkeypatch.delenv(golden.UPDATE_ENV)
+    assert problems_of(tree) == []
+
+
+def test_an_update_run_that_leaves_an_orphan_golden_does_not_bless_the_digest(
+    tree: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    schemas, goldens = tree
+    write_golden(goldens / "cli" / "a" / "orphan.json", {"n": 9})
+    path = schemas / "cli" / "a.json"
+    doc = read(path)
+    doc["description"] = "second"
+    write(path, doc)
+    monkeypatch.setenv(golden.UPDATE_ENV, "1")
+    golden.assert_golden("cli", "a", "x", {"n": 1}, schemas=schemas, golden_dir=goldens)
+    monkeypatch.delenv(golden.UPDATE_ENV)
+    assert any("cli/a.json: the schema" in p for p in problems_of(tree))
+
+
+# --- orphan goldens ---------------------------------------------------------------------------
+
+
+def test_a_golden_no_case_renders_is_reported_and_so_is_a_case_with_no_golden(
+    tree: tuple[Path, Path],
+) -> None:
+    _, goldens = tree
+    expected = {"cli/a/x.json", "cli/b/x.json", "hooks/h/x.json", "records/audit/x.json"}
+    assert golden.case_drift(expected, goldens) == []
+    write_golden(goldens / "cli" / "a" / "old.json", {"n": 1})
+    drift = golden.case_drift(expected, goldens)
+    assert len(drift) == 1 and "cli/a/old.json" in drift[0] and "orphan" in drift[0]
+    drift = golden.case_drift(expected | {"cli/a/new.json"}, goldens)
+    assert any("cli/a/new.json" in p and "no golden file" in p for p in drift)
+
+
+# --- parsing and references -------------------------------------------------------------------
+
+
+def test_a_golden_with_a_duplicate_key_is_a_problem(tree: tuple[Path, Path]) -> None:
+    _, goldens = tree
+    (goldens / "cli" / "a" / "x.json").write_text('{"n": 1, "n": 2}', encoding="utf-8")
+    assert any("duplicate" in p for p in problems_of(tree))
+
+
+def test_a_schema_with_a_duplicate_key_is_refused() -> None:
+    with pytest.raises(ValueError, match="duplicate"):
+        golden.loads('{"a": 1, "a": 2}')
+
+
+def test_only_real_ref_values_are_followed(tree: tuple[Path, Path]) -> None:
+    """A ``$ref`` inside ``const``, ``default``, ``enum`` or ``examples`` is not a reference."""
+    schemas, _ = tree
+    for keyword in ("const", "default", "enum", "examples"):
+        value = [{"$ref": "nosuch.json"}] if keyword in ("enum", "examples") else {"$ref": "x"}
+        doc = schema_doc("cli/b.json", {"n": {"type": "integer"}})
+        doc["properties"]["n"][keyword] = value
+        write(schemas / "cli" / "b.json", doc)
+        assert len(golden.digest("cli/b.json", schemas)) == 64
+
+
+def test_a_reference_to_a_missing_file_is_a_clear_problem(tree: tuple[Path, Path]) -> None:
+    schemas, _ = tree
+    write(
+        schemas / "cli" / "a.json",
+        schema_doc("cli/a.json", {"n": {"$ref": "../gone.json#/$defs/n"}}),
+    )
+    with pytest.raises(ValueError, match=r"cli/a\.json.*gone\.json"):
+        golden.digest("cli/a.json", schemas)
+    assert any("gone.json" in p and "cli/a.json" in p for p in problems_of(tree))
+
+
+def test_the_digest_covers_the_path_of_a_referenced_file_not_just_its_name(
+    tree: tuple[Path, Path],
+) -> None:
+    schemas, _ = tree
+    before = golden.digest("cli/a.json", schemas)
+    doc = read(schemas / "defs.json")
+    write(schemas / "sub" / "defs.json", doc)
+    write(
+        schemas / "cli" / "a.json",
+        schema_doc("cli/a.json", {"n": {"$ref": "../sub/defs.json#/$defs/n"}}),
+    )
+    assert golden.digest("cli/a.json", schemas) != before
+
+
+@pytest.mark.parametrize("name", ["CI", "GITHUB_ACTIONS", "GITLAB_CI"])
+def test_update_mode_is_refused_when_a_ci_variable_is_set_even_empty(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(golden.UPDATE_ENV, "1")
+    for var in golden.CI_VARS:
+        monkeypatch.delenv(var, raising=False)
+    assert golden.updating() is True
+    monkeypatch.setenv(name, "")
+    with pytest.raises(RuntimeError, match=name):
+        golden.updating()
+    monkeypatch.delenv(golden.UPDATE_ENV)
+    monkeypatch.setenv(name, "true")
     assert golden.updating() is False  # CI alone is fine: it only compares
 
 
@@ -349,11 +484,15 @@ def test_assert_golden_does_not_write_in_ci(
     assert not (goldens / "cli" / "a" / "new.json").exists()
 
 
-def test_the_make_target_refuses_to_run_in_ci() -> None:
+def test_the_make_target_and_the_python_guard_refuse_the_same_variables() -> None:
     makefile = (golden.ROOT / "Makefile").read_text(encoding="utf-8")
     assert "golden-update:" in makefile
-    assert 'test -z "$$CI"' in makefile
     assert f"{golden.UPDATE_ENV}=1" in makefile
+    guard = [line for line in makefile.splitlines() if line.lstrip().startswith("@test -z")]
+    assert len(guard) == 1
+    refused = re.findall(r"\$\$\{(\w+)\+x\}", guard[0])
+    assert refused == list(golden.CI_VARS)
+    assert '$$CI"' not in guard[0]  # the plain form treats an empty value as unset
 
 
 # --- the repository's own tree ------------------------------------------------------------------

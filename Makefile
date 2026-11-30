@@ -20,7 +20,7 @@ typecheck:
 mdlint:
 	uv run pymarkdown --config .pymarkdown.json scan -r --respect-gitignore .
 
-# Rewrite the golden files the tests render (read the diff, then commit it). Refused in CI.
+# Rewrite the golden files the tests render (read the diff, then commit it). Refused in CI (a set CI, GITHUB_ACTIONS or GITLAB_CI, even empty).
 golden-update:
-	@test -z "$$CI" || { echo "golden-update is refused when CI is set" >&2; exit 1; }
+	@test -z "$${CI+x}$${GITHUB_ACTIONS+x}$${GITLAB_CI+x}" || { echo "golden-update is refused when CI, GITHUB_ACTIONS or GITLAB_CI is set (even empty)" >&2; exit 1; }
 	TICKET_CREATE_UPDATE_GOLDEN=1 uv run pytest
