@@ -11,6 +11,16 @@
       "name": "siblings",
       "ok": false,
       "code": "tool_missing"
+    },
+    {
+      "name": "skill",
+      "ok": true,
+      "code": null
+    },
+    {
+      "name": "templates",
+      "ok": true,
+      "code": null
     }
   ],
   "profile_denies": [],

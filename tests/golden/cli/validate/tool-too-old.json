@@ -13,6 +13,16 @@
       "code": null
     },
     {
+      "name": "skill",
+      "ok": true,
+      "code": null
+    },
+    {
+      "name": "templates",
+      "ok": true,
+      "code": null
+    },
+    {
       "name": "ticketctl",
       "ok": true,
       "code": null,
