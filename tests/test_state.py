@@ -664,16 +664,30 @@ def test_attempt_outcome_is_a_closed_set(tmp_path: Path) -> None:
         c = store.conn
         insert_draft(c, "d1")
         for n, outcome in enumerate(("unknown", "created", "reused", "failed"), start=1):
+            # An attempt is born unknown; the other outcomes are reached by overwriting it.
             c.execute(
                 "INSERT INTO attempts (draft_id, n, generation, site, project, attempt_id, "
-                "key, started_at, outcome) VALUES ('d1', ?, 0, 's', 'p', 'a', 'k', 't', ?)",
-                (n, outcome),
+                "key, started_at) VALUES ('d1', ?, 0, 's', 'p', 'a', 'k', 't')",
+                (n,),
             )
+            if outcome != "unknown":
+                c.execute(
+                    "UPDATE attempts SET outcome = ?, ticket_key = ? WHERE n = ?",
+                    (outcome, None if outcome == "failed" else "T-1", n),
+                )
+        outcomes = c.execute("SELECT outcome FROM attempts ORDER BY n").fetchall()
+        assert [o for (o,) in outcomes] == ["unknown", "created", "reused", "failed"]
         with pytest.raises(sqlite3.IntegrityError):
             c.execute(
                 "INSERT INTO attempts (draft_id, n, generation, site, project, attempt_id, "
                 "key, started_at, outcome) VALUES ('d1', 9, 0, 's', 'p', 'a', 'k', 't', 'bogus')"
             )
+        c.execute(
+            "INSERT INTO attempts (draft_id, n, generation, site, project, attempt_id, "
+            "key, started_at) VALUES ('d1', 10, 0, 's', 'p', 'a', 'k', 't')"
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            c.execute("UPDATE attempts SET outcome = 'bogus' WHERE n = 10")
 
 
 def test_empty_draft_id_is_rejected(tmp_path: Path) -> None:

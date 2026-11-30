@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 import secrets
 import sqlite3
@@ -62,6 +63,57 @@ FAILURE_CODES: Final = frozenset(
 FAILURE_DETAILS: Final = frozenset(
     {"frozen_file", "json", "schema", "draft_id", "run_token", "field"}
 )
+SESSION_OUTCOMES: Final = frozenset(
+    {
+        "done",
+        "blocked",
+        "needs-input",
+        "failed",
+        "exited-unreported",
+        "killed",
+        "timeout",
+        "lost",
+        "not-started",
+        "vetoed",
+        "escalated",
+    }
+)
+OVERRIDE_NAMES: Final = frozenset(
+    {
+        "title",
+        "body",
+        "type",
+        "project",
+        "site",
+        "parent",
+        "assignee",
+        "labels",
+        "sprint",
+        "fields",
+    }
+)
+
+# Grammars of schemas/defs.json that a stored value must meet, copied without the
+# anchors (matched with fullmatch). A test compares each with the schema.
+TICKET_KEY_RE: Final = r"[A-Z][A-Z0-9_]*-[0-9]+"
+PARENT_KEY_RE: Final = r"[A-Z][A-Z0-9_]{0,31}-[0-9]{1,12}"
+ATTEMPT_ID_RE: Final = r"[A-Za-z0-9_-]{22}"
+TICKETCTL_ATTEMPT_ID_RE: Final = r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"
+LABEL_RE: Final = r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}"
+SPRINT_SELECTOR_RE: Final = r"(?:open|next|[0-9]{1,18})"
+SPRINT_ID_RE: Final = r"[0-9]{1,18}"
+PROJECT_RE: Final = r"[A-Z][A-Z0-9_]*"
+TICKET_KEY_MAX: Final = 160
+PROJECT_MAX: Final = 128
+TITLE_MAX: Final = 255
+LABELS_MAX: Final = 20
+OVERRIDES_MAX: Final = 10
+WARNINGS_MAX: Final = 20
+WARNING_VALUE_MAX: Final = 1400
+FIELDS_MAX: Final = 20
+FIELD_STRING_MAX: Final = 8192
+FIELD_LIST_MAX: Final = 50
+INT64_MAX: Final = 2**63 - 1
 
 # Columns update_draft may write, by kind. Everything else (draft_id, created_at,
 # seed) is written once with the row and never through update_draft.
@@ -89,6 +141,10 @@ _JSON_COLUMNS: Final = frozenset({"ticket_labels", "fields", "overrides", "warni
 _WRITABLE: Final = _TEXT_COLUMNS | _JSON_COLUMNS | {"generation", "artifact", "failure"}
 # Columns a caller can test in ``expect``.
 _CONDITIONAL: Final = _TEXT_COLUMNS | {"generation"}
+# The only column text that reaches SQL: the dict's own value, never the caller's object
+# (a str subclass can format as anything).
+_COLUMN_SQL: Final = {name: str(name) for name in _WRITABLE}
+_CONDITIONAL_SQL: Final = {name: str(name) for name in _CONDITIONAL}
 
 _ATTEMPT_COLUMNS: Final = (
     "n, generation, key, site, project, plan_sha256, body_sha256, started_at, outcome, "
@@ -238,12 +294,93 @@ def _check_sha(value: object, name: str) -> str:
     return value
 
 
+def _check_pattern(
+    value: object, regex: str, name: str, *, nullable: bool = True, max_len: int | None = None
+) -> str | None:
+    """Text that fully matches ``regex`` (and is at most ``max_len`` long), or ``None``."""
+    text = _check_text(value, name, nullable=nullable)
+    if text is None:
+        return None
+    if (max_len is not None and len(text) > max_len) or not re.fullmatch(regex, text):
+        raise ValueError(f"{name} does not match its grammar")
+    return text
+
+
+def _check_ticket_key(value: object, name: str, *, nullable: bool = True) -> str | None:
+    return _check_pattern(value, TICKET_KEY_RE, name, nullable=nullable, max_len=TICKET_KEY_MAX)
+
+
+def _check_int(value: object, name: str, *, low: int = 0, high: int = INT64_MAX) -> int:
+    if not _is_int(value) or not low <= value <= high:  # type: ignore[operator]
+        raise ValueError(f"{name} is an integer from {low} to {high}")
+    return value  # type: ignore[return-value]
+
+
+def _check_labels(value: object, name: str) -> list[str]:
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"{name} is a list of text")
+    if len(value) > LABELS_MAX:
+        raise ValueError(f"{name} holds at most {LABELS_MAX} labels")
+    for item in value:
+        _check_pattern(item, LABEL_RE, name, nullable=False)
+    return list(value)
+
+
+def _check_overrides(value: object) -> list[str]:
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("overrides is a list of names")
+    if len(value) > OVERRIDES_MAX:
+        raise ValueError("overrides holds too many names")
+    for item in value:
+        if not isinstance(item, str) or item not in OVERRIDE_NAMES:
+            raise ValueError("an override names one of the closed list")
+    if len(set(value)) != len(value):
+        raise ValueError("overrides holds a name twice")
+    return list(value)
+
+
+def _check_field_text(value: object, name: str) -> str:
+    text = _check_text(value, name, nullable=False)
+    if text is not None and len(text) > FIELD_STRING_MAX:
+        raise ValueError(f"{name} is at most {FIELD_STRING_MAX} characters")
+    return str(text)
+
+
+def _check_fields(value: object) -> dict[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError("fields is an object")
+    if len(value) > FIELDS_MAX:
+        raise ValueError(f"fields holds at most {FIELDS_MAX} entries")
+    out: dict[str, Any] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            raise ValueError("a field name is text")
+        _check_text(key, "field name", nullable=False)
+        if isinstance(item, str):
+            _check_field_text(item, "field value")
+        elif _is_int(item):
+            pass
+        elif isinstance(item, float):
+            if not math.isfinite(item):
+                raise ValueError("a field value is a finite number")
+        elif isinstance(item, (list, tuple)):
+            if len(item) > FIELD_LIST_MAX:
+                raise ValueError(f"a field list holds at most {FIELD_LIST_MAX} strings")
+            for part in item:
+                _check_field_text(part, "field value")
+            item = list(item)
+        else:
+            raise ValueError("a field value is text, a number or a list of text")
+        out[key] = item
+    return out
+
+
 def _json_text(value: object, name: str) -> str:
     """JSON text for a column: ASCII-only escapes, so any text inside round-trips."""
     try:
         json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
         return json.dumps(value, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
-    except (UnicodeEncodeError, TypeError, ValueError):
+    except (UnicodeEncodeError, TypeError, ValueError, RecursionError, OverflowError):
         raise ValueError(f"{name} cannot be stored as JSON text") from None
 
 
@@ -271,30 +408,35 @@ def _seed_to_json(seed: Seed) -> dict[str, Any]:
 
 def _check_seed(seed: Seed) -> None:
     _check_text(seed.type, "seed.type")
-    _check_text(seed.parent, "seed.parent")
+    _check_pattern(seed.parent, PARENT_KEY_RE, "seed.parent")
     if seed.ticket_labels is not None:
-        for label in seed.ticket_labels:
-            _check_text(label, "seed.ticket_labels", nullable=False)
+        _check_labels(seed.ticket_labels, "seed.ticket_labels")
     if not isinstance(seed.has_seed, bool):
         raise ValueError("seed.has_seed must be a boolean")
-    if not _is_int(seed.seed_bytes) or seed.seed_bytes < 0:
-        raise ValueError("seed.seed_bytes must be a non-negative integer")
+    _check_int(seed.seed_bytes, "seed.seed_bytes")
+
+
+def _in_set(value: object, allowed: frozenset[str]) -> bool:
+    """Membership that never hashes a non-text value (a list would raise TypeError)."""
+    return isinstance(value, str) and value in allowed
 
 
 def _warning_to_json(warning: DraftWarning) -> dict[str, Any]:
-    if warning.code not in WARNING_CODES:
+    if not _in_set(warning.code, WARNING_CODES):
         raise ValueError("unknown draft warning code")
-    if warning.field not in WARNING_FIELDS:
+    if not _in_set(warning.field, WARNING_FIELDS):
         raise ValueError("a draft warning names type, parent or ticket_labels")
-    _check_text(warning.value, "warning value")
+    value = _check_text(warning.value, "warning value")
+    if value is not None and len(value) > WARNING_VALUE_MAX:
+        raise ValueError(f"a warning value is at most {WARNING_VALUE_MAX} characters")
     return {"code": warning.code, "field": warning.field, "value": warning.value}
 
 
 def _sprint_to_json(sprint: Sprint) -> dict[str, Any]:
-    if sprint.step not in SPRINT_STEPS:
+    if not _in_set(sprint.step, SPRINT_STEPS):
         raise ValueError("unknown sprint step")
-    _check_text(sprint.selector, "sprint.selector")
-    _check_text(sprint.id, "sprint.id")
+    _check_pattern(sprint.selector, SPRINT_SELECTOR_RE, "sprint.selector")
+    _check_pattern(sprint.id, SPRINT_ID_RE, "sprint.id")
     _check_text(sprint.name, "sprint.name")
     _check_text(sprint.board, "sprint.board")
     return {
@@ -307,11 +449,12 @@ def _sprint_to_json(sprint: Sprint) -> dict[str, Any]:
 
 
 def _failure_to_json(failure: Failure) -> dict[str, Any]:
-    if failure.code not in FAILURE_CODES:
+    if not _in_set(failure.code, FAILURE_CODES):
         raise ValueError("unknown failure code")
-    if failure.detail is not None and failure.detail not in FAILURE_DETAILS:
+    if failure.detail is not None and not _in_set(failure.detail, FAILURE_DETAILS):
         raise ValueError("unknown failure detail")
-    _check_text(failure.outcome, "failure.outcome")
+    if failure.outcome is not None and not _in_set(failure.outcome, SESSION_OUTCOMES):
+        raise ValueError("unknown failure outcome")
     return {"code": failure.code, "outcome": failure.outcome, "detail": failure.detail}
 
 
@@ -395,7 +538,7 @@ def _parse_warnings(text: object) -> tuple[DraftWarning, ...]:
         if not isinstance(item, dict) or set(item) != _WARNING_KEYS:
             raise _unreadable("warnings")
         code, field = item["code"], item["field"]
-        if not isinstance(code, str) or not isinstance(field, str):
+        if not _in_set(code, WARNING_CODES) or not _in_set(field, WARNING_FIELDS):
             raise _unreadable("warnings")
         out.append(DraftWarning(code, field, _str_or_none(item["value"], "warnings")))
     return tuple(out)
@@ -406,19 +549,26 @@ def _parse_failure(text: object) -> Failure | None:
         return None
     raw = _object(text, "failure", _FAILURE_KEYS)
     code = raw.get("code")
-    if not isinstance(code, str):
+    outcome = raw.get("outcome")
+    detail = raw.get("detail")
+    if (
+        not _in_set(code, FAILURE_CODES)
+        or (outcome is not None and not _in_set(outcome, SESSION_OUTCOMES))
+        or (detail is not None and not _in_set(detail, FAILURE_DETAILS))
+    ):
         raise _unreadable("failure")
-    return Failure(
-        code=code,
-        outcome=_str_or_none(raw.get("outcome"), "failure"),
-        detail=_str_or_none(raw.get("detail"), "failure"),
-    )
+    return Failure(code=str(code), outcome=outcome, detail=detail)
 
 
 def _parse_artifact(sha: object, size: object) -> ArtifactRef | None:
     if sha is None and size is None:
         return None
-    if not isinstance(sha, str) or not _is_int(size):
+    if (
+        not isinstance(sha, str)
+        or not re.fullmatch(SHA256_RE, sha)
+        or not _is_int(size)
+        or not 0 <= size <= INT64_MAX  # type: ignore[operator]
+    ):
         raise _unreadable("artifact")
     return ArtifactRef(sha, size)  # type: ignore[arg-type]
 
@@ -557,7 +707,7 @@ def insert_draft(
     if status not in STATUSES:
         raise ValueError("unknown status")
     _check_text(site, "site", nullable=False)
-    _check_text(project, "project", nullable=False)
+    _check_pattern(project, PROJECT_RE, "project", nullable=False, max_len=PROJECT_MAX)
     _check_text(repo, "repo")
     _check_text(type, "type")
     _check_text(run_token, "run_token")
@@ -596,22 +746,28 @@ def _column_value(column: str, value: object) -> object:
             raise ValueError("unknown status")
         if column == "origin" and text not in ORIGINS:
             raise ValueError("origin is interactive or headless")
+        if column == "project":
+            return _check_pattern(text, PROJECT_RE, column, nullable=False, max_len=PROJECT_MAX)
+        if column == "created_key":
+            return _check_ticket_key(text, column)
+        if column == "parent":
+            return _check_pattern(text, PARENT_KEY_RE, column)
+        if column == "title" and text is not None and len(text) > TITLE_MAX:
+            raise ValueError(f"a title is at most {TITLE_MAX} characters")
         return text
     if column == "generation":
         return _check_generation(value)
-    if column in ("ticket_labels", "overrides"):
-        if isinstance(value, str) or not isinstance(value, Sequence):
-            raise ValueError(f"{column} is a list of text")
-        for item in value:
-            _check_text(item, column, nullable=False)
-        return _json_text(list(value), column)
+    if column == "ticket_labels":
+        return _json_text(_check_labels(value, column), column)
+    if column == "overrides":
+        return _json_text(_check_overrides(value), column)
     if column == "fields":
-        if not isinstance(value, Mapping):
-            raise ValueError("fields is an object")
-        return _json_text(dict(value), column)
+        return _json_text(_check_fields(value), column)
     if column == "warnings":
-        if isinstance(value, str) or not isinstance(value, Sequence):
+        if not isinstance(value, (list, tuple)):
             raise ValueError("warnings is a list")
+        if len(value) > WARNINGS_MAX:
+            raise ValueError(f"warnings holds at most {WARNINGS_MAX} entries")
         return _json_text([_warning_to_json(_as(DraftWarning, w)) for w in value], column)
     if column == "sprint":
         return _json_text(_sprint_to_json(_as(Sprint, value)), column)
@@ -645,15 +801,15 @@ def update_draft(
         raise ValueError("update_draft needs at least one change")
     sets: list[str] = ["updated_at = ?"]
     params: list[object] = [utc_now() if now is None else now]
-    for column, value in changes.items():
-        if column not in _WRITABLE:
-            raise ValueError(f"{column!r} cannot be changed")
+    for given, value in changes.items():
+        if type(given) is not str or given not in _COLUMN_SQL:
+            raise ValueError(f"{given!r} cannot be changed")
+        column = _COLUMN_SQL[given]
         if column == "artifact":
             ref = None if value is None else _as(ArtifactRef, value)
             if ref is not None:
                 _check_sha(ref.sha256, "artifact sha256")
-                if not _is_int(ref.size) or ref.size < 0:
-                    raise ValueError("artifact size must be a non-negative integer")
+                _check_int(ref.size, "artifact size")
             sets += ["artifact_sha256 = ?", "artifact_size = ?"]
             params += [None, None] if ref is None else [ref.sha256, ref.size]
         elif column == "failure":
@@ -668,9 +824,10 @@ def update_draft(
             params.append(_column_value(column, value))
     where = ["draft_id = ?"]
     params.append(_check_draft_id(draft_id))
-    for column, value in (expect or {}).items():
-        if column not in _CONDITIONAL:
-            raise ValueError(f"{column!r} cannot be tested")
+    for given, value in (expect or {}).items():
+        if type(given) is not str or given not in _CONDITIONAL_SQL:
+            raise ValueError(f"{given!r} cannot be tested")
+        column = _CONDITIONAL_SQL[given]
         where.append(f"{column} IS ?")
         params.append(None if value is None else _expected(column, value))
     cursor = conn.execute(
@@ -703,45 +860,46 @@ def insert_attempt(
 ) -> Attempt:
     """Append an attempt with outcome ``unknown`` for the draft's current generation.
 
-    The key, generation, site and project are read from the draft row (so under T10
-    the row is updated first, in the same transaction); ``n`` is one more than the
-    highest of the draft. ``attempt_id`` is ticket-create's own 128 random bits in
-    URL-safe base64 unless the caller supplies one to pair audit records.
+    One ``INSERT ... SELECT`` statement does it all, so it is atomic even in
+    autocommit: the key, generation, site and project are read from the draft row
+    (so under T10 the row is updated first, in the same transaction) and ``n`` is
+    one more than the highest of the draft. ``attempt_id`` is ticket-create's own
+    128 random bits in URL-safe base64 unless the caller supplies one to pair audit
+    records; a second attempt of one draft never reuses an id.
     """
     _check_draft_id(draft_id)
     _check_sha(plan_sha256, "plan_sha256")
     _check_sha(body_sha256, "body_sha256")
-    _check_text(ticketctl_attempt_id, "ticketctl_attempt_id")
-    row = conn.execute(
-        "SELECT generation, site, project FROM drafts WHERE draft_id = ?", (draft_id,)
-    ).fetchone()
-    if row is None:
-        raise ValueError("no such draft")
-    generation, site, project = row
+    _check_pattern(ticketctl_attempt_id, TICKETCTL_ATTEMPT_ID_RE, "ticketctl_attempt_id")
     new_id = secrets.token_urlsafe(16) if attempt_id is None else attempt_id
-    _check_text(new_id, "attempt_id", nullable=False)
+    _check_pattern(new_id, ATTEMPT_ID_RE, "attempt_id", nullable=False)
     cursor = conn.execute(
         "INSERT INTO attempts (draft_id, n, generation, site, project, attempt_id, "
         "ticketctl_attempt_id, key, plan_sha256, body_sha256, outcome, started_at) "
-        "SELECT ?, COALESCE(MAX(n), 0) + 1, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', ? "
-        "FROM attempts WHERE draft_id = ? "
+        "SELECT d.draft_id, "
+        "(SELECT COALESCE(MAX(a.n), 0) + 1 FROM attempts a WHERE a.draft_id = d.draft_id), "
+        "d.generation, d.site, d.project, ?, ?, "
+        "'ticket-create:' || d.draft_id || "
+        "CASE WHEN d.generation = 0 THEN '' ELSE ':' || d.generation END, "
+        "?, ?, 'unknown', ? "
+        "FROM drafts d WHERE d.draft_id = ? AND NOT EXISTS "
+        "(SELECT 1 FROM attempts a WHERE a.draft_id = d.draft_id AND a.attempt_id = ?) "
         f"RETURNING {_ATTEMPT_COLUMNS}",  # noqa: S608
         (
-            draft_id,
-            generation,
-            site,
-            project,
             new_id,
             ticketctl_attempt_id,
-            dedupe_key(draft_id, generation),
             plan_sha256,
             body_sha256,
             utc_now() if now is None else now,
             draft_id,
+            new_id,
         ),
     )
     created = cursor.fetchone()
     cursor.close()
+    if created is None:
+        exists = conn.execute("SELECT 1 FROM drafts WHERE draft_id = ?", (draft_id,)).fetchone()
+        raise ValueError("no such draft" if exists is None else "attempt_id is already used")
     return _attempt_from_row(created)
 
 
@@ -758,11 +916,15 @@ def resolve_attempt(
     """Overwrite the ``unknown`` outcome of attempt ``n`` once; False when it is not unknown.
 
     This is the single change an attempt row may undergo. ``ended_at`` records when.
+    ``created`` and ``reused`` need a ticket key; ``failed`` takes none.
     """
-    if outcome not in DEFINITE_OUTCOMES:
+    _check_int(n, "n", low=1, high=GENERATION_MAX)
+    if not _in_set(outcome, DEFINITE_OUTCOMES):
         raise ValueError("an attempt resolves to created, reused or failed")
-    _check_text(ticket_key, "ticket_key")
-    _check_text(ticketctl_attempt_id, "ticketctl_attempt_id")
+    _check_ticket_key(ticket_key, "ticket_key")
+    if (outcome == "failed") != (ticket_key is None):
+        raise ValueError("ticket_key is given for created and reused and for no other outcome")
+    _check_pattern(ticketctl_attempt_id, TICKETCTL_ATTEMPT_ID_RE, "ticketctl_attempt_id")
     cursor = conn.execute(
         "UPDATE attempts SET outcome = ?, ticket_key = ?, "
         "ticketctl_attempt_id = COALESCE(?, ticketctl_attempt_id), ended_at = ? "
@@ -782,7 +944,7 @@ def resolve_unknown_attempts(
 ) -> int:
     """T15: every ``unknown`` attempt of ``generation`` becomes ``reused``; returns how many."""
     _check_generation(generation)
-    _check_text(ticket_key, "ticket_key", nullable=False)
+    _check_ticket_key(ticket_key, "ticket_key", nullable=False)
     cursor = conn.execute(
         "UPDATE attempts SET outcome = 'reused', ticket_key = ?, ended_at = ? "
         "WHERE draft_id = ? AND generation = ? AND outcome = 'unknown'",

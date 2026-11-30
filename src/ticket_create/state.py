@@ -120,12 +120,22 @@ _V1: Migration = (
 # its ``unknown`` outcome is overwritten (outcome, ticket_key,
 # ticketctl_attempt_id and ended_at; the identity columns never change) and is
 # deleted only with its draft. A draft's seed is written with the row and never
-# changed, and a draft id is never renamed.
+# changed, and a draft id is never renamed. The insert triggers also close
+# INSERT OR REPLACE and REPLACE INTO (SQLite runs BEFORE INSERT triggers before it
+# resolves a conflict, so a replace would otherwise delete the old row, and with it
+# the draft's resolved attempts through the cascade). An attempt is born unresolved;
+# while it is unknown it may only be overwritten as a whole (outcome moves with the
+# answer), and created and reused carry a ticket key.
 _V2: Migration = (
     """
     CREATE TRIGGER attempts_are_append_only_update
     BEFORE UPDATE ON attempts
     WHEN OLD.outcome != 'unknown'
+        OR (NEW.outcome = 'unknown' AND (
+            NEW.ticket_key IS NOT OLD.ticket_key
+            OR NEW.ended_at IS NOT OLD.ended_at
+            OR NEW.ticketctl_attempt_id IS NOT OLD.ticketctl_attempt_id))
+        OR (NEW.outcome IN ('created', 'reused') AND NEW.ticket_key IS NULL)
         OR NEW.draft_id IS NOT OLD.draft_id
         OR NEW.n IS NOT OLD.n
         OR NEW.generation IS NOT OLD.generation
@@ -138,6 +148,25 @@ _V2: Migration = (
         OR NEW.started_at IS NOT OLD.started_at
     BEGIN
         SELECT RAISE(ABORT, 'attempts are append-only');
+    END
+    """,
+    """
+    CREATE TRIGGER attempts_are_append_only_insert
+    BEFORE INSERT ON attempts
+    WHEN NEW.outcome != 'unknown'
+        OR NEW.ticket_key IS NOT NULL
+        OR NEW.ended_at IS NOT NULL
+        OR EXISTS (SELECT 1 FROM attempts WHERE draft_id = NEW.draft_id AND n = NEW.n)
+    BEGIN
+        SELECT RAISE(ABORT, 'attempts are append-only');
+    END
+    """,
+    """
+    CREATE TRIGGER drafts_insert_never_replaces
+    BEFORE INSERT ON drafts
+    WHEN EXISTS (SELECT 1 FROM drafts WHERE draft_id = NEW.draft_id)
+    BEGIN
+        SELECT RAISE(ABORT, 'a draft is never replaced');
     END
     """,
     """
