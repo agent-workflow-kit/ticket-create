@@ -878,9 +878,18 @@ class Client:
         if re.fullmatch(grammars.PROJECT, project) is None:
             raise usage_error("invalid_argument", "--project does not match the project grammar")
         args = ["sites", "resolve", f"{project}-{PLACEHOLDER_NUMBER}", "--json", *self._scope(None)]
-        data = self._read(args, "sites resolve", ["site"])
-        assert data is not None
-        site = data["site"]
+        reply = self._call(args, ["site"])
+        if reply.exit == 21 and reply.status in ("error", "broken"):
+            # Exit 21 is ambiguity even when the body is unreadable; only site names are kept.
+            sites = [c for c in _candidates(reply.err) if re.fullmatch(grammars.SITE, c)]
+            raise CliError(
+                "ambiguous",
+                "several sites match the project: pass --site",
+                details={"candidates": sites},
+            )
+        if reply.status != "ok" or reply.data is None:
+            raise _read_failure(reply, "sites resolve")
+        site = reply.data["site"]
         if not isinstance(site, str) or re.fullmatch(grammars.SITE, site) is None:
             raise _lower_failed("sites resolve", None)
         return site
