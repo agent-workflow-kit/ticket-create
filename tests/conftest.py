@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from .pty_session import DEFAULT_TIMEOUT, PtySession, launch
+from .pty_session import DEFAULT_TIMEOUT, PtySession, finalize_sessions, launch
 
 
 @pytest.fixture
@@ -14,6 +14,8 @@ def pty(tmp_path: Path) -> Iterator[Callable[..., PtySession]]:
 
     Every session started through it is closed at teardown (its process group killed,
     the leader reaped, the master end closed), whether the test passed, failed or timed out.
+    A close failure, or output the emulator does not model (unless the test sets
+    ``session.expect_unhandled = True``), fails the test at teardown.
     """
     sessions: list[PtySession] = []
 
@@ -34,8 +36,7 @@ def pty(tmp_path: Path) -> Iterator[Callable[..., PtySession]]:
     try:
         yield start
     finally:
-        for session in reversed(sessions):
-            session.close()
+        finalize_sessions(sessions)
 
 
 @pytest.fixture(autouse=True)

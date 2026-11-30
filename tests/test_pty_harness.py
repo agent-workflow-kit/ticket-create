@@ -2,22 +2,27 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import re
+import resource
 import signal
 import sys
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from ticket_create.gateway import PtyStartError, spawn_pty
+from ticket_create.gateway import PtyCloseError, PtyStartError, spawn_pty
 
 from .pty_session import (
     CTRL_C,
     PtySession,
     ScreenTimeout,
     base_env,
+    finalize_sessions,
     launch,
 )
 
@@ -36,6 +41,16 @@ def alive(pid: int) -> bool:
     except OSError:
         return False
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
+
+
+def wait_dead(pid: int, limit: float = 2.0) -> bool:
+    """True once ``pid`` is gone, polled against a bounded monotonic deadline (a kill is async)."""
+    deadline = time.monotonic() + limit
+    while alive(pid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.01)
+    return True
 
 
 def open_fds() -> int:
@@ -281,7 +296,7 @@ def test_close_kills_the_whole_process_group_it_created(tmp_path: Path) -> None:
     assert alive(grandchild)
     s.close()
     assert not alive(s.pid)
-    assert not alive(grandchild)
+    assert wait_dead(grandchild)
     assert open_fds() == fds
 
 
@@ -357,3 +372,127 @@ def test_the_terminal_is_a_real_one_that_echoes_and_translates(pty: Pty) -> None
     s.wait_for("typed")  # the line discipline echoes input
     s.send(CTRL_C)
     assert s.wait_exit() != 0
+
+
+# hardening (review round 1) ---------------------------------------------------------------
+
+
+@needs_proc
+def test_a_master_descriptor_above_1023_still_works(tmp_path: Path) -> None:
+    wanted = 1400
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if hard != resource.RLIM_INFINITY and hard < wanted:
+        pytest.skip("the hard descriptor limit is too low")
+    opened: list[int] = []
+    if soft != resource.RLIM_INFINITY and soft < wanted:
+        resource.setrlimit(resource.RLIMIT_NOFILE, (wanted, hard))
+    try:
+        opened = [os.open(os.devnull, os.O_RDONLY) for _ in range(1100)]
+        assert opened[-1] >= 1024
+        with launch(child("size"), home=tmp_path) as s:
+            s.wait_for("ready 24x80")
+            s.line("size")
+            s.wait_for("size 24x80")
+    finally:
+        for fd in opened:
+            os.close(fd)
+        resource.setrlimit(resource.RLIMIT_NOFILE, (soft, hard))
+
+
+def test_concurrent_close_wait_and_signals_are_safe(tmp_path: Path) -> None:
+    s = launch(child("stubborn"), home=tmp_path)
+    try:
+        s.wait_for("stubborn pid=")
+        errors: list[BaseException] = []
+        waited: list[bool] = []
+
+        def guarded(call: Callable[[], object]) -> Callable[[], None]:
+            def run() -> None:
+                try:
+                    result = call()
+                    if isinstance(result, bool):
+                        waited.append(result)
+                except BaseException as exc:  # noqa: BLE001 (collected and asserted below)
+                    errors.append(exc)
+
+            return run
+
+        calls = [
+            lambda: s.proc.close(),
+            lambda: s.proc.close(),
+            lambda: s.proc.wait(5.0),
+            lambda: s.proc.send_signal(signal.SIGUSR1),
+        ]
+        threads = [threading.Thread(target=guarded(c)) for c in calls]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(15.0)
+        assert not any(t.is_alive() for t in threads)
+        assert errors == []
+        assert s.proc.returncode == -signal.SIGKILL
+        assert True in waited
+    finally:
+        s.close()
+
+
+def test_the_fixture_finalizer_surfaces_a_close_failure_and_still_closes_the_rest(
+    tmp_path: Path,
+) -> None:
+    a = launch(child("stubborn"), home=tmp_path)
+    b = launch(child("stubborn"), home=tmp_path)
+    real_close = a.proc.close
+
+    def failing_close() -> None:
+        real_close()
+        raise PtyCloseError("pid 1 stayed alive")
+
+    a.proc.close = failing_close  # type: ignore[method-assign]  # pyright: ignore
+    with pytest.raises(AssertionError, match="stayed alive"):
+        finalize_sessions([a, b])
+    assert b.proc.closed
+    assert b.proc.returncode is not None
+
+
+def test_the_fixture_finalizer_fails_on_unhandled_output_unless_the_test_opted_out(
+    tmp_path: Path,
+) -> None:
+    s = launch(child("exit"), home=tmp_path)
+    s.emulator.unhandled.append("CSI 5;10 r")
+    with pytest.raises(AssertionError, match="CSI 5;10 r"):
+        finalize_sessions([s])
+    assert s.proc.closed
+    t = launch(child("exit"), home=tmp_path)
+    t.emulator.unhandled.append("CSI 5;10 r")
+    t.expect_unhandled = True
+    finalize_sessions([t])
+    assert t.proc.closed
+
+
+def test_the_dump_lists_unhandled_sequences(pty: Pty) -> None:
+    s = pty(child("size"))
+    s.wait_for("ready")
+    s.emulator.unhandled.append("CSI 5;10 r")
+    assert "CSI 5;10 r" in s.dump()
+    s.expect_unhandled = True
+
+
+def test_a_pty_session_with_unhandled_output_is_visible_in_a_real_run(pty: Pty) -> None:
+    s = pty([sys.executable, "-I", "-c", "print('\\x1b[5;10rdone')"])
+    s.wait_for("done")
+    assert s.emulator.unhandled == ["CSI 5;10 r"]
+    s.expect_unhandled = True
+
+
+def test_an_eio_on_write_is_a_broken_pipe(pty: Pty, monkeypatch: pytest.MonkeyPatch) -> None:
+    s = pty(child("exit"))
+    s.wait_exit()
+
+    def eio(_fd: int, _data: object) -> int:
+        raise OSError(errno.EIO, "Input/output error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "write", eio)
+        with pytest.raises(BrokenPipeError, match="exited"):
+            s.proc.write(b"x")
+    assert s.proc.read(1.0) == b""

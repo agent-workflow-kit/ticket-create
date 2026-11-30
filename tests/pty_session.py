@@ -72,6 +72,8 @@ class PtySession:
         self.emulator = Emulator(rows, cols)
         self.timeout = timeout
         self.eof_seen = False
+        self.expect_unhandled = False
+        """Set by a test that deliberately prints sequences the emulator does not model."""
 
     def __enter__(self) -> PtySession:
         return self
@@ -97,7 +99,9 @@ class PtySession:
         """The screen framed with its size and cursor, for a failure message."""
         e = self.emulator
         body = "\n".join(f"|{line}" for line in e.lines())
-        return f"screen {e.rows}x{e.cols}, cursor {e.cursor}, eof={self.eof_seen}:\n{body}"
+        unhandled = f"\nunhandled: {e.unhandled}" if e.unhandled else ""
+        head = f"screen {e.rows}x{e.cols}, cursor {e.cursor}, eof={self.eof_seen}"
+        return f"{head}:\n{body}{unhandled}"
 
     def pump(self, timeout: float) -> bool:
         """Read once into the screen; True when output arrived, False when none did in time."""
@@ -185,6 +189,25 @@ class PtySession:
 
     def close(self) -> None:
         self.proc.close()
+
+
+def finalize_sessions(sessions: list[PtySession]) -> None:
+    """Close every session (newest first), then fail on a close error or unhandled output.
+
+    Every session is closed even when an earlier one fails. A session whose emulator
+    recorded sequences it does not model fails the test unless it set
+    :attr:`PtySession.expect_unhandled`.
+    """
+    problems: list[str] = []
+    for session in reversed(sessions):
+        try:
+            session.close()
+        except Exception as exc:  # noqa: BLE001 (every session is closed, then all are reported)
+            problems.append(f"closing pid {session.pid} failed: {exc}")
+        if session.emulator.unhandled and not session.expect_unhandled:
+            problems.append(f"unhandled terminal output: {session.emulator.unhandled[:10]}")
+    if problems:
+        raise AssertionError("; ".join(problems))
 
 
 def launch(

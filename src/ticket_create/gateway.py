@@ -12,6 +12,10 @@ The API is deliberately small:
   result. It raises only for a programming error (an empty or non-string argv, a
   missing or ``None`` ``env``) or an exception that interrupts the wait (for example
   ``KeyboardInterrupt``), after the child's process group has been killed.
+* :func:`spawn_pty` starts a program with a pseudo-terminal as its terminal and returns
+  a :class:`PtyProcess` the caller drives (the test harness for terminal programs, #17);
+  it raises :class:`PtyStartError` when the program cannot start and :class:`PtyCloseError`
+  is raised by ``PtyProcess.close`` when the child could not be reaped.
 * :func:`parse_sibling_json` reads a sibling tool's JSON output tolerantly:
   unknown keys are ignored and a missing required key is a failure
   (:class:`SiblingOutputError`).
@@ -28,7 +32,7 @@ import json
 import math
 import os
 import re
-import select
+import selectors
 import shutil
 import signal
 import struct
@@ -395,6 +399,17 @@ class PtyStartError(OSError):
     """:func:`spawn_pty` could not start the program (the message says why)."""
 
 
+class PtyCloseError(RuntimeError):
+    """:meth:`PtyProcess.close` closed the master end but the leader is still not reaped."""
+
+
+def _wait_fd(fd: int, event: int, timeout: float) -> bool:
+    """True when ``fd`` is ready for ``event`` within ``timeout`` (no descriptor-number limit)."""
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, event)
+        return bool(selector.select(max(timeout, 0.0)))
+
+
 class PtyProcess:
     """A child whose stdin, stdout, stderr and controlling terminal are one pseudo-terminal.
 
@@ -405,11 +420,16 @@ class PtyProcess:
     been recycled). :meth:`close` is idempotent, kills that group, reaps the leader and
     closes the master end; use the object as a context manager so a failing caller
     cannot leak either.
+
+    A descendant that leaves the group (a grandchild that calls ``setsid``) is out of
+    reach: the gateway signals only a process group it created and never scans for
+    processes. Calls from several threads are serialized by one lock.
     """
 
     def __init__(self, proc: subprocess.Popen[bytes], master_fd: int) -> None:
         self._proc = proc
         self._fd: int | None = master_fd
+        self._lock = threading.Lock()
         self.pid = proc.pid
         self.returncode: int | None = None
 
@@ -424,15 +444,15 @@ class PtyProcess:
         return self._fd is None
 
     def _master(self) -> int:
-        if self._fd is None:
+        fd = self._fd
+        if fd is None:
             raise ValueError("the pseudo-terminal is closed")
-        return self._fd
+        return fd
 
     def read(self, timeout: float) -> bytes:
         """Up to 64 KiB the child wrote; ``b""`` at the end of output; ``TimeoutError`` if none."""
         fd = self._master()
-        ready, _, _ = select.select([fd], [], [], max(timeout, 0.0))
-        if not ready:
+        if not _wait_fd(fd, selectors.EVENT_READ, timeout):
             raise TimeoutError(f"no output within {timeout} seconds")
         try:
             return os.read(fd, 65536)
@@ -444,19 +464,28 @@ class PtyProcess:
             raise
 
     def write(self, data: bytes, timeout: float = 5.0) -> None:
-        """Send ``data`` as typed input; ``TimeoutError`` when the line stays full."""
+        """Send ``data`` as typed input.
+
+        Raises ``TimeoutError`` when the terminal does not accept input in time (raw
+        mode, or whenever the write would block) and ``BrokenPipeError`` once the child
+        has exited. In canonical (line) mode the kernel silently drops input beyond about
+        4095 bytes on one line; that is not an error here.
+        """
         fd = self._master()
         deadline = time.monotonic() + timeout
         view = memoryview(data)
         while view:
             remaining = deadline - time.monotonic()
-            _, writable, _ = select.select([], [fd], [], max(remaining, 0.0))
-            if not writable:
+            if not _wait_fd(fd, selectors.EVENT_WRITE, remaining):
                 raise TimeoutError("the terminal did not accept input in time")
             try:
                 view = view[os.write(fd, view) :]
             except BlockingIOError:
                 continue
+            except OSError as exc:
+                if exc.errno == errno.EIO:
+                    raise BrokenPipeError("pty child has exited") from None
+                raise
 
     def resize(self, rows: int, cols: int) -> None:
         """Set the window size; the kernel sends SIGWINCH to the child's foreground group."""
@@ -464,42 +493,74 @@ class PtyProcess:
 
     def send_signal(self, sig: int) -> bool:
         """Signal the child's process group; False when the leader is already reaped."""
-        if self.returncode is not None:
-            return False
-        _signal_group(self.pid, sig)
-        return True
+        with self._lock:
+            if self.returncode is not None:
+                return False
+            _signal_group(self.pid, sig)
+            return True
 
     def wait(self, timeout: float) -> bool:
-        """True once the child has exited (its group is then killed and the leader reaped)."""
-        if self.returncode is not None:
-            return True
+        """True once the child has exited (its group is then killed and the leader reaped).
+
+        The group is killed before the leader is reaped, so an exit status exists only
+        after the whole session is over. The lock is held for each check, not across the
+        wait, so :meth:`close` and :meth:`send_signal` are never blocked for long.
+        """
+        deadline = time.monotonic() + max(timeout, 0.0)
+        while True:
+            with self._lock:
+                if self.returncode is not None:
+                    return True
+                if self._exited():
+                    return True
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.01, remaining))
+
+    def _exited(self) -> bool:
+        """With the lock held: reap the leader if it has exited, killing the group first."""
         if _HAS_WAITID:
-            if not _wait_unreaped(self.pid, timeout):
+            if os.waitid(os.P_PID, self.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is None:
                 return False
             _kill_group(self.pid)
             self.returncode = self._proc.wait()
             return True
-        try:
-            self.returncode = self._proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
+        status = self._proc.poll()
+        if status is None:
             return False
+        self.returncode = status
         _kill_group(self.pid)
         return True
 
     def close(self) -> None:
-        """Kill the group, reap the leader, close the master end; safe to call twice."""
-        if self.returncode is None:
-            _kill_group(self.pid)
-            try:
-                self.returncode = self._proc.wait(timeout=_JOIN_GRACE)
-            except subprocess.TimeoutExpired:
-                pass  # uninterruptible; the caller's test run reports a leaked process
-        if self._fd is not None:
-            fd, self._fd = self._fd, None
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+        """Kill the group, reap the leader, close the master end; safe to call twice.
+
+        The master end is closed even when the leader cannot be reaped within
+        ``_JOIN_GRACE`` seconds of the kill (uninterruptible); then :class:`PtyCloseError`
+        names the pid. The check, the kill and the reap happen under one lock, so
+        concurrent calls of :meth:`wait`, :meth:`send_signal` and ``close`` cannot
+        signal a recycled group or reap twice.
+        """
+        stuck = False
+        with self._lock:
+            if self.returncode is None:
+                _kill_group(self.pid)
+                try:
+                    self.returncode = self._proc.wait(timeout=_JOIN_GRACE)
+                except subprocess.TimeoutExpired:
+                    stuck = True
+            if self._fd is not None:
+                fd, self._fd = self._fd, None
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        if stuck:
+            raise PtyCloseError(
+                f"pid {self.pid} was still alive {_JOIN_GRACE} seconds after SIGKILL "
+                "(the master end is closed)"
+            )
 
 
 def spawn_pty(
@@ -517,6 +578,18 @@ def spawn_pty(
     pseudo-terminal, so its ``/dev/tty`` opens; the caller reads and writes the master
     end through the returned :class:`PtyProcess`. Raises :class:`PtyStartError` when the
     program cannot be started.
+
+    :meth:`PtyProcess.wait` kills the group before it reaps the leader, so an exit
+    status is available only after the session is over. A grandchild that leaves the
+    group with ``setsid`` survives :meth:`PtyProcess.close`; test children must not do
+    that.
+
+    The child runs ``preexec_fn`` after the fork, which Python documents as unsafe in a
+    multithreaded parent (the gateway starts reader threads in :func:`run`, and the lease
+    holder runs a renewal thread). The function makes one call, ``fcntl.ioctl`` with
+    ``TIOCSCTTY`` on descriptor 0 (``setsid`` is done by ``Popen`` before it, and
+    ``os.login_tty`` would need the child too, so there is no better route). The caller
+    must not hold a lock another thread needs at the moment of the fork.
     """
     args = tuple(argv)
     if not args:
@@ -529,11 +602,13 @@ def spawn_pty(
     if isinstance(early, GatewayResult):
         raise PtyStartError(early.stderr)
     master, slave = os.openpty()
+    proc: subprocess.Popen[bytes] | None = None
     try:
         _set_window_size(master, rows, cols)
         flags = fcntl.fcntl(master, fcntl.F_GETFL)
         fcntl.fcntl(master, fcntl.F_SETFL, flags | os.O_NONBLOCK)
         try:
+            # The child runs only the ioctl below between fork and exec (see the docstring).
             proc = subprocess.Popen(
                 args,
                 executable=early,
@@ -547,12 +622,15 @@ def spawn_pty(
             )
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             raise PtyStartError(f"{args[0]}: cannot start: {exc}") from exc
+        return PtyProcess(proc, master)
     except BaseException:
+        if proc is not None and proc.returncode is None:
+            _kill_group(proc.pid)  # the leader is unreaped, so the group id is still ours
+            proc.wait()
         os.close(master)
         raise
     finally:
         os.close(slave)
-    return PtyProcess(proc, master)
 
 
 def _take_controlling_terminal() -> None:

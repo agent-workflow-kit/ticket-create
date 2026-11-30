@@ -7,7 +7,15 @@ of the cursor, autowrap on and off (``CSI ? 7 h/l``), bracketed paste mode
 titles and character-set selection are swallowed. Anything else (scroll regions,
 the alternate screen, insert and delete) is recorded in :attr:`Emulator.unhandled`
 instead of being silently ignored, so a test can assert the program printed nothing
-the emulator does not model.
+the emulator does not model. Every control character that has no effect (a C0 control
+other than ``\\n \\r \\b \\t`` and the vertical tab and form feed) and every C1 control
+(which stays printed, 2 cells) is recorded too, and so is a sequence that was cut short
+or ran past a limit (a CSI of more than 64 characters, a string of more than 1024).
+The record holds at most 1000 entries, then one final ``"... N more"`` entry.
+
+Inside a CSI the controls ``\\n \\r \\b \\t`` (and the vertical tab and form feed) are
+executed as xterm does, CAN and SUB abort the sequence, and a non-ASCII character aborts
+it and is then printed.
 
 Cursor advance follows the interface width rule (``docs/interface.md``, Output
 sanitizing): a printable ASCII character takes 1 cell, a control character takes 0,
@@ -19,7 +27,7 @@ Wrapping follows xterm: writing in the last column sets a pending wrap that the 
 printable character completes (autowrap on), or leaves the cursor in the last
 column so the next character overwrites that cell (autowrap off). A width-2
 character that does not fit in the cells left on its line wraps first (autowrap on)
-or is dropped (autowrap off).
+or is dropped (autowrap off); some terminals print it in the last cell instead.
 """
 
 from __future__ import annotations
@@ -28,6 +36,10 @@ import codecs
 from collections.abc import Callable
 
 _SCROLLBACK_LIMIT = 10_000
+_CSI_LIMIT = 64
+_STRING_LIMIT = 1024
+_UNHANDLED_LIMIT = 1000
+_PARAM_LIMIT = 99_999
 
 
 def cell_width(char: str) -> int:
@@ -58,10 +70,13 @@ class Emulator:
         self.bracketed_paste = False
         self.cursor_visible = True
         self.unhandled: list[str] = []
+        self._dropped = 0
         self._saved = (0, 0)
         self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._state = "ground"
         self._seq = ""
+        self._overflow = False
+        self._strlen = 0
 
     # reading the screen -------------------------------------------------------------
 
@@ -91,9 +106,17 @@ class Emulator:
             self._step(ch)
 
     def resize(self, rows: int, cols: int) -> None:
-        """Change the size: lines cut at the top go to the scrollback, no reflow."""
+        """Change the size, no reflow.
+
+        Shrinking drops blank rows below the cursor from the bottom first; only the
+        remainder is cut at the top (those lines go to the scrollback).
+        """
         if rows < 1 or cols < 1:
             raise ValueError("a screen needs at least one row and one column")
+        while len(self._grid) > rows and self._grid[-1] == self._blank_row():
+            if len(self._grid) - 1 <= self.row:
+                break
+            self._grid.pop()
         while len(self._grid) > rows:
             self._push_scrollback(self._grid.pop(0))
             self.row = max(self.row - 1, 0)
@@ -113,6 +136,18 @@ class Emulator:
 
     def _blank_row(self) -> list[str]:
         return [" "] * self.cols
+
+    def _record(self, what: str) -> None:
+        """Note something the emulator does not model (bounded, see the module docstring)."""
+        if len(self.unhandled) < _UNHANDLED_LIMIT:
+            self.unhandled.append(what)
+            return
+        self._dropped += 1
+        entry = f"... {self._dropped} more"
+        if self._dropped == 1:
+            self.unhandled.append(entry)
+        else:
+            self.unhandled[-1] = entry
 
     def _fit(self, row: list[str]) -> list[str]:
         row = row[: self.cols]
@@ -135,10 +170,9 @@ class Emulator:
         else:  # "string": OSC, DCS, APC, PM and SOS run to BEL or ST
             self._string(ch)
 
-    def _ground(self, ch: str) -> None:
-        if ch == "\x1b":
-            self._state = "esc"
-        elif ch in "\n\x0b\x0c":
+    def _execute(self, ch: str) -> bool:
+        """Run a control character that moves the cursor; False when it is not one of those."""
+        if ch in "\n\x0b\x0c":
             self._line_feed()
         elif ch == "\r":
             self.col = 0
@@ -149,17 +183,36 @@ class Emulator:
         elif ch == "\t":
             self.col = min((self.col // 8 + 1) * 8, self.cols - 1)
             self.pending_wrap = False
-        elif self._width(ch) > 0:
+        else:
+            return False
+        return True
+
+    def _ignored_control(self, ch: str) -> None:
+        self._record(f"C0 U+{ord(ch):04X}")
+
+    def _ground(self, ch: str) -> None:
+        if ch == "\x1b":
+            self._state = "esc"
+            return
+        if self._execute(ch):
+            return
+        code = ord(ch)
+        if code < 0x20 or code == 0x7F:
+            self._ignored_control(ch)  # no effect, but visible to a test
+            return
+        if 0x80 <= code <= 0x9F:
+            self._record(f"C1 U+{code:04X}")  # printed at the upper-bound width
+        if self._width(ch) > 0:
             self._print(ch)
-        # any other control character (bell, shift in and out, DEL) has no effect
 
     def _escape(self, ch: str) -> None:
         self._state = "ground"
         if ch == "[":
-            self._state, self._seq = "csi", ""
+            self._state, self._seq, self._overflow = "csi", "", False
         elif ch in "]PX^_":
             self._state = "string"
             self._seq = ""
+            self._strlen = 0
         elif ch in " #()*+-./%":
             self._state = "esc_skip"
         elif ch == "7":
@@ -177,10 +230,17 @@ class Emulator:
         elif ch == "\x1b":
             self._state = "esc"
         else:
-            self.unhandled.append(f"ESC {ch}")
+            self._record(f"ESC {ch}")
 
     def _string(self, ch: str) -> None:
-        if ch == "\x07":
+        if ch in "\x18\x1a":  # CAN and SUB end the string
+            self._state = "ground"
+            return
+        self._strlen += 1
+        if self._strlen > _STRING_LIMIT:
+            self._record(f"string longer than {_STRING_LIMIT} characters")
+            self._state = "ground"
+        elif ch == "\x07":
             self._state = "ground"
         elif ch == "\x1b":
             self._seq = "\x1b"
@@ -192,18 +252,32 @@ class Emulator:
 
     def _csi(self, ch: str) -> None:
         code = ord(ch)
-        if 0x20 <= code <= 0x3F:
-            self._seq += ch
-        elif 0x40 <= code <= 0x7E:
-            self._state = "ground"
-            self._dispatch(self._seq, ch)
-        elif ch == "\x1b":
+        if ch == "\x1b":
             self._state = "esc"
-        # a control character inside a sequence is ignored
+        elif ch in "\x18\x1a":  # CAN and SUB abort the sequence
+            self._state = "ground"
+        elif code >= 0x80:  # not part of a sequence: abort it and print the character
+            self._record(f"CSI {self._seq} aborted by U+{code:04X}")
+            self._state = "ground"
+            self._ground(ch)
+        elif code < 0x20 or code == 0x7F:
+            if not self._execute(ch):
+                self._ignored_control(ch)
+        elif code <= 0x3F:
+            if len(self._seq) < _CSI_LIMIT:
+                self._seq += ch
+            elif not self._overflow:
+                self._overflow = True
+                self._record(f"CSI longer than {_CSI_LIMIT} characters")
+        else:
+            self._state = "ground"
+            if not self._overflow:
+                self._dispatch(self._seq, ch)
 
     def _dispatch(self, params: str, final: str) -> None:
         private = params.startswith("?")
-        numbers = [int(p) if p.isdigit() else 0 for p in params.lstrip("?").split(";")]
+        parts = params.lstrip("?").split(";")
+        numbers = [min(int(p[:6]), _PARAM_LIMIT) if p.isdigit() else 0 for p in parts]
         first = numbers[0]
         count = first or 1
         if private and final in "hl":
@@ -218,10 +292,10 @@ class Emulator:
                 elif mode == 25:
                     self.cursor_visible = on
                 else:
-                    self.unhandled.append(f"CSI ?{mode} {final}")
+                    self._record(f"CSI ?{mode} {final}")
             return
         if private or any(c in params for c in " !\"$'<=>"):
-            self.unhandled.append(f"CSI {params} {final}")
+            self._record(f"CSI {params} {final}")
             return
         if final == "A":
             self._move(self.row - count, self.col)
@@ -244,7 +318,10 @@ class Emulator:
         elif final == "J":
             self._erase_display(first)
         elif final == "K":
-            self._erase_line(first)
+            if first in (0, 1, 2):
+                self._erase_line(first)
+            else:
+                self._record(f"CSI {params} K")
         elif final == "m":
             pass
         elif final == "s":
@@ -253,7 +330,7 @@ class Emulator:
             self.row, self.col = self._saved
             self.pending_wrap = False
         else:
-            self.unhandled.append(f"CSI {params} {final}")
+            self._record(f"CSI {params} {final}")
 
     def _move(self, row: int, col: int) -> None:
         self.row = min(max(row, 0), self.rows - 1)
@@ -272,7 +349,7 @@ class Emulator:
         elif mode in (2, 3):
             self._grid = [self._blank_row() for _ in range(self.rows)]
         else:
-            self.unhandled.append(f"CSI {mode} J")
+            self._record(f"CSI {mode} J")
 
     def _erase_line(self, mode: int) -> None:
         line = self._grid[self.row]
@@ -281,12 +358,18 @@ class Emulator:
         )
         for c in range(start, end):
             line[c] = " "
-        self._heal(self.row)
+        self._heal(self.row, start - 1, end)
 
-    def _heal(self, row: int) -> None:
-        """Blank the half of a wide character whose other half was erased or overwritten."""
+    def _heal(self, row: int, first: int = 0, last: int | None = None) -> None:
+        """Blank the half of a wide character whose other half was erased or overwritten.
+
+        Only the cells from ``first`` to ``last`` (inclusive, default the whole row) are
+        looked at, so a write costs the width of the write, not the width of the screen.
+        """
         line = self._grid[row]
-        for c, cell in enumerate(line):
+        stop = self.cols if last is None else min(last + 1, self.cols)
+        for c in range(max(first, 0), stop):
+            cell = line[c]
             if cell == "" and (c == 0 or line[c - 1] in ("", " ") or self._width(line[c - 1]) != 2):
                 line[c] = " "
             elif cell not in ("", " ") and self._width(cell) == 2:
@@ -317,7 +400,7 @@ class Emulator:
         line[self.col] = ch
         for extra in range(1, width):
             line[self.col + extra] = ""
-        self._heal(self.row)
+        self._heal(self.row, self.col - 1, self.col + width)
         self.col += width
         if self.col >= self.cols:
             self.col = self.cols - 1
