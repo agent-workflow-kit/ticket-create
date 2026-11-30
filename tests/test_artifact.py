@@ -1,7 +1,9 @@
 """The strict reader: file kinds, caps, strict UTF-8, strict JSON, text rules, frozen checks.
 
 Every test builds its files under ``tmp_path``. A signal alarm bounds each test, so a reader
-bug that blocks on a FIFO or a device fails the test instead of hanging the suite.
+bug that blocks on a FIFO or a device fails the test instead of hanging the suite. The alarm
+raises ``AlarmTimeout``, a ``BaseException`` the reader's ``except Exception`` cannot swallow
+(a ``TimeoutError`` is an ``OSError``, which the reader turns into a ``Failure``).
 """
 
 from __future__ import annotations
@@ -11,6 +13,7 @@ import json
 import os
 import signal
 import socket
+import time
 from collections.abc import Iterator
 from decimal import Decimal
 from pathlib import Path
@@ -34,13 +37,20 @@ from ticket_create.artifact import (
 CAP = 4096
 
 
+class AlarmTimeout(BaseException):
+    """Raised by the test alarm; not an ``Exception``, so the reader cannot swallow it."""
+
+
+ALARM_SECONDS = 20
+
+
 @pytest.fixture(autouse=True)
 def _bounded() -> Iterator[None]:
     def on_alarm(signum: int, frame: object) -> None:
-        raise TimeoutError("reader blocked")
+        raise AlarmTimeout("reader blocked")
 
     old = signal.signal(signal.SIGALRM, on_alarm)
-    signal.setitimer(signal.ITIMER_REAL, 20)
+    signal.setitimer(signal.ITIMER_REAL, ALARM_SECONDS)
     try:
         yield
     finally:
@@ -74,7 +84,23 @@ def test_cap_constants() -> None:
     assert MAX_JSON_DEPTH == 8
 
 
-# --- file kinds (cases 1-9) -------------------------------------------------------------------
+def test_the_alarm_is_not_swallowed_by_the_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A blocked read must fail the test: the reader's blanket handler must not catch the alarm."""
+    path = put(tmp_path, "x")
+
+    def slow_open(*_a: object, **_k: object) -> int:
+        time.sleep(5)
+        return -1
+
+    monkeypatch.setattr(artifact.os, "open", slow_open)
+    signal.setitimer(signal.ITIMER_REAL, 0.2)
+    with pytest.raises(AlarmTimeout):
+        read_text(path, cap=CAP)
+
+
+# --- file kinds -------------------------------------------------------------------------------
 
 
 def test_regular_file_is_read(tmp_path: Path) -> None:
@@ -157,8 +183,11 @@ def test_socket_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         assert fail(read_text(tmp_path / "sock", cap=CAP)).code == "artifact_invalid"
 
 
-def test_path_with_nul_is_a_failure_not_an_exception() -> None:
-    assert isinstance(read_text("a\x00b", cap=CAP), Failure)
+@pytest.mark.parametrize("path", ["a\x00b", "/tmp/secret\x00name", None, 5])
+def test_an_invalid_path_is_a_frozen_file_failure_that_does_not_echo_it(path: object) -> None:
+    f = fail(read_text(path, cap=CAP))  # type: ignore[arg-type]
+    assert (f.code, f.detail) == ("artifact_invalid", "frozen_file")
+    assert f.message == "the path is not valid"
 
 
 def test_unreadable_file_is_a_failure(tmp_path: Path) -> None:
@@ -172,7 +201,7 @@ def test_unreadable_file_is_a_failure(tmp_path: Path) -> None:
         path.chmod(0o600)
 
 
-# --- size cap (cases 10-13) -------------------------------------------------------------------
+# --- size cap ---------------------------------------------------------------------------------
 
 
 def test_file_at_the_cap_is_read(tmp_path: Path) -> None:
@@ -242,7 +271,7 @@ def test_set_file_over_the_artifact_cap_is_refused(tmp_path: Path) -> None:
     assert fail(read_text(path, cap=4096)).detail == "frozen_file"
 
 
-# --- strict UTF-8 (cases 14-19) ---------------------------------------------------------------
+# --- strict UTF-8 -----------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -281,7 +310,7 @@ def test_crlf_is_kept_by_the_text_reader(tmp_path: Path) -> None:
     assert isinstance(result, TextFile) and result.text == "a\r\nb"
 
 
-# --- strict JSON (cases 20-34) ----------------------------------------------------------------
+# --- strict JSON ------------------------------------------------------------------------------
 
 
 def j(tmp_path: Path, text: str | bytes) -> Failure | JsonFile:
@@ -354,6 +383,25 @@ def test_element_count_at_the_cap_is_accepted(tmp_path: Path) -> None:
     assert isinstance(value, list) and len(value) == n
 
 
+def test_element_count_exactly_at_the_cap_is_accepted_and_one_more_is_refused(
+    tmp_path: Path,
+) -> None:
+    # One container plus (n - 1) commas count n nodes.
+    n = artifact.MAX_JSON_NODES
+    value = ok_json(j(tmp_path, "[" + ",".join(["0"] * n) + "]"))
+    assert isinstance(value, list) and len(value) == n
+    json_fail(tmp_path, "[" + ",".join(["0"] * (n + 1)) + "]")
+
+
+def test_containers_count_toward_the_element_cap(tmp_path: Path) -> None:
+    n = artifact.MAX_JSON_NODES
+    # "[" + n - 1 one-element "[]" children: 1 + (n - 1) containers + (n - 2) commas = 2n - 2.
+    half = n // 2 + 1
+    text = "[" + ",".join(["[]"] * half) + "]"  # 1 + half containers + (half - 1) commas
+    assert 1 + half + (half - 1) > n
+    json_fail(tmp_path, text)
+
+
 def test_lone_surrogate_escape_is_refused(tmp_path: Path) -> None:
     json_fail(tmp_path, '{"a": "\\ud800"}')
 
@@ -388,6 +436,23 @@ def test_numbers_keep_their_decimal_form(tmp_path: Path) -> None:
     assert isinstance(value, dict)
     assert str(value["d"]) == "1.50"
     assert type(value["i"]) is int
+
+
+def test_a_small_decimal_renders_with_format_f_not_str(tmp_path: Path) -> None:
+    value = ok_json(j(tmp_path, "0.0000001"))
+    assert value == Decimal("0.0000001")
+    assert isinstance(value, Decimal)
+    assert format(value, "f") == "0.0000001"
+
+
+def test_negative_zero_integer_reads_as_zero(tmp_path: Path) -> None:
+    value = ok_json(j(tmp_path, "-0"))
+    assert value == 0 and type(value) is int
+
+
+def test_negative_zero_decimal_keeps_its_sign(tmp_path: Path) -> None:
+    value = ok_json(j(tmp_path, "-0.0"))
+    assert isinstance(value, Decimal) and value == Decimal("-0.0") and value.is_signed()
 
 
 def test_booleans_are_not_numbers(tmp_path: Path) -> None:
@@ -560,6 +625,13 @@ def test_field_string_value_rejects_every_replaced_code_point(tmp_path: Path, va
 
 def test_field_array_items_are_checked(tmp_path: Path) -> None:
     assert art_fail(tmp_path, base(fields={"F": ["ok", "a\nb"]})).detail == "field"
+
+
+def test_pins_current_behavior_a_long_combining_run_is_accepted_pending_16(
+    tmp_path: Path,
+) -> None:
+    """The sanitizer truncates the run rather than replacing a code point; todo(#16) decides."""
+    assert isinstance(art(tmp_path, base(title="a" + "́" * 20)), JsonFile)
 
 
 def test_non_string_title_is_left_to_the_validator(tmp_path: Path) -> None:

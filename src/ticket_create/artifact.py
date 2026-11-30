@@ -15,6 +15,16 @@ text fields hold no code point the sanitizer would replace.
 A ``Failure`` has a ``code`` (``artifact_missing`` or ``artifact_invalid``), a ``detail``
 (``frozen_file``, ``json``, ``schema`` or ``field``) and a fixed ``message`` that never echoes the
 file's content.
+
+Numbers come back as ``int`` or ``Decimal``. A consumer renders a ``Decimal`` with
+``format(d, "f")``, never ``str(d)``: ``0.0000001`` reads as ``Decimal("1E-7")``, whose ``str`` has
+an exponent and fails the slot grammar. ``-0`` reads as the integer 0; ``-0.0`` keeps its sign.
+
+Only the final path component is protected by ``O_NOFOLLOW``. Parent directories are trusted, and
+the sha256 check binds the frozen content.
+
+The text check covers only string title, body, notes, field names and field values. Rejecting
+non-string and nested shapes and applying the slot grammars to the other keys rests with #16.
 """
 
 from __future__ import annotations
@@ -95,6 +105,8 @@ def _load(path: str | os.PathLike[str], cap: int) -> tuple[bytes, str] | Failure
         fd = os.open(path, _OPEN_FLAGS)
     except OSError as exc:
         return _open_failure(exc)
+    except (ValueError, TypeError):
+        return _bad("frozen_file", "the path is not valid")
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
@@ -227,6 +239,11 @@ def _first_replaced(text: str, keep: str) -> str | None:
 
 def _check_text_fields(value: object) -> Failure | None:
     """Reject, in title, body, notes and fields, every code point the sanitizer would replace."""
+    # todo(#16): reject non-string and nested shapes and apply the slot grammars to type, labels,
+    # parent, assignee, draft_id and run_token; the reader checks only string text fields.
+    # todo(#16): decide whether a run of more than COMBINING_RUN_CAP combining marks is refused
+    # (the sanitizer truncates it, so shown text would differ from sent text); #18 needs a corpus
+    # case either way.
     if not isinstance(value, dict):
         return _bad("schema", "the artifact is not a JSON object")
     for key, keep in (("title", ""), ("body_md", "\n\t"), ("notes", "\n\t")):
