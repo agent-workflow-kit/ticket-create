@@ -62,7 +62,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from . import gateway
 from .state import StateError, Store, _busy, _internal, _is_busy
@@ -251,9 +251,8 @@ def is_held(
         return False
     if not _row_is_valid(found):
         raise _internal("state.db is damaged: the lease row is malformed")
-    pid, start, _token, expires_at = found
-    expired = clock.time() > expires_at + TTL_SECONDS
-    return not (expired or _holder_dead(pid, start, processes))
+    takeable, _expired = _takeable(found, clock, processes)
+    return not takeable
 
 
 def _write(conn: sqlite3.Connection, sql: str, params: tuple[object, ...]) -> int:
@@ -298,6 +297,17 @@ def _holder_dead(pid: int, stored_start: str, processes: ProcessTable) -> bool:
     if current == "" or stored_start == "":
         return False  # cannot tell: alive
     return current != stored_start
+
+
+def _takeable(found: tuple[Any, ...], clock: Clock, processes: ProcessTable) -> tuple[bool, bool]:
+    """``(takeable, expired)`` for a validated lease row: the one takeover rule.
+
+    A row is takeable when its expiry passed by more than one time to live or its holder is
+    dead. ``acquire`` takes over by it and ``is_held`` reads it the other way.
+    """
+    pid, start, _token, expires_at = found
+    expired = clock.time() > expires_at + TTL_SECONDS
+    return expired or _holder_dead(pid, start, processes), expired
 
 
 def _check_draft_id(draft_id: object) -> None:
@@ -376,9 +386,9 @@ def acquire(
                 (draft_id, me.pid, me.start_time, token, wall + TTL_SECONDS),
             )
         else:
-            pid, start, old_token, expires_at = found
-            expired = clock.time() > expires_at + TTL_SECONDS
-            if not (expired or _holder_dead(pid, start, processes)):
+            _pid, _start, old_token, expires_at = found
+            takeable, expired = _takeable(found, clock, processes)
+            if not takeable:
                 raise LeaseHeld("the draft's lease is held by another process")
             mono, wall = clock.monotonic(), clock.time()
             # A takeover because of expiry also pins the expiry just read: a holder that
@@ -399,7 +409,19 @@ def acquire(
                 ),
             )
         if changed == 1:
-            _emit(on_event, "taken_over" if took_over else "acquired", draft_id)
+            try:
+                _emit(on_event, "taken_over" if took_over else "acquired", draft_id)
+            except BaseException:
+                # an interrupt from the callback: no Lease will be returned to release the row
+                try:
+                    _write(
+                        conn,
+                        "DELETE FROM lease WHERE draft_id = ? AND token = ?",
+                        (draft_id, token),
+                    )
+                except StateError:
+                    pass  # the interrupt is the answer; an unreleased row expires
+                raise
             return Lease(draft_id, token, took_over, clock, opener, on_event, interval, mono, wall)
     raise LeaseHeld("the draft's lease is contended")
 
@@ -488,6 +510,22 @@ class Lease:
         if changed:
             _emit(self._on_event, "lost", self.draft_id)
 
+    def _mark_released(self) -> None:
+        """The lease ended without a loss (no event); :meth:`release` then returns False."""
+        with self._cond:
+            if self._state == "held":
+                self._state = "released"
+                self._cond.notify_all()
+
+    def _draft_gone(self, conn: sqlite3.Connection) -> bool:
+        try:
+            found = conn.execute(
+                "SELECT 1 FROM drafts WHERE draft_id = ?", (self.draft_id,)
+            ).fetchone()
+        except sqlite3.Error as exc:
+            raise _db_error(exc) from None
+        return found is None
+
     def _require_usable(self) -> None:
         if self._foreign():
             raise LeaseLost("the lease belongs to another process")
@@ -558,7 +596,13 @@ class Lease:
     # --- renewal and release -------------------------------------------------
 
     def renew(self, conn: sqlite3.Connection) -> None:
-        """Extend the expiry; :class:`LeaseLost` when the token is no longer in the row."""
+        """Extend the expiry; :class:`LeaseLost` when the token is no longer in the row.
+
+        When the draft itself no longer exists (T2, T18 and T19 delete the lease row with it)
+        the lease is marked released without a ``lost`` event, and :meth:`release` then
+        returns False; that is not an error. A missing row of a draft that still exists is a
+        takeover: ``lost``.
+        """
         if self._foreign():
             raise LeaseLost("the lease belongs to another process")
         with self._cond:  # one locked section: the check and the decision cannot be split
@@ -573,6 +617,10 @@ class Lease:
             (wall + TTL_SECONDS, self.draft_id, self.token),
         )
         if changed != 1:
+            if self._draft_gone(conn):
+                # T2, T18 and T19 delete the lease row with the draft: nothing was taken over
+                self._mark_released()
+                raise LeaseLost("the draft was deleted")
             self._mark_lost()
             raise LeaseLost("the draft's lease was taken over")
         with self._cond:
@@ -582,7 +630,11 @@ class Lease:
                 self._cond.notify_all()
 
     def release(self, conn: sqlite3.Connection) -> bool:
-        """Delete the row if it still carries this token; True when it did."""
+        """Delete the row if it still carries this token; True when it did.
+
+        False after T2, T18 or T19 deleted the row with the draft (and after a takeover);
+        that is not an error.
+        """
         if self._foreign():
             return False
         with self._cond:

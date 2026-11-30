@@ -121,6 +121,29 @@ def _doc_refusal(cell: str) -> tuple[str, str] | None:
     return (m.group(1), m.group(2)) if m else None
 
 
+# The doc's phrase for an allowed cell -> the plan name the code uses for it. A column whose
+# plan is fixed by the column (continue, discard) is keyed by the phrase and the column.
+_PHRASE_PLANS: dict[tuple[str, str | None], str] = {
+    ("full create", None): "full_create",
+    ("full create with the same key", None): "full_create_same_key",
+    ("an override of the full create", None): "full_create_with_sprint",
+    ("new generation, full create", None): "new_generation",
+    ("sprint-only run", None): "sprint_only",
+    ("sprint-only run (the stored sprint)", None): "sprint_only_stored",
+    ("allowed", "continue"): "continue",
+    ("allowed", "discard"): "discard",
+    ("allowed, its prompt says a ticket may exist", "discard"): "discard_unknown",
+}
+# Cells the doc marks as decided by the live check, not by the cell: (status, column) -> plan.
+_LIVE_CELLS: dict[tuple[str, str], str] = {
+    ("drafting", "continue"): "continue",  # allowed for an orphan, exit 20 live otherwise
+    ("drafting", "discard"): "discard",  # exit 20 live while the draft is live
+}
+_DOC_COLUMNS = ("create", "again", "sprint", "continue", "discard")
+_ORPHAN_PHRASE = "allowed for an orphan"
+_LIVE_PHRASE = "exit 20 `live` while the draft is live"
+
+
 def test_the_code_agrees_with_the_interface_table() -> None:
     rows = _doc_rows()
     assert set(rows) == set(STATUSES)
@@ -128,21 +151,27 @@ def test_the_code_agrees_with_the_interface_table() -> None:
     for status, cells in rows.items():
         assert len(cells) == 5
         resolved: list[str] = []
-        for i, cell in enumerate(cells):
+        for cell in cells:
             resolved.append(resolved[-1] if cell == "same" else cell)
-            assert i == len(resolved) - 1
-        for column, cell in zip(
-            ("create", "again", "sprint", "continue", "discard"), resolved, strict=True
-        ):
-            doc = _doc_refusal(cell)
+        for column, cell in zip(_DOC_COLUMNS, resolved, strict=True):
             outcome, code, detail = CELLS[(status, column)]
-            if doc is None or doc[1] == "live":
-                # "allowed for an orphan" and "exit 20 live": the live check decides, not the cell
-                assert outcome == "allow", (status, column, cell)
-            else:
-                assert outcome == "refuse", (status, column, cell)
+            where = (status, column, cell)
+            if (status, column) in _LIVE_CELLS:
+                assert cell.startswith((_ORPHAN_PHRASE, _LIVE_PHRASE)), where
+                assert (outcome, detail) == ("allow", _LIVE_CELLS[(status, column)]), where
+                continue
+            doc = _doc_refusal(cell)
+            if doc is not None:
+                assert doc[1] != "live", where  # only the cells above are decided by the live check
+                assert outcome == "refuse", where
                 assert code is not None
-                assert (exit_of[code], detail) == doc, (status, column)
+                assert (exit_of[code], detail) == doc, where
+                continue
+            plan = _PHRASE_PLANS.get((cell, None)) or _PHRASE_PLANS.get((cell, column))
+            assert plan is not None, f"unrecognised phrase in the Gate table: {where}"
+            assert (outcome, detail) == ("allow", plan), where
+            decision = gate.gate(status, request_for(column))
+            assert (decision.allowed, decision.plan) == (True, plan), where
 
 
 def test_prune_allows_every_status_and_retention_is_not_the_gates() -> None:
@@ -511,8 +540,24 @@ def test_a_timeout_is_a_lookup_error(tmp_path: Path, world: World) -> None:
 def test_a_missing_agent_spawn_is_a_lookup_error(tmp_path: Path, world: World) -> None:
     world.draft("ready", agent_id=AGENT)
     missing = gate.AgentSpawn(env={"PATH": ""}, program="agent-spawn", timeout=2.0)
-    with pytest.raises(gate.AgentLookupError):
+    with pytest.raises(gate.AgentLookupError) as info:
         gate.enter(world.store, D0, gate.Request("discard"), spawn=missing, opener=world.opener)
+    assert (info.value.exit_code, info.value.code) == (12, "lower_failed")
+    assert info.value.details == {"tool": "agent-spawn"}
+    assert "not found" in info.value.message
+    assert "did not run" not in info.value.message
+
+
+def test_a_timeout_message_says_it_did_not_run_to_the_end(tmp_path: Path, world: World) -> None:
+    world.draft("ready", agent_id=AGENT)
+    world.sc.add("agent-spawn", match=["show"], delay=3.0, stdout='{"agent": {}}', times=None)
+    quick = gate.AgentSpawn(
+        env=world.sc.env(), program=world.sc.program("agent-spawn"), timeout=0.3
+    )
+    with pytest.raises(gate.AgentLookupError) as info:
+        gate.enter(world.store, D0, gate.Request("discard"), spawn=quick, opener=world.opener)
+    assert "did not run to the end" in info.value.message
+    assert "not found" not in info.value.message
 
 
 def test_create_survives_a_broken_agent_spawn(world: World) -> None:
@@ -653,13 +698,8 @@ def test_an_agent_that_appears_between_the_reads_is_caught(world: World) -> None
     world.draft("failed")
     world.listing([], times=1)  # the first lookup: no agent
     world.listing([world.agent_json("live")], times=1)  # the second one, under the lease
-    done: list[bool] = []
-
-    def on_event(action: str, draft_id: str) -> None:
-        done.append(True)
-
     with pytest.raises(CliError) as info:
-        world.enter(D0, gate.Request("continue"), on_event=on_event)
+        world.enter(D0, gate.Request("continue"))
     assert raises_cli(info) == (20, "refused", "live")
     assert len(world.spawn_calls()) == 2
     assert world.lease_rows() == []

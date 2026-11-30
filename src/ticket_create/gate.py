@@ -234,7 +234,9 @@ class AgentSpawn:
         verb = args[0]
         if allow_exit is not None and done.returncode == allow_exit and not done.timed_out:
             return None
-        if done.not_found or done.timed_out or done.returncode is None:
+        if done.not_found:
+            raise AgentLookupError(f"agent-spawn was not found ({verb})", draft_id=draft_id)
+        if done.timed_out or done.returncode is None:
             raise AgentLookupError(f"agent-spawn {verb} did not run to the end", draft_id=draft_id)
         if not done.ok:
             raise AgentLookupError(

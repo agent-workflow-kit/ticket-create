@@ -613,6 +613,7 @@ def test_the_renewal_thread_stops_when_the_body_raises(setup: Setup) -> None:
 
 def test_the_renewal_thread_reports_a_lost_lease_once_and_stops(setup: Setup) -> None:
     a, b = setup.store(), setup.store()
+    insert_draft(a.conn, "d1")  # a takeover of a draft that exists, not a deleted draft
     old = setup.acquire(a, interval=0.005)
     setup.procs.table[HOLDER_A[0]] = None
     setup.acquire(b, holder=HOLDER_B)
@@ -670,6 +671,56 @@ def test_a_failing_event_callback_never_changes_the_lease(setup: Setup) -> None:
         on_event=boom,
     )
     assert got.release(store.conn) is True
+
+
+def test_a_keyboard_interrupt_from_the_acquired_event_leaves_no_lease_row(setup: Setup) -> None:
+    store = setup.store()
+
+    def interrupt(action: str, draft_id: str) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        setup.acquire(store, on_event=interrupt)
+    assert row(store) == ()
+    assert lease.is_held(store.conn, "d1", clock=setup.clock, processes=setup.procs) is False
+
+
+def test_a_keyboard_interrupt_from_the_taken_over_event_leaves_no_lease_row(setup: Setup) -> None:
+    store = setup.store()
+    setup.acquire(store)
+    setup.procs.table[HOLDER_A[0]] = None  # the holder died
+
+    def interrupt(action: str, draft_id: str) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        setup.acquire(store, holder=HOLDER_B, on_event=interrupt)
+    assert row(store) == ()
+
+
+def test_a_renewal_after_the_draft_was_deleted_is_released_silently(setup: Setup) -> None:
+    store = setup.store()
+    insert_draft(store.conn, "d1")
+    got = setup.acquire(store)
+    store.conn.execute("DELETE FROM lease WHERE draft_id = 'd1'")  # what T2, T18 and T19 do
+    store.conn.execute("DELETE FROM drafts WHERE draft_id = 'd1'")
+    with pytest.raises(LeaseLost):
+        got.renew(store.conn)
+    assert ("lost", "d1") not in setup.events
+    assert got.lost is False
+    assert got.release(store.conn) is False  # not an error: the row went with the draft
+
+
+def test_a_renewal_that_finds_another_token_on_an_existing_draft_is_lost(setup: Setup) -> None:
+    a, b = setup.store(), setup.store()
+    insert_draft(a.conn, "d1")
+    old = setup.acquire(a)
+    setup.procs.table[HOLDER_A[0]] = None
+    setup.acquire(b, holder=HOLDER_B)
+    with pytest.raises(LeaseLost):
+        old.renew(a.conn)
+    assert setup.events.count(("lost", "d1")) == 1
+    assert old.lost is True
 
 
 def test_a_child_process_can_be_started_while_the_renewal_thread_runs(setup: Setup) -> None:
