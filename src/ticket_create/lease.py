@@ -47,7 +47,8 @@ Events (``acquired``, ``released``, ``taken_over``, ``lost``, ``stalled``) go to
 ``on_event`` callback, after the database change and never inside a transaction; a
 failing callback never changes the lease.
 
-TODO(#13): wire ``on_event`` to the ``log.jsonl`` writer (the ``lease`` log event).
+``log.lease_callback(writer)`` is the callback that writes the ``lease`` event to ``log.jsonl``;
+the gate (``gate.enter``) passes it to ``acquire``.
 """
 
 from __future__ import annotations

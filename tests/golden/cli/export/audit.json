@@ -1,0 +1,17 @@
+{
+  "ts": "2026-01-02T03:04:05.123456Z",
+  "seq": 2,
+  "phase": "outcome",
+  "attempt_id": "AAAAAAAAAAAAAAAAAAAAAA",
+  "actor": "human:tester",
+  "decision_id": [],
+  "action": "create",
+  "target": "site-a/PROJ",
+  "inputs": {
+    "draft_id": "0123456789abcdef0123456789abcdef"
+  },
+  "result": {
+    "key": "PROJ-12",
+    "outcome": "created"
+  }
+}

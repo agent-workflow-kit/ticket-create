@@ -12,11 +12,11 @@ document must satisfy the schema and the golden file must hold exactly the text 
 of it (two-space indented JSON, keys in the document's order, a final newline), so a reordered or
 reformatted golden fails and ``True`` is not ``1`` and ``1.0`` is not ``1``.
 
-Which goldens are hand-built: the ``cli/error`` goldens are rendered by the real envelope code, but
-the hook, audit and log goldens are specimens written out by hand in ``tests/test_golden_cases.py``,
-not output of the real writers (those do not exist yet). They pin the shape the writers must
-produce; the issue that owns each writer (hooks #28, audit and log #13) must replace its
-specimens with output the writer renders.
+Which goldens are hand-built: the ``cli/error`` goldens are rendered by the real envelope code, the
+audit and log goldens by the real writers and ``cli/export`` by the command, but the hook goldens
+are specimens written out by hand in ``tests/test_golden_cases.py``, not output of the real writer
+(it does not exist yet). They pin the shape the writer must produce; the issue that owns it
+(hooks #28) must replace its specimens with output the writer renders.
 
 To add a case: write the test, run ``make golden-update`` (it sets ``TICKET_CREATE_UPDATE_GOLDEN=1``
 and runs the whole suite), read the new file and the ``MANIFEST.json`` change in the diff, commit
@@ -75,7 +75,6 @@ PENDING: dict[str, int] = {
     "cli/show.json": 19,
     "cli/discard.json": 19,
     "cli/prune.json": 19,
-    "cli/export.json": 13,
 }
 
 
