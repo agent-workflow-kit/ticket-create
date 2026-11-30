@@ -25,6 +25,7 @@ from typing import Any
 from . import artifact, gateway, grammars, siblings
 from .config import Config
 from .errors import CliError, usage_error
+from .sanitize import sanitize
 
 MAX_CANDIDATE = 256  # schemas/defs.json: error_details.candidates items maxLength
 MAX_CANDIDATES = 200
@@ -78,7 +79,13 @@ def resolve_site(config: Config, env: Mapping[str, str], choice: ProjectChoice) 
 # TODO(#21): the ticketctl client owns every ticketctl read; move this call there and keep the
 # signature (project in, site out, ``CliError`` for exit 21 and lower failures).
 def _ticketctl_sites_resolve(config: Config, env: Mapping[str, str], project: str) -> str:
-    """``ticketctl sites resolve <PROJECT>-1 --json`` (offline: ticketctl's own site rules)."""
+    """``ticketctl sites resolve <PROJECT>-1 --json`` (offline: ticketctl's own site rules).
+
+    The project must fullmatch the project grammar before it is placed in argv (a value such as
+    ``--config=/x`` is refused, never passed on).
+    """
+    if re.fullmatch(grammars.PROJECT, project) is None:
+        raise usage_error("invalid_argument", "--project does not match the project grammar")
     argv = ["ticketctl", "sites", "resolve", f"{project}-{PLACEHOLDER_NUMBER}", "--json"]
     if config.ticketctl_config is not None:
         argv += ["--config", str(config.ticketctl_config)]
@@ -101,11 +108,23 @@ def _ticketctl_sites_resolve(config: Config, env: Mapping[str, str], project: st
         site = body.get("site")
         if isinstance(site, str) and re.fullmatch(grammars.SITE, site):
             return site
-    raise CliError(
-        "lower_failed",
-        "ticketctl sites resolve gave no usable site",
-        details={"tool": "ticketctl"},
-    )
+    details: dict[str, Any] = {"tool": "ticketctl"}
+    lower = _lower_error(body)
+    if lower:
+        details["lower_error"] = lower
+    raise CliError("lower_failed", "ticketctl sites resolve gave no usable site", details=details)
+
+
+def _lower_error(body: Mapping[str, Any] | None) -> dict[str, str]:
+    """``code``, ``message`` and ``reason`` of ticketctl's error envelope, sanitized and capped."""
+    error = body.get("error") if body else None
+    if not isinstance(error, Mapping):
+        return {}
+    return {
+        key: sanitize(value)[:MAX_CANDIDATE]
+        for key in ("code", "message", "reason")
+        if isinstance(value := error.get(key), str)
+    }
 
 
 def _json_object(text: str) -> dict[str, Any] | None:
@@ -122,7 +141,7 @@ def _candidates(body: Mapping[str, Any] | None) -> list[str]:
     names = details.get("candidates") if isinstance(details, Mapping) else None
     if not isinstance(names, list):
         return []
-    items = [n[:MAX_CANDIDATE] for n in names if isinstance(n, str)]
+    items = [n for n in names if isinstance(n, str) and re.fullmatch(grammars.SITE, n)]
     return items[:MAX_CANDIDATES]
 
 
@@ -148,6 +167,8 @@ def resolve_repo(
 ) -> str | None:
     """``--repo``, then ``projects.<site>/<KEY>.repo``, then the cwd's ``origin``, then none."""
     if repo is not None:
+        if re.fullmatch(grammars.REPO, repo) is None:
+            raise usage_error("invalid_argument", "--repo is not a repo id (host/path)")
         return repo
     entry = config.projects.get(f"{site}/{project}")
     if entry is not None and entry.repo is not None:
@@ -159,17 +180,20 @@ def resolve_repo(
 ORIGIN_TIMEOUT = 10.0
 MAX_ORIGIN_OUTPUT = 4096
 _GIT_ENV_NAMES = ("PATH", "HOME", "XDG_CONFIG_HOME", "LANG")
+_GIT_FIXED_ENV = {"GIT_CONFIG_NOSYSTEM": "1"}
 
 
 def _origin_url(env: Mapping[str, str], cwd: str | os.PathLike[str]) -> str | None:
     """The raw ``remote.origin.url`` of the repository around ``cwd``, or ``None``.
 
-    One fixed argv, no shell, a short environment, the cwd as the working directory. Exactly one
-    line is accepted; anything else (several lines, truncated output, a failed call) is no repo.
+    One fixed argv, no shell, a short environment, the cwd as the working directory. Only the
+    repository's own config is read (``--local``; the system config is switched off), so a global
+    ``origin`` is never returned. Exactly one non-empty line is accepted; anything else (several
+    values, truncated output, a failed call) is no repo.
     """
-    git_env = {k: env[k] for k in _GIT_ENV_NAMES if k in env}
+    git_env = {k: env[k] for k in _GIT_ENV_NAMES if k in env} | _GIT_FIXED_ENV
     got = gateway.run(
-        ["git", "config", "--get", "remote.origin.url"],
+        ["git", "config", "--local", "--get-all", "remote.origin.url"],
         env=git_env,
         cwd=cwd,
         timeout=ORIGIN_TIMEOUT,
@@ -180,7 +204,7 @@ def _origin_url(env: Mapping[str, str], cwd: str | os.PathLike[str]) -> str | No
     text = got.stdout
     if not text.endswith("\n") or "\n" in text[:-1]:
         return None
-    return text[:-1]
+    return text[:-1] or None
 
 
 MAX_REMOTE = 2048
@@ -199,7 +223,8 @@ def repo_id_from_remote(url: str) -> str | None:
     The id is ``host[:port]/path``: the scheme, ``user@`` (and a password), a default port and one
     trailing ``.git`` are dropped, the host is lowercased, the scp form ``[user@]host:path``
     becomes ``host/path``. The grammar is strict and ASCII-only: a leading dash, whitespace or
-    any control character, a query or fragment, an empty, ``.`` or ``..`` path segment, an IPv6
+    any control character, a query or fragment, an empty, ``.``, ``..`` or ``.git`` path segment,
+    a path segment with a leading dash, the scp form with host ``file``, an IPv6
     host, a port outside 1 to 65535 or with a leading zero, and any other scheme (``file``,
     ``ext``, ``ftp``) give ``None``. One trailing newline is tolerated (it is how git prints).
     """
@@ -226,6 +251,8 @@ def repo_id_from_remote(url: str) -> str | None:
         scp = re.fullmatch(_SCP, text)
         if scp is None:
             return None
+        if scp["host"].lower() == "file":  # ``file:path`` is a local path, not a host
+            return None
         host, port, path = scp["host"], "", scp["path"].removeprefix("/")
     path = path.removesuffix("/").removesuffix(".git")
     return _finish(host, port, path)
@@ -235,7 +262,10 @@ def _finish(host: str, port: str, path: str) -> str | None:
     if re.fullmatch(_HOST, host) is None:
         return None
     segments = path.split("/")
-    if not all(re.fullmatch(_PATH_SEGMENT, s) and s not in (".", "..") for s in segments):
+    if not all(
+        re.fullmatch(_PATH_SEGMENT, s) and s not in (".", "..", ".git") and not s.startswith("-")
+        for s in segments
+    ):
         return None
     repo_id = host.lower() + (f":{port}" if port else "") + "/" + path
     return repo_id if re.fullmatch(grammars.REPO, repo_id) else None
@@ -244,6 +274,7 @@ def _finish(host: str, port: str, path: str) -> str | None:
 # --- skill preflight --------------------------------------------------------------------
 
 MANIFEST_CAP = 64 * 1024
+MESSAGE_DIRS = 5  # directories named in the message; details.candidates keeps them all
 _SKILL_DIR = r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
 _PLUGIN_NAME = r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}"
 
@@ -300,7 +331,9 @@ def preflight_skill(skill: str, dirs: Sequence[Path]) -> SkillCheck:
             ):
                 return SkillCheck(skill, directory)
     searched = [str(d) for d in dirs]
-    listing = ", ".join(searched) if searched else "(no plugin directories)"
+    listing = ", ".join(searched[:MESSAGE_DIRS]) if searched else "(no plugin directories)"
+    if len(searched) > MESSAGE_DIRS:
+        listing += f" and {len(searched) - MESSAGE_DIRS} more"
     raise CliError(
         "skill_not_found",
         f"skill {skill!r} was not found; searched: {listing}",
@@ -370,6 +403,8 @@ def inspect_template(name: str, path: Path) -> TemplateCheck:
         return result("not_regular")
     if st.st_uid != os.geteuid():
         return result("not_owned")
+    if not os.access(path, os.R_OK):
+        return result("unreadable")
     return result(None)
 
 

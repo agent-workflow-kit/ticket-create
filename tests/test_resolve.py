@@ -219,16 +219,78 @@ def test_missing_ticketctl_is_tool_missing(tmp_path: Path) -> None:
 
 
 def test_the_call_gets_the_environment_given_not_the_process_one(
-    tc: Ticketctl, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("SECRET_TOKEN", "hunter2-do-not-print")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    seen = tmp_path / "seen"
+    fake = bin_dir / "ticketctl"
+    # Records which of three names are set (names only, never values), then answers.
+    fake.write_text(
+        "#!/bin/sh\n"
+        "for v in SECRET_TOKEN PATH HOME; do\n"
+        f'  eval "[ -n \\"\\${{$v+x}}\\" ] && echo $v" >> \'{seen}\'\n'
+        "done\n"
+        'printf \'{"key": null, "rule": "project", "site": "zed"}\\n\'\n'
+    )
+    fake.chmod(0o755)
+    env = {"PATH": str(bin_dir), "HOME": str(tmp_path)}
+    got = resolve.resolve_site(make_config(tmp_path), env, resolve.ProjectChoice("DEMO", None))
+    assert got == "zed"
+    assert seen.read_text().split() == ["PATH", "HOME"]
+
+
+def test_the_project_never_reaches_argv_unless_it_matches_the_grammar(
+    tc: Ticketctl, tmp_path: Path
+) -> None:
+    config = make_config(tmp_path)
+    with pytest.raises(CliError) as exc:
+        resolve.resolve_site(config, tc.env, resolve.ProjectChoice("--config=/x", None))
+    got = (exc.value.code, exc.value.reason, exc.value.exit_code)
+    assert got == ("usage", "invalid_argument", 2)
+    assert tc.sc.calls() == []
+
+
+def test_hostile_candidates_are_dropped_and_valid_ones_kept(tc: Ticketctl, tmp_path: Path) -> None:
+    names = ["alpha", "bad\nname", "\x1b[31mred", "-dash", "beta", "x" * 70, 7]
     tc.sc.add(
         "ticketctl",
         match=["sites", "resolve"],
-        stdout_json=load_sample("ticketctl", "sites-resolve-project"),
-        schema="ticketctl/cli/sites-resolve.json",
+        exit=21,
+        stdout=json.dumps(_error("ambiguous_site", 21, candidates=names)),  # hostile on purpose
     )
-    assert resolve.resolve_site(make_config(tmp_path), tc.env, resolve.ProjectChoice("DEMO", None))
+    with pytest.raises(CliError) as exc:
+        resolve.resolve_site(make_config(tmp_path), tc.env, resolve.ProjectChoice("DEMO", None))
+    assert exc.value.details["candidates"] == ["alpha", "beta"]
+
+
+def _failure_body(**error: Any) -> dict[str, Any]:
+    body = _error("not_found", 10)
+    body["error"].update(error)
+    return body
+
+
+def test_a_failed_call_carries_the_sanitized_lower_error(tc: Ticketctl, tmp_path: Path) -> None:
+    body = _failure_body(message="m" * 400, reason="r\x1b[31m", site="leak", key="K-1")
+    tc.sc.add("ticketctl", match=["sites", "resolve"], exit=10, stdout=json.dumps(body))
+    with pytest.raises(CliError) as exc:
+        resolve.resolve_site(make_config(tmp_path), tc.env, resolve.ProjectChoice("DEMO", None))
+    details = exc.value.details
+    assert details["tool"] == "ticketctl"
+    lower = details["lower_error"]
+    assert set(lower) == {"code", "message", "reason"}
+    assert lower["code"] == "not_found"
+    assert len(lower["message"]) == 256 and "\x1b" not in lower["reason"]
+
+
+def test_a_failed_call_with_a_non_json_body_has_no_lower_error(
+    tc: Ticketctl, tmp_path: Path
+) -> None:
+    tc.sc.add("ticketctl", match=["sites", "resolve"], exit=10, stdout="boom")
+    with pytest.raises(CliError) as exc:
+        resolve.resolve_site(make_config(tmp_path), tc.env, resolve.ProjectChoice("DEMO", None))
+    assert "lower_error" not in exc.value.details
 
 
 # --- type ------------------------------------------------------------------------
@@ -323,6 +385,14 @@ BAD_REMOTES = [
     "https://example.com/téam/service",
     "https://example.com/.git",
     "git@example.com:.git",
+    "https://example.com/team/.git/service",
+    "git@example.com:team/.git/x",
+    "https://example.com/-team/service",
+    "https://example.com/team/-service",
+    "git@example.com:team/-service.git",
+    "file:team/service",
+    "git@file:team/service.git",
+    "FILE:team/service",
     "ftp://example.com/team/service",
     "https://user@/team/service",
     "x" * 5000,
@@ -435,7 +505,84 @@ def test_origin_read_runs_the_one_fixed_git_command(tmp_path: Path) -> None:
         repo=None, site="s", project="P",
     )  # fmt: skip
     assert got == "example.com/a/b"
-    assert seen.read_text().split() == ["config", "--get", "remote.origin.url"]
+    assert seen.read_text().split() == ["config", "--local", "--get-all", "remote.origin.url"]
+
+
+def test_origin_read_drops_system_config_and_gets_a_short_environment(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    seen = tmp_path / "seen"
+    git = bin_dir / "git"
+    git.write_text(
+        "#!/bin/sh\n"
+        f"echo \"nosystem=$GIT_CONFIG_NOSYSTEM\" > '{seen}'\n"
+        f"[ -n \"${{SECRET+x}}\" ] && echo secret >> '{seen}'\n"
+        "printf 'https://example.com/a/b\\n'\n"
+    )
+    git.chmod(0o755)
+    env = {"PATH": str(bin_dir), "SECRET": "x"}
+    resolve.resolve_repo(make_config(tmp_path), env, cwd=tmp_path, repo=None, site="s", project="P")
+    assert seen.read_text().split() == ["nosystem=1"]
+
+
+def _global_origin_env(tmp: Path) -> dict[str, str]:
+    home = tmp / "global-home"
+    home.mkdir()
+    (home / ".gitconfig").write_text('[remote "origin"]\n\turl = https://example.com/global/repo\n')
+    return {**git_env(tmp), "HOME": str(home), "XDG_CONFIG_HOME": str(tmp / "xdg")}
+
+
+@needs_git
+def test_a_global_origin_is_not_read_outside_a_repository(tmp_path: Path) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    got = resolve.resolve_repo(
+        make_config(tmp_path), _global_origin_env(tmp_path), cwd=plain,
+        repo=None, site="s1", project="ONE",
+    )  # fmt: skip
+    assert got is None
+
+
+@needs_git
+def test_a_global_origin_does_not_replace_the_repository_one(tmp_path: Path) -> None:
+    work = git_checkout(tmp_path / "work", "git@example.com:local/repo.git")
+    got = resolve.resolve_repo(
+        make_config(tmp_path), _global_origin_env(tmp_path), cwd=work,
+        repo=None, site="s1", project="ONE",
+    )  # fmt: skip
+    assert got == "example.com/local/repo"
+
+
+@needs_git
+def test_two_origin_values_mean_no_repo(tmp_path: Path) -> None:
+    work = git_checkout(tmp_path / "work", "https://example.com/a/b")
+    with (work / ".git" / "config").open("a") as handle:
+        handle.write("\turl = https://example.com/c/d\n")
+    got = resolve.resolve_repo(
+        make_config(tmp_path), git_env(tmp_path), cwd=work, repo=None, site="s1", project="ONE"
+    )
+    assert got is None
+
+
+@needs_git
+def test_the_enclosing_repository_of_a_nested_cwd_counts(tmp_path: Path) -> None:
+    work = git_checkout(tmp_path / "work", "git@example.com:origin/repo.git")
+    nested = work / "a" / "b"
+    nested.mkdir(parents=True)
+    got = resolve.resolve_repo(
+        make_config(tmp_path), git_env(tmp_path), cwd=nested, repo=None, site="s1", project="ONE"
+    )
+    assert got == "example.com/origin/repo"
+
+
+@pytest.mark.parametrize("repo", ["-oProxyCommand=x", "not a repo", "https://example.com/a/b", ""])
+def test_an_explicit_repo_must_be_a_repo_id(tmp_path: Path, repo: str) -> None:
+    with pytest.raises(CliError) as exc:
+        resolve.resolve_repo(
+            make_config(tmp_path), {"PATH": ""}, cwd=tmp_path, repo=repo, site="s", project="P"
+        )
+    got = (exc.value.code, exc.value.reason, exc.value.exit_code)
+    assert got == ("usage", "invalid_argument", 2)
 
 
 # --- skill preflight -----------------------------------------------------------------
@@ -563,6 +710,16 @@ def test_listed_directories_are_cut_to_the_schema_length(tmp_path: Path) -> None
     assert all(len(c) <= 256 for c in exc.value.details["candidates"])
 
 
+def test_the_message_lists_five_directories_and_counts_the_rest(tmp_path: Path) -> None:
+    dirs = [tmp_path / (f"d{i:02d}" + "x" * 200) for i in range(30)]
+    with pytest.raises(CliError) as exc:
+        resolve.preflight_skill("acme:draft", dirs)
+    assert str(dirs[4]) in exc.value.message and str(dirs[5]) not in exc.value.message
+    assert "and 25 more" in exc.value.message
+    assert len(exc.value.message) <= 4096
+    assert len(exc.value.details["candidates"]) == 30
+
+
 def test_the_bundled_plugin_holds_the_default_skill() -> None:
     bundled = resolve.bundled_plugin_dir()
     assert bundled is not None
@@ -677,3 +834,13 @@ def test_unreadable_to_stat_is_a_problem_not_a_crash(tmp_path: Path) -> None:
         assert check.problem is not None
     finally:
         locked.chmod(stat.S_IRWXU)
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+def test_a_template_the_user_cannot_read_is_a_problem(tmp_path: Path) -> None:
+    path = write_template(tmp_path, "locked.md")
+    path.chmod(0)
+    try:
+        assert resolve.inspect_template("default", path).problem == "unreadable"
+    finally:
+        path.chmod(stat.S_IRUSR | stat.S_IWUSR)

@@ -31,6 +31,7 @@
             "type": "boolean"
           },
           "code": {
+            "description": "Null when the check passed. A check code, not always an error code: skill_not_found for the skill check, template_invalid for the templates check (check-only), tool_missing, tool_too_old or lower_failed for the others.",
             "oneOf": [
               {
                 "$ref": "../defs.json#/$defs/code"

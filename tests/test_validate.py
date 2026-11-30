@@ -471,6 +471,58 @@ def test_skill_and_template_checks_read_no_template_content(s: Setup) -> None:
     assert code == 0 and checks_of(doc)["templates"]["ok"] is True
 
 
+def test_a_repo_override_with_a_missing_skill_fails_the_skill_check(s: Setup) -> None:
+    s.tools()
+    code, doc, _, _ = s.run(
+        config="credential_env: [T]\nrepos:\n  example.com/a/b:\n    skill: acme:nope\n"
+    )
+    assert code == 0 and doc["valid"] is False
+    assert checks_of(doc)["skill"] == {"name": "skill", "ok": False, "code": "skill_not_found"}
+    assert_valid(doc)
+
+
+def test_a_repo_override_plugin_dir_can_supply_the_skill(s: Setup) -> None:
+    s.tools()
+    plugin = make_plugin(s.tmp / "acme-dir", "acme", "draft")
+    code, doc, _, _ = s.run(
+        config=f"credential_env: [T]\nrepos:\n  example.com/a/b:\n    skill: acme:draft\n"
+        f"    plugin_dirs: [{plugin}]\n"
+    )
+    assert code == 0 and doc["valid"] is True
+
+
+def test_a_repo_override_with_a_missing_template_fails_the_templates_check(s: Setup) -> None:
+    s.tools()
+    gone = s.tmp / "gone.md"
+    code, doc, _, _ = s.run(
+        config=f"credential_env: [T]\nrepos:\n  example.com/a/b:\n    templates:\n"
+        f"      Bug: {gone}\n"
+    )
+    assert code == 0 and doc["valid"] is False
+    assert checks_of(doc)["templates"] == {
+        "name": "templates", "ok": False, "code": "template_invalid",
+    }  # fmt: skip
+
+
+def test_text_output_names_the_bad_templates_and_the_searched_directories(
+    s: Setup, capsys: pytest.CaptureFixture[str]
+) -> None:
+    s.tools()
+    bad = s.tmp / "bad name.md"
+    bad.write_text("x")
+    gone = s.tmp / "gone.md"
+    cfg = s.config(
+        f"skill: acme:nope\ncredential_env: [T]\ntemplates:\n  Bug: {gone}\n"
+        f"  Task: {json.dumps(str(bad))}\n"
+    )
+    env = {"PATH": str(s.bin), "HOME": str(s.tmp), "XDG_CONFIG_HOME": str(s.config_home)}
+    code = main(["validate", "--config", str(cfg)], env=env, human_present=lambda: True)
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "templates.Bug: missing" in out and "templates.Task: bad_base_name" in out
+    assert "skill: failed" in out and "searched" in out
+
+
 # --- config: exit 2 ----------------------------------------------------------------
 
 

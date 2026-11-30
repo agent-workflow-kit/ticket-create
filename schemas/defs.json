@@ -1603,7 +1603,7 @@
             "x-untrusted": true
           },
           "maxItems": 200,
-          "description": "Draft ids, or sites, boards or sprints."
+          "description": "Draft ids, or sites, boards or sprints; for skill_not_found, the plugin directories searched."
         },
         "required_fields": {
           "type": "array",
