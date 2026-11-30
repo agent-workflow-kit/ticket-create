@@ -125,3 +125,20 @@ def sanitize(text: str, *, cut_lines: bool = False) -> str:
     if len(out) <= LINE_CAP:
         return out
     return "\n".join(_cut(line) for line in out.split("\n"))
+
+
+def mark_run_too_long(text: str) -> bool:
+    """True when ``text`` holds a run of more than ``COMBINING_RUN_CAP`` combining marks.
+
+    ``sanitize`` cuts such a run, so shown text would differ from sent text; the validator
+    refuses it instead.
+    """
+    marks = 0
+    for ch in text:
+        if ch != "\t" and _kind(ch) == 2:
+            marks += 1
+            if marks > COMBINING_RUN_CAP:
+                return True
+        else:
+            marks = 0
+    return False

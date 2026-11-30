@@ -26,6 +26,8 @@ from typing import Any
 
 import yaml
 
+from .slot import valid_type_name
+
 MAX_CONFIG_BYTES = 1024 * 1024
 MAX_DURATION_S = 100 * 365 * 86400.0
 
@@ -292,22 +294,6 @@ def _plugin_dir(value: Any, key: str) -> Path:
     return path
 
 
-def _valid_type_name(name: str) -> bool:
-    if not 1 <= len(name) <= 64:
-        return False
-    if len(name) == 1:
-        return name.isalnum()
-    mid = " _.()&/+-"
-    return (
-        name[0].isalnum()
-        and all(c.isalnum() or c in mid for c in name[1:-1])
-        and (name[-1].isalnum() or name[-1] in mid[1:])
-    )
-
-
-valid_type_name = _valid_type_name  # the one type-name rule, shared with the --type flag grammar
-
-
 def _type_name(nullable: bool = False) -> Validator:
     def check(value: Any, key: str) -> str | None:
         if value is None and nullable:
@@ -315,7 +301,7 @@ def _type_name(nullable: bool = False) -> Validator:
         if (
             not isinstance(value, str)
             or not _utf8_ok(value)
-            or not _valid_type_name(value)
+            or not valid_type_name(value)
             or "\x00" in value
         ):
             raise _fail(key, "must be an issue type name")
