@@ -1,0 +1,61 @@
+"""What a command handler receives and returns (see ``commands.py``)."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .config import Config, LoadedConfig
+
+ACTOR_MAX = 64
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """A successful command: the result object for ``--json`` and the human text."""
+
+    result: Mapping[str, Any]
+    text: str = ""
+
+
+def normalize_actor_name(name: str) -> str:
+    """``me.name`` as an actor name: disallowed characters become ``_``, cut to 64."""
+    cleaned = re.sub(r"[^A-Za-z0-9._@-]", "_", name)[:ACTOR_MAX]
+    return cleaned or "unknown"
+
+
+@dataclass
+class Context:
+    """The parsed global flags, the environment and the loaded config of one call.
+
+    ``config()`` resolves the effective config. The dispatcher resolves it without a
+    repo; a command that has chosen its repo (the Prepare chain of ``draft``) calls
+    ``config(repo)`` so ``repos.<id>`` overrides apply.
+    """
+
+    json: bool
+    quiet: bool
+    verbose: bool
+    config_path: Path | None
+    actor_arg: str | None
+    decision_ids: tuple[str, ...]
+    env: Mapping[str, str]
+    human_present: Callable[[], bool]
+    loaded: LoadedConfig | None = field(default=None, repr=False)
+
+    def config(self, repo: str | None = None) -> Config:
+        if self.loaded is None:
+            raise RuntimeError("config is not loaded")
+        return self.loaded.resolve(repo)
+
+    @property
+    def actor(self) -> str:
+        """``--actor``, else ``human:<user>`` when a human is present, else ``auto:unknown``."""
+        if self.actor_arg is not None:
+            return self.actor_arg
+        if self.human_present():
+            return f"human:{normalize_actor_name(self.config().me_name)}"
+        return "auto:unknown"
