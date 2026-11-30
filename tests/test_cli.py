@@ -781,3 +781,58 @@ def test_result_file_with_a_very_long_basename(run: Run, tmp_path: Path) -> None
     target = tmp_path / ("n" * 250)
     run("draft", "--result-file", str(target), "--json")
     assert err_of(target.read_text())["code"] == "internal"
+
+
+# --- _emit and _prescan ---------------------------------------------------------
+
+
+class _FailingStream:
+    def __init__(self, fileno: int) -> None:
+        self._fileno = fileno
+
+    def write(self, text: str) -> int:
+        raise BrokenPipeError
+
+    def flush(self) -> None:
+        raise BrokenPipeError
+
+    def fileno(self) -> int:
+        return self._fileno
+
+
+def _open_fds() -> int:
+    return len(os.listdir("/proc/self/fd"))
+
+
+def test_emit_on_a_stream_that_is_not_a_process_stream_is_swallowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ticket_create import cli
+
+    calls: list[tuple[int, int]] = []
+    monkeypatch.setattr(cli.os, "dup2", lambda a, b: calls.append((a, b)))
+    before = _open_fds()
+    cli._emit(_FailingStream(7), "x")  # type: ignore[arg-type]
+    assert calls == [] and _open_fds() == before
+
+
+@pytest.mark.parametrize("target", [1, 2])
+def test_emit_on_a_failed_process_stream_redirects_and_closes_the_opened_fd(
+    monkeypatch: pytest.MonkeyPatch, target: int
+) -> None:
+    from ticket_create import cli
+
+    calls: list[tuple[int, int]] = []
+    monkeypatch.setattr(cli.os, "dup2", lambda a, b: calls.append((a, b)))
+    before = _open_fds()
+    cli._emit(_FailingStream(target), "x")  # type: ignore[arg-type]
+    assert [b for _, b in calls] == [target] and _open_fds() == before
+
+
+def test_result_file_value_that_starts_with_a_dash_is_not_a_path(
+    run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    code, out, _ = run("draft", "--result-file", "--json")
+    assert code == 2 and err_of(out)["code"] == "usage"
+    assert not (tmp_path / "--json").exists()

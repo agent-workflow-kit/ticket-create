@@ -8,6 +8,7 @@ a caller. ``envelope`` builds the ``--json`` document of ``schemas/cli/error.jso
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -121,8 +122,33 @@ _STRING_DETAILS: Mapping[str, int | None] = {
 }
 _MAPPING_DETAILS = frozenset({"plan", "attempt", "lower_error"})
 _TOOLS = frozenset({"ticketctl", "agent-spawn", "claude-session", "wtctl"})
+_KEY_DETAILS = frozenset({"existing_key", "key"})
+# schemas/defs.json: ticket_key pattern "^[A-Z][A-Z0-9_]*-[0-9]+$" (full match, maxLength 160).
+# Not ``$``: it would also match before a trailing newline.
+_TICKET_KEY = r"[A-Z][A-Z0-9_]*-[0-9]+"
+MAX_TICKET_KEY = 160
 MAX_CANDIDATE = 256  # schemas/defs.json: error_details.candidates items maxLength
 MAX_FOUND = 64
+
+
+def _is_required_field(item: Any) -> bool:
+    """One ``required_field`` of ``schemas/defs.json``: name, kind, optional allowed_values."""
+    if not isinstance(item, Mapping) or not {"name", "kind"} <= item.keys():
+        return False
+    if not item.keys() <= {"name", "kind", "allowed_values"}:
+        return False
+    if not (isinstance(item["name"], str) and len(item["name"]) <= 100):
+        return False
+    if not (isinstance(item["kind"], str) and len(item["kind"]) <= 64):
+        return False
+    allowed = item.get("allowed_values")
+    if allowed is None:
+        return True
+    return (
+        isinstance(allowed, list | tuple)
+        and len(allowed) <= 200
+        and all(isinstance(v, str) and len(v) <= 256 for v in allowed)
+    )
 
 
 def _check_details(details: Mapping[str, Any]) -> None:
@@ -132,14 +158,18 @@ def _check_details(details: Mapping[str, Any]) -> None:
             ok = isinstance(value, list | tuple) and len(value) <= MAX_CANDIDATES
             if ok and key == "candidates":
                 ok = all(isinstance(v, str) for v in value)
+            elif ok:
+                ok = all(_is_required_field(v) for v in value)
         elif key in _STRING_DETAILS:
             ok = isinstance(value, str)
+            if ok and key in _KEY_DETAILS:
+                ok = len(value) <= MAX_TICKET_KEY and re.fullmatch(_TICKET_KEY, value) is not None
         elif key in _MAPPING_DETAILS:
             ok = isinstance(value, Mapping)
         elif key == "found":
             ok = value is None or isinstance(value, str)
         else:  # tool
-            ok = value in _TOOLS
+            ok = isinstance(value, str) and value in _TOOLS
         if not ok:
             raise ValueError(f"details[{key!r}] has a value the schema does not allow")
 

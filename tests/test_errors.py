@@ -155,7 +155,17 @@ def test_envelope_with_every_details_member_is_schema_valid_and_capped() -> None
         {"config_key": 5},
         {"hook_stderr": b"x"},
         {"tool": "other"},
+        {"tool": ["a"]},
         {"found": 3},
+        {"required_fields": ["x"]},
+        {"required_fields": [{"name": "a"}]},
+        {"required_fields": [{"name": "a", "kind": "k", "extra": 1}]},
+        {"required_fields": [{"name": "a" * 101, "kind": "k"}]},
+        {"required_fields": [{"name": "a", "kind": "k", "allowed_values": "v"}]},
+        {"required_fields": [{"name": "a", "kind": "k", "allowed_values": [1]}]},
+        {"existing_key": "abc-1"},
+        {"existing_key": "A-1\n"},
+        {"key": "PROJ"},
         {"plan": []},
     ],
 )
@@ -231,3 +241,16 @@ def test_resolve_all_dedupes_and_fails_on_the_first_bad_ref() -> None:
     with pytest.raises(CliError) as exc:
         resolve_all([A, "eeeeee"], [A])
     assert exc.value.exit_code == 10
+
+
+@pytest.mark.parametrize(
+    "details",
+    [
+        {"required_fields": [{"name": "a", "kind": "k"}]},
+        {"required_fields": [{"name": "a", "kind": "k", "allowed_values": None}]},
+        {"required_fields": [{"name": "a", "kind": "k", "allowed_values": ["x", "y"]}]},
+        {"existing_key": "PROJ_1-42", "key": "AB-7"},
+    ],
+)
+def test_details_that_match_the_schema_are_accepted(details: dict) -> None:
+    CliError("internal", "x", details=details)

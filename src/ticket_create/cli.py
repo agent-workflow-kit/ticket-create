@@ -164,9 +164,11 @@ def _prescan(argv: Sequence[str], parser: argparse.ArgumentParser) -> tuple[bool
         elif arg.startswith("--result-file="):
             result_file = arg.partition("=")[2]
         elif arg in value_options:
-            if arg == "--result-file" and i + 1 < len(argv):
+            if arg == "--result-file" and i + 1 < len(argv) and not argv[i + 1].startswith("-"):
                 result_file = argv[i + 1]
-            i += 1
+                i += 1
+            elif arg != "--result-file":
+                i += 1
         elif not arg.startswith("-") and command is None:
             command = arg
         i += 1
@@ -199,9 +201,21 @@ def _emit(stream: TextIO, text: str) -> None:
         stream.flush()
     except (OSError, ValueError):
         try:
-            os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
+            target = stream.fileno()
         except (OSError, ValueError, AttributeError):
+            return
+        if target not in (1, 2):  # not the process's own stdout or stderr: nothing to protect
+            return
+        try:
+            null = os.open(os.devnull, os.O_WRONLY)
+        except OSError:
+            return
+        try:
+            os.dup2(null, target)
+        except OSError:
             pass
+        finally:
+            os.close(null)
 
 
 def _render_error(err: CliError) -> tuple[CliError, dict[str, Any], str]:
