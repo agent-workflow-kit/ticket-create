@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -117,7 +119,7 @@ def test_explicit_config_path_replaces_the_default_and_skips_drop_ins(cfg: Cfg) 
 def test_missing_explicit_config_is_an_error_but_missing_default_is_not(cfg: Cfg) -> None:
     with pytest.raises(ConfigError) as e:
         load_config(env=cfg.env, config_path=cfg.root / "nope.yaml")
-    assert key_of(e).endswith("nope.yaml")
+    assert key_of(e) == "config" and "nope.yaml" in e.value.message
     assert cfg.load().mode == "interactive"
 
 
@@ -465,7 +467,7 @@ def test_invalid_yaml_is_an_error_naming_the_file(cfg: Cfg) -> None:
     path = cfg.main("mode: [unclosed\n")
     with pytest.raises(ConfigError) as e:
         load_config(env=cfg.env)
-    assert key_of(e) == str(path)
+    assert key_of(e) == "config" and str(path) in e.value.message
 
 
 def test_unsafe_yaml_tags_are_refused(cfg: Cfg) -> None:
@@ -491,7 +493,7 @@ def test_oversized_config_file_is_refused(cfg: Cfg) -> None:
     path = cfg.main("# " + "x" * (1024 * 1024) + "\n")
     with pytest.raises(ConfigError) as e:
         load_config(env=cfg.env)
-    assert key_of(e) == str(path)
+    assert key_of(e) == "config" and str(path) in e.value.message
 
 
 def test_non_utf8_config_is_refused(cfg: Cfg) -> None:
@@ -499,7 +501,7 @@ def test_non_utf8_config_is_refused(cfg: Cfg) -> None:
     path.write_bytes(b"mode: \xff\xfe\n")
     with pytest.raises(ConfigError) as e:
         load_config(env=cfg.env)
-    assert key_of(e) == str(path)
+    assert key_of(e) == "config" and str(path) in e.value.message
 
 
 def test_empty_file_and_comment_only_file_are_defaults(cfg: Cfg) -> None:
@@ -638,3 +640,201 @@ def test_scrub_uses_the_loaded_config(cfg: Cfg) -> None:
     assert scrub_credential_env({"TOKEN_VAR": "s", "HOME": "/h"}, c.credential_env) == {
         "HOME": "/h"
     }
+
+
+# --- hostile input (review round 1) -------------------------------------------------
+
+
+def _fails(cfg: Cfg, text: str, key: str | None = None) -> ConfigError:
+    with pytest.raises(ConfigError) as e:
+        cfg.load(text)
+    if key is not None:
+        assert key_of(e) == key
+    return e.value
+
+
+def test_huge_integer_durations_are_errors_not_crashes(cfg: Cfg) -> None:
+    _fails(cfg, f"timeout: {'9' * 400}\n", "timeout")
+    _fails(cfg, f"retention:\n  open: {'9' * 400}\n", "retention.open")
+    _fails(cfg, f"hooks:\n  pre-draft:\n    - {{cmd: x, timeout: {'9' * 400}}}\n")
+
+
+def test_integer_with_thousands_of_digits_is_an_error(cfg: Cfg) -> None:
+    e = _fails(cfg, f"duplicates:\n  limit: {'9' * 5000}\n", "config")
+    assert "9999" not in str(e)
+
+
+def test_hook_timeout_string_with_thousands_of_digits_is_an_error(cfg: Cfg) -> None:
+    _fails(
+        cfg,
+        f"hooks:\n  pre-draft:\n    - {{cmd: x, timeout: '{'9' * 5000}'}}\n",
+        "hooks.pre-draft[0].timeout",
+    )
+
+
+def test_unreadable_config_is_an_error_not_a_crash(cfg: Cfg) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root reads everything")
+    cfg.main("mode: headless\n")
+    cfg.dir.chmod(0o000)
+    try:
+        with pytest.raises(ConfigError) as e:
+            load_config(env=cfg.env)
+        assert key_of(e) == "config"
+    finally:
+        cfg.dir.chmod(0o700)
+
+
+def test_unreadable_drop_in_directory_is_an_error(cfg: Cfg) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root reads everything")
+    cfg.dropin("a.yaml", "mode: headless\n")
+    d = cfg.dir / "config.d"
+    d.chmod(0o000)
+    try:
+        with pytest.raises(ConfigError) as e:
+            load_config(env=cfg.env)
+        assert key_of(e) == "config"
+    finally:
+        d.chmod(0o700)
+
+
+def test_config_yaml_that_is_a_directory_is_an_error(cfg: Cfg) -> None:
+    (cfg.dir / "config.yaml").mkdir()
+    with pytest.raises(ConfigError) as e:
+        load_config(env=cfg.env)
+    assert key_of(e) == "config"
+
+
+def test_config_yaml_that_is_a_dangling_symlink_is_an_error(cfg: Cfg) -> None:
+    (cfg.dir / "config.yaml").symlink_to(cfg.root / "nowhere.yaml")
+    with pytest.raises(ConfigError) as e:
+        load_config(env=cfg.env)
+    assert key_of(e) == "config"
+
+
+def test_config_d_that_is_a_file_is_an_error(cfg: Cfg) -> None:
+    (cfg.dir / "config.d").write_text("x")
+    with pytest.raises(ConfigError) as e:
+        load_config(env=cfg.env)
+    assert key_of(e) == "config"
+
+
+def test_duplicate_mapping_keys_are_refused(cfg: Cfg) -> None:
+    e = _fails(cfg, "credential_env: [A]\ncredential_env: [B]\n", "credential_env")
+    assert "duplicate" in e.message
+    _fails(cfg, "duplicates:\n  limit: 1\n  limit: 2\n", "limit")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'model: "\\ud800"\n',
+        'me:\n  name: "a\\udfffb"\n',
+        'editor: "vi \\ud800"\n',
+        'hooks:\n  pre-draft: [{cmd: "x\\ud800"}]\n',
+        'plugin_dirs: ["/a\\ud800"]\n',
+        'templates:\n  "a\\ud800": /abs/t.md\n',
+        'projects:\n  s/K:\n    default_type: "a\\ud800"\n',
+    ],
+)
+def test_lone_surrogates_are_refused(cfg: Cfg, text: str) -> None:
+    _fails(cfg, text)
+
+
+def test_lone_surrogate_in_the_environment_is_refused(cfg: Cfg) -> None:
+    with pytest.raises(ConfigError):
+        cfg.load(env={"TICKET_CREATE_MODEL": "\udc80"})
+
+
+def test_relative_home_falls_back_to_the_passwd_home() -> None:
+    path = default_config_path({"HOME": "rel/home"})
+    assert path.is_absolute()
+    assert "rel/home" not in str(path)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "ticketctl.config",
+        "ticketctl.site",
+        "me.name",
+        "duplicates.limit",
+        "duplicates.enabled",
+        "retention.open",
+        "limits.title_chars",
+    ],
+)
+def test_flat_dotted_keys_are_refused(cfg: Cfg, key: str) -> None:
+    _fails(cfg, f"{key}: 5\n", key)
+    _fails(cfg, f"repos:\n  {REPO}:\n    {key}: 5\n", f"repos.{REPO}.{key}")
+
+
+def test_large_list_validates_quickly(cfg: Cfg) -> None:
+    names = "".join(f"  - N{i:06d}\n" for i in range(40000))
+    start = time.monotonic()
+    assert len(cfg.load(f"env_allowlist:\n{names}").env_allowlist) == 40000
+    assert time.monotonic() - start < 5
+
+
+def test_repr_hides_hook_commands_model_and_editor(cfg: Cfg) -> None:
+    c = cfg.load(
+        "hooks:\n  pre-draft: [{cmd: HOOK_SENTINEL}]\neditor: EDITOR_SENTINEL\n",
+        env={"TICKET_CREATE_MODEL": "MODEL_SENTINEL"},
+    )
+    text = repr(c)
+    assert "HOOK_SENTINEL" not in text
+    assert "MODEL_SENTINEL" not in text
+    assert "EDITOR_SENTINEL" not in text
+    assert "HOOK_SENTINEL" not in repr(c.hooks.pre_draft[0])
+
+
+def test_path_errors_do_not_echo_the_value(cfg: Cfg) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root owns everything")
+    e = _fails(cfg, "plugin_dirs: [/usr]\n", "plugin_dirs")
+    assert "/usr" not in e.message
+    f = cfg.root / "SENTINEL_FILE"
+    f.write_text("x")
+    e = _fails(cfg, f"plugin_dirs: [{f}]\n", "plugin_dirs")
+    assert "SENTINEL_FILE" not in e.message
+
+
+@pytest.mark.parametrize("value", ["a\nb", "-fast", "-", "a\x1bb", "a\x7fb", "a\x85b"])
+def test_model_refuses_control_characters_and_leading_dash(cfg: Cfg, value: str) -> None:
+    _fails(cfg, f"model: {json.dumps(value)}\n", "model")
+    with pytest.raises(ConfigError) as e:
+        cfg.load(env={"TICKET_CREATE_MODEL": value})
+    assert key_of(e) == "model"
+
+
+def test_model_allows_inner_dash(cfg: Cfg) -> None:
+    assert cfg.load("model: claude-sonnet-5\n").model == "claude-sonnet-5"
+
+
+@pytest.mark.parametrize("value", ["0x10", "0o7", "1_000", "1:30", "1:30.5", "+5_0"])
+def test_yaml_one_one_numbers_stay_strings(cfg: Cfg, value: str) -> None:
+    _fails(cfg, f"duplicates:\n  limit: {value}\n", "duplicates.limit")
+    _fails(cfg, f"limits:\n  title_chars: {value}\n", "limits.title_chars")
+
+
+def test_leading_zero_integer_is_decimal_not_octal(cfg: Cfg) -> None:
+    assert cfg.load("duplicates:\n  limit: 010\n").duplicates_limit == 10
+
+
+def test_plain_decimal_integers_and_floats_still_load(cfg: Cfg) -> None:
+    assert cfg.load("duplicates:\n  limit: +7\n").duplicates_limit == 7
+    assert cfg.load("timeout: 1.5\n").timeout_s == 1.5
+    assert cfg.load("timeout: 30\n").timeout_s == 30.0
+    assert cfg.load("timeout: .5\n").timeout_s == 0.5
+
+
+def test_timeout_one_thirty_is_a_string_and_fails_the_grammar(cfg: Cfg) -> None:
+    _fails(cfg, "timeout: 1:30\n", "timeout")
+    _fails(cfg, "timeout: 1:30.5\n", "timeout")
+
+
+@pytest.mark.parametrize("names", ["ABC", b"ABC"])
+def test_scrub_refuses_a_bare_string(names: object) -> None:
+    with pytest.raises(TypeError):
+        scrub_credential_env({"A": "1"}, names)  # type: ignore[arg-type]

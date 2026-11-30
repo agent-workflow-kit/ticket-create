@@ -72,7 +72,7 @@ class ConfigError(Exception):
 
 @dataclass(frozen=True)
 class Hook:
-    cmd: str
+    cmd: str = field(repr=False)
     timeout_s: float
     async_run: bool = False
 
@@ -99,7 +99,7 @@ class Config:
     ticketctl_site: str | None
     skill: str
     mode: str
-    model: str | None
+    model: str | None = field(repr=False)
     timeout_s: float | None
     cwd: str | None
     sandbox: str
@@ -112,12 +112,12 @@ class Config:
     projects: Mapping[str, Project]
     duplicates_enabled: bool
     duplicates_limit: int
-    editor: str | None
+    editor: str | None = field(repr=False)
     retention_open_s: float
     retention_done_s: float
     artifact_bytes: int
     title_chars: int
-    hooks: Hooks
+    hooks: Hooks = field(repr=False)
 
 
 Validator = Callable[[Any, str], Any]
@@ -128,6 +128,15 @@ Validator = Callable[[Any, str], Any]
 
 def _fail(key: str, message: str) -> ConfigError:
     return ConfigError(key, message)
+
+
+def _utf8_ok(value: str) -> bool:
+    """False for a string that cannot be encoded as UTF-8 (a lone surrogate)."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _str(lo: int, hi: int, pattern: str | None = None, *, nullable: bool = False) -> Validator:
@@ -141,6 +150,8 @@ def _str(lo: int, hi: int, pattern: str | None = None, *, nullable: bool = False
             raise _fail(key, f"length must be {lo} to {hi}")
         if "\x00" in value:
             raise _fail(key, "must not contain a NUL character")
+        if not _utf8_ok(value):
+            raise _fail(key, "must be text that can be encoded as UTF-8")
         if pattern is not None and not re.fullmatch(pattern, value):
             raise _fail(key, "has an invalid format")
         return value
@@ -187,8 +198,12 @@ def _seconds(value: Any, key: str, units: tuple[str, ...]) -> float:
     """A positive finite duration in seconds: a number, or a number with one of ``units``."""
     if isinstance(value, bool):
         raise _fail(key, "must be a duration")
-    if isinstance(value, int | float):
+    if isinstance(value, int):
+        if not 0 < value <= MAX_DURATION_S:  # compared before float(): a huge int overflows it
+            raise _fail(key, "must be a positive duration of at most 100 years")
         seconds = float(value)
+    elif isinstance(value, float):
+        seconds = value
     elif isinstance(value, str):
         m = re.fullmatch(_DURATION, value)
         if m is None:
@@ -219,6 +234,8 @@ def _abs_path_value(value: Any, key: str) -> Path:
         raise _fail(key, "must be an absolute path string")
     if not 2 <= len(value) <= 4096 or not value.startswith("/") or "\x00" in value:
         raise _fail(key, "must be an absolute path")
+    if not _utf8_ok(value):
+        raise _fail(key, "must be text that can be encoded as UTF-8")
     if ".." in value.split("/"):
         raise _fail(key, "must not contain a .. component")
     return Path(value)
@@ -234,13 +251,13 @@ def _check_owned(path: Path, key: str, *, directory: bool) -> None:
     except FileNotFoundError:
         return
     except OSError as exc:
-        raise _fail(key, f"cannot inspect {path}: {exc.strerror}") from None
+        raise _fail(key, f"cannot inspect the path: {exc.strerror}") from None
     if st.st_uid != os.geteuid():
-        raise _fail(key, f"{path} is not owned by the current user")
+        raise _fail(key, "the path is not owned by the current user")
     if directory and not stat.S_ISDIR(st.st_mode):
-        raise _fail(key, f"{path} must be a directory")
+        raise _fail(key, "the path must be a directory")
     if not directory and not stat.S_ISREG(st.st_mode):
-        raise _fail(key, f"{path} must be a regular file")
+        raise _fail(key, "the path must be a regular file")
 
 
 def _path(*, nullable: bool = False) -> Validator:
@@ -257,10 +274,12 @@ def _list_of(item: Validator) -> Validator:
         if not isinstance(value, list):
             raise _fail(key, "must be a list")
         out: list[Any] = []
+        seen: set[Any] = set()
         for entry in value:
             normalized = item(entry, key)
-            if normalized in out:
+            if normalized in seen:
                 raise _fail(key, "must not repeat an entry")
+            seen.add(normalized)
             out.append(normalized)
         return tuple(out)
 
@@ -290,7 +309,12 @@ def _type_name(nullable: bool = False) -> Validator:
     def check(value: Any, key: str) -> str | None:
         if value is None and nullable:
             return None
-        if not isinstance(value, str) or not _valid_type_name(value) or "\x00" in value:
+        if (
+            not isinstance(value, str)
+            or not _utf8_ok(value)
+            or not _valid_type_name(value)
+            or "\x00" in value
+        ):
             raise _fail(key, "must be an issue type name")
         return value
 
@@ -341,13 +365,15 @@ def _projects(value: Any, key: str) -> dict[str, Project]:
     return out
 
 
-_HOOK_TIMEOUT = r"([0-9]+)(ms|s|m)?"
+_HOOK_TIMEOUT = r"([0-9]{1,9})(ms|s|m)?"
 
 
 def _hook_timeout(value: Any, key: str) -> float:
     if isinstance(value, bool):
         raise _fail(key, "must be seconds (1 to 600) or a duration")
     if isinstance(value, int):
+        if not 1 <= value <= 600:  # compared before float(): a huge int overflows it
+            raise _fail(key, "must be 1 to 600 seconds")
         seconds = float(value)
     elif isinstance(value, str) and (m := re.fullmatch(_HOOK_TIMEOUT, value)):
         number = int(m.group(1))
@@ -395,6 +421,8 @@ def _hooks(value: Any, key: str) -> Hooks:
     )
 
 
+# No control characters (category Cc) and no leading "-": the model is passed as a flag value.
+_MODEL = r"[^\x00-\x1f\x7f-\x9f-][^\x00-\x1f\x7f-\x9f]*"
 _ENV_NAME = r"[A-Za-z_][A-Za-z0-9_]{0,127}"
 _SETTING_SOURCES = _list_of(_enum("user", "project", "local"))
 
@@ -404,7 +432,7 @@ VALIDATORS: dict[str, Validator] = {
     "ticketctl.site": _str(1, 64, _SITE, nullable=True),
     "skill": _str(1, 128, r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"),
     "mode": _enum("interactive", "headless"),
-    "model": _str(1, 128, nullable=True),
+    "model": _str(1, 128, _MODEL, nullable=True),
     "timeout": _duration("ms", "s", "m", nullable=True),
     "cwd": _enum("caller", "session-dir", nullable=True),
     "sandbox": _enum("required", "preferred", "off"),
@@ -464,13 +492,85 @@ DEFAULTS: dict[str, Any] = {
 # --- reading files ------------------------------------------------------------
 
 
+class _Refused(yaml.YAMLError):
+    """A YAML construct the config never allows; the message is fixed text."""
+
+
+_YAML_INT = "tag:yaml.org,2002:int"
+_YAML_FLOAT = "tag:yaml.org,2002:float"
+
+
 class _Loader(yaml.SafeLoader):
-    """Safe YAML without aliases: a 1 MiB file of nested aliases must not blow up later walks."""
+    """Safe YAML for the config.
+
+    No aliases (a 1 MiB file of nested aliases must not blow up later walks), no duplicate
+    mapping keys, and integers and floats read as YAML 1.2 core: ``010``, ``0x10``, ``1_0`` and
+    ``1:30`` stay strings instead of becoming 8, 16, 10 and 90.
+    """
 
     def compose_node(self, parent: Any, index: Any) -> Any:
         if self.check_event(yaml.AliasEvent):
-            raise yaml.YAMLError("YAML aliases are not allowed in the config")
+            raise _Refused("YAML aliases are not allowed in the config")
         return super().compose_node(parent, index)
+
+    def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
+        if isinstance(node, yaml.MappingNode):
+            self.flatten_mapping(node)
+            seen: set[Any] = set()
+            for key_node, _ in node.value:
+                key = self.construct_object(key_node, deep=True)
+                try:
+                    if key in seen:
+                        raise _fail(_safe_key(key), "duplicate key")
+                    seen.add(key)
+                except TypeError:
+                    break  # unhashable: the base class reports it
+        return super().construct_mapping(node, deep=deep)
+
+
+def _construct_decimal_int(loader: yaml.SafeLoader, node: yaml.ScalarNode) -> int:
+    return int(str(loader.construct_scalar(node)), 10)
+
+
+_Loader.add_constructor(_YAML_INT, _construct_decimal_int)
+
+
+def _safe_key(key: Any) -> str:
+    if isinstance(key, str) and 0 < len(key) <= 128 and key.isprintable() and _utf8_ok(key):
+        return key
+    return "config"
+
+
+_Loader.yaml_implicit_resolvers = {
+    first: [(tag, rx) for tag, rx in resolvers if tag not in (_YAML_INT, _YAML_FLOAT)]
+    for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
+
+class _FullMatch:
+    """A resolver pattern: PyYAML only calls ``match`` on it (the repo bans re's compile call)."""
+
+    def __init__(self, pattern: str) -> None:
+        self.pattern = pattern
+
+    def match(self, text: str) -> re.Match[str] | None:
+        return re.fullmatch(self.pattern, text)
+
+
+_Loader.add_implicit_resolver(
+    _YAML_INT,
+    _FullMatch(r"[-+]?[0-9]+"),
+    list("-+0123456789"),
+)
+_Loader.add_implicit_resolver(
+    _YAML_FLOAT,
+    _FullMatch(
+        r"(?:[-+]?(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?"
+        r"|[-+]?[0-9]+[eE][-+]?[0-9]+"
+        r"|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))"
+    ),
+    list("-+0123456789."),
+)
 
 
 def default_config_path(env: Mapping[str, str]) -> Path:
@@ -480,7 +580,7 @@ def default_config_path(env: Mapping[str, str]) -> Path:
         base = Path(xdg)
     else:
         home = env.get("HOME")
-        if not home:
+        if not home or not os.path.isabs(home):  # a relative HOME would read from the cwd
             try:
                 home = pwd.getpwuid(os.geteuid()).pw_dir
             except KeyError:
@@ -490,22 +590,34 @@ def default_config_path(env: Mapping[str, str]) -> Path:
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
-    key = str(path)
+    """Read one config file. Errors use the key ``config`` and name the file in the message."""
+    try:
+        st = os.stat(path)
+    except OSError as exc:
+        raise _fail("config", f"cannot read {path}: {exc.strerror}") from None
+    if not stat.S_ISREG(st.st_mode):
+        raise _fail("config", f"{path} is not a regular file")
     try:
         with open(path, "rb") as fh:
             raw = fh.read(MAX_CONFIG_BYTES + 1)
     except OSError as exc:
-        raise _fail(key, f"cannot read the config file: {exc.strerror}") from None
+        raise _fail("config", f"cannot read {path}: {exc.strerror}") from None
     if len(raw) > MAX_CONFIG_BYTES:
-        raise _fail(key, "config file is larger than 1 MiB")
+        raise _fail("config", f"{path} is larger than 1 MiB")
     try:
         data = yaml.load(raw.decode("utf-8"), Loader=_Loader)  # noqa: S506 (a SafeLoader)
     except UnicodeDecodeError:
-        raise _fail(key, "config file is not valid UTF-8") from None
-    except (yaml.YAMLError, RecursionError) as exc:
-        raise _fail(
-            key, f"invalid YAML: {str(exc).splitlines()[0] if str(exc) else 'error'}"
-        ) from None
+        raise _fail("config", f"{path} is not valid UTF-8") from None
+    except _Refused as exc:
+        raise _fail("config", f"{path}: {exc.args[0]}") from None
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        where = f" at line {mark.line + 1}" if mark is not None else ""
+        raise _fail("config", f"{path}: invalid YAML{where}") from None
+    except ValueError:  # for example an integer with thousands of digits
+        raise _fail("config", f"{path}: a YAML value is out of range") from None
+    except RecursionError:
+        raise _fail("config", f"{path}: config is nested too deeply") from None
     if data is None:
         return {}
     if not isinstance(data, dict):
@@ -542,7 +654,7 @@ def _validate_file(data: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, d
                 values[dotted] = VALIDATORS[dotted](sv, dotted)
         elif top == "repos":
             repos = _validate_repos(raw)
-        elif top in VALIDATORS:
+        elif "." not in top and top in VALIDATORS:
             values[top] = VALIDATORS[top](raw, top)
         else:
             raise _fail(top, "unknown key")
@@ -667,6 +779,39 @@ class LoadedConfig:
         )
 
 
+def _present(path: Path) -> bool:
+    """Whether ``path`` exists (a dangling symlink does). Only ENOENT means absent."""
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        raise _fail("config", f"cannot inspect {path}: {exc.strerror}") from None
+    return True
+
+
+def _dropin_names(dropins: Path) -> list[str]:
+    try:
+        if not stat.S_ISDIR(os.stat(dropins).st_mode):
+            raise _fail("config", f"{dropins} is not a directory")
+        entries = os.listdir(dropins)
+    except OSError as exc:
+        raise _fail("config", f"cannot read {dropins}: {exc.strerror}") from None
+    names: list[str] = []
+    for name in entries:
+        if not name.endswith(".yaml") or name.startswith("."):
+            continue
+        try:
+            is_file = stat.S_ISREG(os.stat(dropins / name).st_mode)
+        except FileNotFoundError:
+            continue  # a dangling symlink is not a drop-in
+        except OSError as exc:
+            raise _fail("config", f"cannot inspect {dropins / name}: {exc.strerror}") from None
+        if is_file:
+            names.append(name)
+    return sorted(names)
+
+
 def load_config(
     *,
     env: Mapping[str, str] | None = None,
@@ -687,16 +832,11 @@ def load_config(
             merged = _read_yaml(config_path)
         else:
             main = default_config_path(env)
-            if main.is_file():
+            if _present(main):
                 merged = _read_yaml(main)
             dropins = main.parent / "config.d"
-            if dropins.is_dir():
-                names = sorted(
-                    p.name
-                    for p in dropins.iterdir()
-                    if p.name.endswith(".yaml") and not p.name.startswith(".") and p.is_file()
-                )
-                for name in names:
+            if _present(dropins):
+                for name in _dropin_names(dropins):
                     merged = _deep_merge(merged, _read_yaml(dropins / name))
         values, repos = _validate_file(merged)
     except RecursionError:
@@ -713,5 +853,7 @@ def scrub_credential_env(env: Mapping[str, str], credential_env: Iterable[str]) 
     The environment passed to hooks and to the editor (D-27). Hooks (#28) and the
     editor (#30) call this; nothing else is removed and the input is not changed.
     """
+    if isinstance(credential_env, str | bytes):
+        raise TypeError("credential_env must be a collection of names, not a string")
     drop = frozenset(credential_env)
     return {k: v for k, v in env.items() if k not in drop}
