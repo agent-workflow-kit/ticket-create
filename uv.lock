@@ -502,8 +502,11 @@ wheels = [
 
 [[package]]
 name = "ticket-create"
-version = "0.1.0"
+version = "0.3.0"
 source = { editable = "." }
+dependencies = [
+    { name = "pyyaml" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -516,6 +519,7 @@ dev = [
 ]
 
 [package.metadata]
+requires-dist = [{ name = "pyyaml", specifier = ">=6.0.3" }]
 
 [package.metadata.requires-dev]
 dev = [
