@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
@@ -96,7 +97,7 @@ def _load(path: str | os.PathLike[str], cap: int) -> tuple[bytes, str] | Failure
         return _open_failure(exc)
     try:
         st = os.fstat(fd)
-        if (st.st_mode & 0o170000) != 0o100000:
+        if not stat.S_ISREG(st.st_mode):
             return _bad("frozen_file", "the file is not a regular file")
         if st.st_size > cap:
             return _bad("frozen_file", f"the file is larger than the cap of {cap} bytes")
