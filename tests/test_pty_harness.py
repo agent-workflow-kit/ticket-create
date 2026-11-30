@@ -409,9 +409,7 @@ def test_concurrent_close_wait_and_signals_are_safe(tmp_path: Path) -> None:
         def guarded(call: Callable[[], object]) -> Callable[[], None]:
             def run() -> None:
                 try:
-                    result = call()
-                    if isinstance(result, bool):
-                        waited.append(result)
+                    call()
                 except BaseException as exc:  # noqa: BLE001 (collected and asserted below)
                     errors.append(exc)
 
@@ -420,7 +418,7 @@ def test_concurrent_close_wait_and_signals_are_safe(tmp_path: Path) -> None:
         calls = [
             lambda: s.proc.close(),
             lambda: s.proc.close(),
-            lambda: s.proc.wait(5.0),
+            lambda: waited.append(s.proc.wait(5.0)),
             lambda: s.proc.send_signal(signal.SIGUSR1),
         ]
         threads = [threading.Thread(target=guarded(c)) for c in calls]
@@ -431,7 +429,8 @@ def test_concurrent_close_wait_and_signals_are_safe(tmp_path: Path) -> None:
         assert not any(t.is_alive() for t in threads)
         assert errors == []
         assert s.proc.returncode == -signal.SIGKILL
-        assert True in waited
+        # close() kills and reaps the leader, so the wait ends True in every interleaving.
+        assert waited == [True]
     finally:
         s.close()
 

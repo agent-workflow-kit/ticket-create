@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import time
 import unicodedata
 
 import pytest
@@ -257,10 +256,17 @@ def test_cancel_and_substitute_end_a_string(terminator: str) -> None:
 
 
 def test_printing_does_not_rescan_the_row_for_every_character() -> None:
-    emu = Emulator(24, 80)
-    start = time.monotonic()
-    emu.feed("a" * 200_000)
-    assert time.monotonic() - start < 3.0
+    calls = 0
+
+    def counting_width(char: str) -> int:
+        nonlocal calls
+        calls += 1
+        return cell_width(char)
+
+    emu = Emulator(24, 80, width=counting_width)
+    emu.feed("a" * 20_000)
+    # About 4 width lookups per character; a whole-row rescan would take about 80.
+    assert calls <= 6 * 20_000
 
 
 def test_a_c1_control_stays_printed_and_is_recorded() -> None:

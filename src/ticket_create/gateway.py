@@ -423,7 +423,10 @@ class PtyProcess:
 
     A descendant that leaves the group (a grandchild that calls ``setsid``) is out of
     reach: the gateway signals only a process group it created and never scans for
-    processes. Calls from several threads are serialized by one lock.
+    processes. Calls from several threads are serialized by one lock. :meth:`close`
+    holds that lock while it reaps, so a concurrent :meth:`wait` or :meth:`send_signal`
+    can overrun its timeout by up to the join grace (5 seconds) when the leader does not
+    die after SIGKILL.
     """
 
     def __init__(self, proc: subprocess.Popen[bytes], master_fd: int) -> None:
@@ -504,7 +507,9 @@ class PtyProcess:
 
         The group is killed before the leader is reaped, so an exit status exists only
         after the whole session is over. The lock is held for each check, not across the
-        wait, so :meth:`close` and :meth:`send_signal` are never blocked for long.
+        wait, so this call does not block :meth:`close` or :meth:`send_signal`. It can
+        itself overrun ``timeout`` by up to the join grace (5 seconds) while a concurrent
+        :meth:`close` holds the lock reaping a leader that does not die after SIGKILL.
         """
         deadline = time.monotonic() + max(timeout, 0.0)
         while True:
@@ -540,7 +545,9 @@ class PtyProcess:
         ``_JOIN_GRACE`` seconds of the kill (uninterruptible); then :class:`PtyCloseError`
         names the pid. The check, the kill and the reap happen under one lock, so
         concurrent calls of :meth:`wait`, :meth:`send_signal` and ``close`` cannot
-        signal a recycled group or reap twice.
+        signal a recycled group or reap twice. The lock is held across the reap, so a
+        concurrent :meth:`wait` or :meth:`send_signal` can block up to the join grace
+        (5 seconds) while a leader that does not die after SIGKILL is waited for.
         """
         stuck = False
         with self._lock:
