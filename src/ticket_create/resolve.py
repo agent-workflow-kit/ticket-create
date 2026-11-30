@@ -29,6 +29,7 @@ from .sanitize import sanitize
 
 MAX_CANDIDATE = 256  # schemas/defs.json: error_details.candidates items maxLength
 MAX_CANDIDATES = 200
+_CODE = r"[a-z][a-z0-9_]{0,63}"  # schemas/defs.json: $defs/code
 CALL_TIMEOUT = 60.0
 MAX_CALL_OUTPUT = 1024 * 1024
 PLACEHOLDER_NUMBER = 1  # ``sites resolve <PROJECT>-1``: the number is a placeholder
@@ -116,15 +117,24 @@ def _ticketctl_sites_resolve(config: Config, env: Mapping[str, str], project: st
 
 
 def _lower_error(body: Mapping[str, Any] | None) -> dict[str, str]:
-    """``code``, ``message`` and ``reason`` of ticketctl's error envelope, sanitized and capped."""
+    """ticketctl's error as schemas/defs.json ``lower_error``, or ``{}`` without a valid code.
+
+    ``message`` is sanitized and capped; ``reason`` is kept only when it is itself a valid code.
+    """
     error = body.get("error") if body else None
     if not isinstance(error, Mapping):
         return {}
-    return {
-        key: sanitize(value)[:MAX_CANDIDATE]
-        for key in ("code", "message", "reason")
-        if isinstance(value := error.get(key), str)
-    }
+    code = error.get("code")
+    if not isinstance(code, str) or not re.fullmatch(_CODE, code):
+        return {}
+    lower = {"code": code}
+    message = error.get("message")
+    if isinstance(message, str):
+        lower["message"] = sanitize(message)[:MAX_CANDIDATE]
+    reason = error.get("reason")
+    if isinstance(reason, str) and re.fullmatch(_CODE, reason):
+        lower["reason"] = reason
+    return lower
 
 
 def _json_object(text: str) -> dict[str, Any] | None:

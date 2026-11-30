@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from tests.support import Scenario, load_sample
 from tests.test_siblings import install_fakes
@@ -272,7 +273,7 @@ def _failure_body(**error: Any) -> dict[str, Any]:
 
 
 def test_a_failed_call_carries_the_sanitized_lower_error(tc: Ticketctl, tmp_path: Path) -> None:
-    body = _failure_body(message="m" * 400, reason="r\x1b[31m", site="leak", key="K-1")
+    body = _failure_body(message="m" * 400, reason="gone", site="leak", key="K-1")
     tc.sc.add("ticketctl", match=["sites", "resolve"], exit=10, stdout=json.dumps(body))
     with pytest.raises(CliError) as exc:
         resolve.resolve_site(make_config(tmp_path), tc.env, resolve.ProjectChoice("DEMO", None))
@@ -281,7 +282,54 @@ def test_a_failed_call_carries_the_sanitized_lower_error(tc: Ticketctl, tmp_path
     lower = details["lower_error"]
     assert set(lower) == {"code", "message", "reason"}
     assert lower["code"] == "not_found"
-    assert len(lower["message"]) == 256 and "\x1b" not in lower["reason"]
+    assert len(lower["message"]) == 256 and lower["reason"] == "gone"
+
+
+def _lower_failure_details(tc: Ticketctl, tmp_path: Path, error: dict[str, Any]) -> dict[str, Any]:
+    body = {"error": error}
+    tc.sc.add("ticketctl", match=["sites", "resolve"], exit=10, stdout=json.dumps(body))
+    with pytest.raises(CliError) as exc:
+        resolve.resolve_site(make_config(tmp_path), tc.env, resolve.ProjectChoice("DEMO", None))
+    return exc.value.details
+
+
+def _assert_lower_error_valid(lower: Any) -> None:
+    from tests.test_validate import _registry
+
+    reg = _registry()
+    schema = {"$ref": "ticket-create/defs.json#/$defs/lower_error"}
+    Draft202012Validator(schema, registry=reg).validate(lower)
+
+
+def test_a_lower_error_without_a_code_is_omitted(tc: Ticketctl, tmp_path: Path) -> None:
+    details = _lower_failure_details(tc, tmp_path, {"message": "boom"})
+    assert details == {"tool": "ticketctl"}
+
+
+@pytest.mark.parametrize("code", ["Bad-Code!", "1abc", "", "a" * 65, 7])
+def test_a_lower_error_with_a_malformed_code_is_omitted(
+    tc: Ticketctl, tmp_path: Path, code: Any
+) -> None:
+    details = _lower_failure_details(tc, tmp_path, {"code": code, "message": "boom"})
+    assert details == {"tool": "ticketctl"}
+
+
+def test_a_malformed_reason_is_dropped_but_a_valid_lower_error_stays(
+    tc: Ticketctl, tmp_path: Path
+) -> None:
+    details = _lower_failure_details(
+        tc, tmp_path, {"code": "not_found", "message": "boom", "reason": "Not Valid"}
+    )
+    assert details["lower_error"] == {"code": "not_found", "message": "boom"}
+    _assert_lower_error_valid(details["lower_error"])
+
+
+def test_a_valid_lower_error_conforms_to_the_schema(tc: Ticketctl, tmp_path: Path) -> None:
+    details = _lower_failure_details(
+        tc, tmp_path, {"code": "not_found", "message": "m" * 400, "reason": "gone"}
+    )
+    _assert_lower_error_valid(details["lower_error"])
+    assert details["lower_error"]["reason"] == "gone"
 
 
 def test_a_failed_call_with_a_non_json_body_has_no_lower_error(
