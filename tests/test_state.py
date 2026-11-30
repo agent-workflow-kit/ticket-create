@@ -759,6 +759,22 @@ def test_newer_schema_refusal_changes_nothing_on_disk(tmp_path: Path) -> None:
     assert after["-shm"] is not None
 
 
+def test_newer_schema_refusal_with_missing_shm_creates_no_sidecar(tmp_path: Path) -> None:
+    env = env_for(tmp_path)
+    paths = ensure_state_dir(env)
+    make_crashed_wal_db(paths, tmp_path, len(MIGRATIONS) + 98)
+    shm = Path(str(paths.db) + "-shm")
+    shm.unlink()
+    paths.root.chmod(0o750)
+    before = snapshot(paths)
+    assert before["-wal"] is not None and before["-shm"] is None
+    with pytest.raises(StateError) as info:
+        open_store(env)
+    assert info.value.code == "schema_newer"
+    assert snapshot(paths) == before
+    assert not shm.exists()
+
+
 def test_clean_newer_database_gets_no_sidecars_and_keeps_its_mode(tmp_path: Path) -> None:
     env = env_for(tmp_path)
     paths = ensure_state_dir(env)

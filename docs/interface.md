@@ -729,7 +729,7 @@ A missing sibling exits 12 `tool_missing` naming its install command; one below 
 
 ## Upgrades
 
-The state database has a version and only additive migrations; a database newer than the tool exits 12 `schema_newer`, and that refusal changes nothing on disk (no mode, no sidecar, no checkpoint). Config keys are added, never repurposed.
+The state database has a version and only additive migrations; a database newer than the tool exits 12 `schema_newer`, and that refusal changes nothing on disk (no mode, no sidecar, no checkpoint). Exception: when a crashed database has a `-wal` but no `-shm` and the database plus `-wal` exceed 16 MB, the version probe may recreate the `-shm`; the main file and `-wal` stay unchanged. Below that size the probe reads a private temporary copy and creates nothing next to the database. Config keys are added, never repurposed.
 
 ## Residual risks
 

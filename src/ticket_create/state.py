@@ -8,7 +8,11 @@ WAL mode with a ``meta`` table that holds the schema version. Migrations are
 additive and numbered; a database written by a newer tool exits 12
 ``schema_newer`` and nothing on disk is changed: the version is read through a
 read-only connection before any mode is tightened or any read-write connection
-(which would checkpoint and delete a left-behind WAL) is opened.
+(which would checkpoint and delete a left-behind WAL) is opened. A -wal without
+a -shm (a crash) is probed with ``immutable=1`` when the -wal is empty, else on
+a private temporary copy; only when database plus -wal exceed 16 MB is the
+plain read-only open used, which may recreate the -shm (main file and -wal stay
+unchanged).
 
 One monotonic deadline (``BUSY_TIMEOUT_MS`` from the start of ``open_store``)
 bounds every wait of an open; past it the open exits 12 ``unavailable``.
@@ -22,8 +26,10 @@ from __future__ import annotations
 import errno
 import os
 import pwd
+import shutil
 import sqlite3
 import stat
+import tempfile
 import time
 import urllib.parse
 from collections.abc import Mapping, Sequence
@@ -44,6 +50,7 @@ BUSY_TIMEOUT_MS = 5000
 _SIDECARS = ("-wal", "-shm", "-journal")
 _POLL_SECONDS = 0.02
 _VERSION_MAX_DIGITS = 9
+_PROBE_COPY_MAX = 16 * 1024 * 1024
 _EXCERPT_CHARS = 12
 
 # Each migration is a tuple of statements; migration N (1-based) takes the
@@ -569,10 +576,11 @@ def _connect(
     """Open ``path`` through SQLite and confirm it is still the file that was checked.
 
     ``kind`` is ``rw`` (``mode=rw``, never creates), ``ro`` or ``immutable`` (a
-    read-only open that takes no locks and creates no -shm/-wal; used only when no
-    sidecar exists). SQLite opens by path and this build's URI has no no-follow
-    switch, so the identity is compared right after the connect and before any
-    statement runs: a swap in the window before the connect is refused with the
+    read-only open that takes no locks and creates no -shm/-wal; used when no
+    sidecar exists or the -wal is empty and the -shm missing).
+    SQLite opens by path and this build's URI has no no-follow switch, so the
+    identity is compared right after the connect and before any statement
+    runs: a swap in the window before the connect is refused with the
     target untouched (a read-write open of a swapped-in link to a missing file is
     refused by ``mode=rw``). A swap in the few microseconds between the connect and
     the comparison is not closed; it cannot happen without the caller's own write
@@ -592,10 +600,58 @@ def _connect(
     return conn
 
 
+def _probe_without_shm(
+    db_path: Path, ident: tuple[int, int], deadline: _Deadline
+) -> tuple[sqlite3.Connection, str | None]:
+    """A read-only connection for a database with a -wal but no -shm, creating no file there.
+
+    SQLite recreates a missing -shm even for ``mode=ro``. An empty -wal holds no
+    frames, so ``immutable=1`` reads the main file exactly. A non-empty -wal is
+    read from a private copy of the database and its -wal in a fresh 0700
+    directory (returned for the caller to delete). Above ``_PROBE_COPY_MAX`` bytes
+    nothing is copied and the plain read-only open is used, which may recreate
+    the -shm (documented exception; the main file and -wal stay unchanged).
+    """
+    wal = Path(str(db_path) + "-wal")
+    try:
+        wal_size = os.lstat(wal).st_size
+        db_size = os.lstat(db_path).st_size
+    except (OSError, ValueError):
+        raise _internal("cannot inspect state.db") from None
+    if wal_size == 0:
+        return _connect(db_path, ident, "immutable", deadline), None
+    if wal_size + db_size > _PROBE_COPY_MAX:
+        return _connect(db_path, ident, "ro", deadline), None
+    scratch = tempfile.mkdtemp(prefix="ticket-create-probe-")
+    try:
+        copy = Path(scratch) / DB_NAME
+        shutil.copyfile(db_path, copy)
+        shutil.copyfile(wal, str(copy) + "-wal")
+        _verify_identity(db_path, ident)
+        left = deadline.remaining()
+        if left <= 0:
+            raise _busy()
+        quoted = urllib.parse.quote_from_bytes(os.fsencode(copy))
+        conn = sqlite3.connect(
+            f"file:{quoted}?mode=ro", uri=True, isolation_level=None, timeout=left
+        )
+    except BaseException:
+        shutil.rmtree(scratch, ignore_errors=True)
+        raise
+    return conn, scratch
+
+
 def _precheck(db_path: Path, ident: tuple[int, int], latest: int, deadline: _Deadline) -> None:
     """Read the version through a read-only connection; refuse before anything changes."""
-    sidecar = any(os.path.lexists(str(db_path) + s) for s in ("-wal", "-shm"))
-    conn = _connect(db_path, ident, "ro" if sidecar else "immutable", deadline)
+    wal = str(db_path) + "-wal"
+    shm = str(db_path) + "-shm"
+    scratch: str | None = None
+    if os.path.lexists(wal) and not os.path.lexists(shm):
+        # A crashed WAL database: a read-only open would create the -shm.
+        conn, scratch = _probe_without_shm(db_path, ident, deadline)
+    else:
+        sidecar = os.path.lexists(wal) or os.path.lexists(shm)
+        conn = _connect(db_path, ident, "ro" if sidecar else "immutable", deadline)
     try:
         while True:
             if deadline.remaining() > 0:
@@ -610,6 +666,8 @@ def _precheck(db_path: Path, ident: tuple[int, int], latest: int, deadline: _Dea
             break
     finally:
         conn.close()
+        if scratch is not None:
+            shutil.rmtree(scratch, ignore_errors=True)
     if snap.version > latest:
         raise _newer(snap.version, latest)
     _require_tables(snap)
