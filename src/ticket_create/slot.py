@@ -24,8 +24,9 @@ count) and ``schema`` for the rest. The message is fixed text and never echoes t
 
 The patterns equal the ones in ``schemas/defs.json`` (a test compares them). ``[^\\W_]`` is
 "a letter or digit of any script" in Python's engine, which is the one CI validates with; the
-``\\p{L}\\p{N}`` classes would not compile there. ECMA 262 engines without the ``u`` flag read
-``[^\\W_]`` as ASCII only, so the code, not the schema, is authoritative for Unicode type names.
+``\\p{L}\\p{N}`` classes would not compile there. Any ECMA 262 engine, with or without the ``u``
+flag, reads ``[^\\W_]`` as ASCII only, so the code (``valid_type_name``), not the schema, is
+authoritative for Unicode type names.
 """
 
 from __future__ import annotations
@@ -113,8 +114,17 @@ def fullmatch(pattern: str, text: str) -> bool:
 
 
 def valid_type_name(name: str) -> bool:
-    """The one issue-type grammar, shared by the artifact, ``--type`` and the config."""
-    return isinstance(name, str) and len(name) <= MAX_TYPE_CHARS and fullmatch(TYPE_PATTERN, name)
+    """The one issue-type grammar, shared by the artifact, ``--type`` and the config.
+
+    A name holding a code point the sanitizer replaces is refused too, so the result does not
+    depend on the Unicode tables of the running Python.
+    """
+    return (
+        isinstance(name, str)
+        and len(name) <= MAX_TYPE_CHARS
+        and fullmatch(TYPE_PATTERN, name)
+        and not any(replaces(ch) for ch in name)
+    )
 
 
 def _schema(message: str) -> Failure:
@@ -141,8 +151,9 @@ def _number_problem(number: object) -> bool:
     if isinstance(number, bool):
         return True
     if isinstance(number, int):
-        return number.bit_length() > 1400
-    if isinstance(number, Decimal):
+        if number.bit_length() > 1400:
+            return True
+    elif isinstance(number, Decimal):
         if not number.is_finite():
             return True
         _, digits, exponent = number.as_tuple()
@@ -150,15 +161,25 @@ def _number_problem(number: object) -> bool:
             return True
         if abs(exponent) > MAX_NUMBER_DIGITS:
             return True
-        return not fullmatch(NUMBER_PATTERN, canonical_number(number))
-    return True
+    else:
+        return True
+    text = canonical_number(number)
+    if sum(ch.isdigit() for ch in text) > MAX_NUMBER_DIGITS:
+        return True
+    return not fullmatch(NUMBER_PATTERN, text)
+
+
+def _field_key(name: str) -> str:
+    """The key under which field names compare: case-insensitive, surrounding spaces ignored."""
+    return name.strip(" ").lower()
 
 
 def check_field_name(name: object) -> Failure | None:
     """The field-name grammar and the reserved names, for the artifact and for ``--set``."""
     if not isinstance(name, str) or not fullmatch(FIELD_NAME_PATTERN, name):
         return _field("a field name is not valid")
-    if name.lower() in RESERVED_FIELD_NAMES:
+    # The grammar is ASCII only, so ``lower`` suffices; widening it requires NFKC and casefold.
+    if _field_key(name) in RESERVED_FIELD_NAMES:
         return _field("a field name is reserved")
     return None
 
@@ -259,9 +280,13 @@ def _validate(value: object, draft_id: str, run_token: str, title_chars: int) ->
     if len(raw_fields) > MAX_FIELDS:
         return _schema("fields has more than 20 entries")
     fields: dict[str, FieldValue] = {}
+    seen: set[str] = set()
     for name, item in raw_fields.items():
         if (failure := check_field(name, item)) is not None:
             return failure
+        if (key := _field_key(name)) in seen:
+            return _field("two field names are the same")
+        seen.add(key)
         fields[name] = tuple(item) if isinstance(item, list) else item
 
     if not _dash_free(type_name, parent, assignee, *labels, *fields):

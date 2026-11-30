@@ -215,6 +215,15 @@ def test_non_string_type_is_refused(value: object) -> None:
     assert fail(good(type=value)).detail == "schema"
 
 
+SANITIZER_REPLACED_TYPES = ["\u3164", "Bug\u115f", "\uffa0", "\U0002ebf0", "a\u1160b"]
+
+
+@pytest.mark.parametrize("name", SANITIZER_REPLACED_TYPES)
+def test_type_names_with_sanitizer_replaced_code_points_are_refused(name: str) -> None:
+    assert not valid_type_name(name)
+    assert fail(good(type=name)).detail == "schema"
+
+
 def _reference_type_name(name: str) -> bool:
     """The rule of the interface written as plain code, independent of the pattern."""
     if not 1 <= len(name) <= 64:
@@ -462,6 +471,24 @@ def test_reserved_field_names_in_any_case_are_refused(name: str, style: str) -> 
     assert fail(good(fields={cased: "v"})).detail == "field"
 
 
+@pytest.mark.parametrize("name", ["epic ", "Epic ", "TITLE  ", "labels "])
+def test_reserved_names_with_trailing_spaces_are_refused(name: str) -> None:
+    failure = check_field_name(name)
+    assert failure is not None and failure.detail == "field"
+    assert fail(good(fields={name: "v"})).detail == "field"
+
+
+def test_a_leading_space_is_refused_by_the_name_grammar() -> None:
+    failure = check_field_name(" epic")
+    assert failure is not None and failure.detail == "field"
+
+
+@pytest.mark.parametrize("names", [("Foo", "foo"), ("a ", "a"), ("A b", "a B  ")])
+def test_field_names_repeating_case_insensitively_are_refused(names: tuple[str, str]) -> None:
+    first, second = names
+    assert fail(good(fields={first: "1", second: "2"})).detail == "field"
+
+
 def test_reserved_name_with_trailing_newline_is_still_refused() -> None:
     assert fail(good(fields={"epic\n": "v"})).detail == "field"
 
@@ -500,6 +527,36 @@ def test_number_positive(value: int | Decimal) -> None:
     assert check_field("F", value) is None
     rendered = canonical_number(value)
     assert slot.fullmatch(slot.NUMBER_PATTERN, rendered)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        10**399,
+        -(10**399),
+        Decimal("1E+399"),
+        Decimal("1E-399"),
+        Decimal("1." + "0" * 398),
+    ],
+)
+def test_numbers_of_at_most_400_digits_are_accepted(value: int | Decimal) -> None:
+    assert check_field("F", value) is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        10**400,
+        10**420,
+        -(10**400),
+        Decimal("1E+400"),
+        Decimal("1E-400"),
+        Decimal("1." + "0" * 400),
+    ],
+)
+def test_numbers_of_more_than_400_digits_are_refused(value: int | Decimal) -> None:
+    f = check_field("F", value)
+    assert f is not None and f.detail == "field"
 
 
 @pytest.mark.parametrize(
