@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "ticket-create/config.json",
   "title": "ticket-create config",
-  "description": "Merged config (config.yaml plus config.d drop-ins). Unknown keys are refused. Environment variables (TICKET_CREATE_<KEY>) set only mode, model, timeout, duplicates.enabled, duplicates.limit and retention.*. Self-contained: no external $ref.",
+  "description": "Merged config (config.yaml plus config.d drop-ins). Unknown keys are refused. Environment variables (TICKET_CREATE_<KEY>) set only mode, model, timeout, duplicates.enabled, duplicates.limit and retention.*. Self-contained: no external $ref. The loader refuses a few more things than JSON Schema can state: a string that cannot be encoded as UTF-8 (a lone surrogate), a duplicate mapping key, a YAML alias, a file over 1 MiB, durations over 100 years, a list that repeats an entry after path normalization (/a and /a/ are the same entry), and an existing template or plugin directory that is not owned by the user. Integers and floats are read as YAML 1.2 core decimals, so 0x10, 0o7, 1_000 and 1:30 stay strings.",
   "type": "object",
   "properties": {
     "me": {
@@ -12,7 +12,8 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 256,
-          "description": "Your name for human:<user> and the audit (normalized to the actor grammar at use); defaults to the OS username."
+          "description": "Your name for human:<user> and the audit (normalized to the actor grammar at use); defaults to the OS username. No NUL character.",
+          "pattern": "^[^\\u0000]+$"
         }
       },
       "required": [],
@@ -65,13 +66,15 @@
         {
           "type": "string",
           "minLength": 1,
-          "maxLength": 128
+          "maxLength": 128,
+          "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f-][^\\u0000-\\u001f\\u007f-\\u009f]*$"
         },
         {
           "type": "null"
         }
       ],
-      "default": null
+      "default": null,
+      "description": "The model passed to agent-spawn. No control characters and no leading dash."
     },
     "timeout": {
       "oneOf": [
@@ -230,14 +233,15 @@
         {
           "type": "string",
           "minLength": 1,
-          "maxLength": 1024
+          "maxLength": 1024,
+          "pattern": "^[^\\u0000]+$"
         },
         {
           "type": "null"
         }
       ],
       "default": null,
-      "description": "The edit command, split with shlex and never run through a shell; null means $VISUAL, then $EDITOR, then vi."
+      "description": "The edit command, split with shlex and never run through a shell; null means $VISUAL, then $EDITOR, then vi. No NUL character."
     },
     "retention": {
       "type": "object",
@@ -389,13 +393,15 @@
               {
                 "type": "string",
                 "minLength": 1,
-                "maxLength": 128
+                "maxLength": 128,
+                "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f-][^\\u0000-\\u001f\\u007f-\\u009f]*$"
               },
               {
                 "type": "null"
               }
             ],
-            "default": null
+            "default": null,
+            "description": "The model passed to agent-spawn. No control characters and no leading dash."
           }
         },
         "required": [],
@@ -449,19 +455,20 @@
       "type": "string",
       "minLength": 2,
       "maxLength": 4096,
-      "pattern": "^/[^\\u0000]+$",
-      "description": "An absolute path owned by the user."
+      "pattern": "^(?![^\\u0000]*(?:^|/)[.][.](?:/|$))/[^\\u0000]+$",
+      "description": "An absolute path owned by the user, with no NUL character and no .. component. Duplicates in a list are compared after normalization (/a and /a/ are one entry)."
     },
     "retention_duration": {
       "oneOf": [
         {
           "type": "number",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 3153600000
         },
         {
           "type": "string",
-          "pattern": "^[0-9]+(?:[.][0-9]+)?(?:ms|s|m|h|d)?$",
-          "description": "Seconds, or a number with ms, s, m, h or d. Full match."
+          "pattern": "^(?!0+(?:[.]0+)?(?:ms|s|m|h|d)?$)[0-9]+(?:[.][0-9]+)?(?:ms|s|m|h|d)?$",
+          "description": "Seconds, or a number with ms, s, m, h, d; positive (all-zero values are refused) and at most 100 years. Full match."
         }
       ]
     },
@@ -469,12 +476,13 @@
       "oneOf": [
         {
           "type": "number",
-          "exclusiveMinimum": 0
+          "exclusiveMinimum": 0,
+          "maximum": 3153600000
         },
         {
           "type": "string",
-          "pattern": "^[0-9]+(?:[.][0-9]+)?(?:ms|s|m)?$",
-          "description": "Seconds, or a number with ms, s or m. Full match."
+          "pattern": "^(?!0+(?:[.]0+)?(?:ms|s|m)?$)[0-9]+(?:[.][0-9]+)?(?:ms|s|m)?$",
+          "description": "Seconds, or a number with ms, s, m; positive (all-zero values are refused) and at most 100 years. Full match."
         }
       ]
     },
@@ -487,8 +495,8 @@
         },
         {
           "type": "string",
-          "pattern": "^[0-9]+(?:ms|s|m)?$",
-          "description": "Full match."
+          "pattern": "^[0-9]{1,9}(?:ms|s|m)?$",
+          "description": "A number of at most 9 digits with ms, s or m (or none, meaning seconds); the value must come to 1 to 600 seconds. Full match."
         }
       ],
       "default": 30,
@@ -500,7 +508,8 @@
         "cmd": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 4096
+          "maxLength": 4096,
+          "pattern": "^[^\\u0000]+$"
         },
         "timeout": {
           "$ref": "#/$defs/hook_timeout"
@@ -518,7 +527,8 @@
         "cmd": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 4096
+          "maxLength": 4096,
+          "pattern": "^[^\\u0000]+$"
         },
         "timeout": {
           "$ref": "#/$defs/hook_timeout"
