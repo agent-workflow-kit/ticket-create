@@ -110,7 +110,9 @@ def run(
     ``stdin`` is written as UTF-8 text; ``None`` gives the child a closed stdin
     (never the caller's terminal). The child runs in a new session, so its process
     group is its own. On ``timeout``, and after every normal exit (a grandchild may
-    still hold the pipes), the group this call created is killed; on a timeout
+    still hold the pipes), the group this call created is killed while the leader is
+    still unreaped, so its group id cannot have been recycled (where ``os.waitid``
+    is missing the leader is reaped first, a documented weaker order); on a timeout
     ``timed_out`` is set and the output read so far is returned. An exception that
     interrupts the wait kills the group and propagates. Output is decoded as UTF-8
     with invalid bytes replaced and is capped at ``max_output`` bytes per stream.
@@ -157,19 +159,30 @@ def run(
 
     timed_out = False
     try:
-        try:
-            proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
+        if _HAS_WAITID:
+            # Wait for the leader without reaping it: an exited, unreaped leader is a
+            # zombie that keeps its pid, and so the group id, reserved. The group is killed
+            # before the reap, so ``killpg`` can never reach a recycled group.
+            timed_out = not _wait_unreaped(proc.pid, timeout)
             _kill_group(proc.pid)
             proc.wait()
         else:
-            # The leader is gone; anything it left in the group (a grandchild that
-            # holds the pipes) goes with it, so the pumps reach end of file.
-            _kill_group(proc.pid)
+            # Fallback (no ``os.waitid``, for example macOS): ``wait`` reaps the leader, so
+            # the group id is no longer reserved when it is killed. The window is tiny and
+            # the group is one this call created; it is the documented weaker order.
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                _kill_group(proc.pid)
+                proc.wait()
+            else:
+                _kill_group(proc.pid)
     except BaseException:
-        _kill_group(proc.pid)
-        proc.wait()
+        # Signal the group only while the leader is unreaped (its pid is still reserved).
+        if proc.returncode is None:
+            _kill_group(proc.pid)
+            proc.wait()
         raise
 
     deadline = time.monotonic() + _JOIN_GRACE
@@ -338,6 +351,25 @@ def _feed(pipe: IO[bytes] | None, data: bytes) -> None:
             pipe.close()
         except OSError:
             pass
+
+
+_HAS_WAITID = hasattr(os, "waitid")
+
+
+def _wait_unreaped(pid: int, timeout: float | None) -> bool:
+    """Wait until child ``pid`` has exited, without reaping it; False when ``timeout`` ran out."""
+    flags = os.WEXITED | os.WNOWAIT
+    if timeout is None:
+        os.waitid(os.P_PID, pid, flags)
+        return True
+    deadline = time.monotonic() + max(timeout, 0.0)
+    while True:
+        if os.waitid(os.P_PID, pid, flags | os.WNOHANG) is not None:
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.01, remaining))
 
 
 def _kill_group(pid: int) -> None:

@@ -313,3 +313,41 @@ def test_result_file_write_failure_is_a_warning_not_a_failure(tmp_path: Path) ->
     sc = support.Scenario(tmp_path).add("agent-spawn", stdout="{}")
     res = call(sc, "agent-spawn", "launch", "--result-file", str(tmp_path / "no" / "dir" / "r"))
     assert res.returncode == 0 and "result-file" in res.stderr
+
+
+# --- agent-spawn error envelope: allowed only for the documented exits ---------------------
+
+
+@pytest.mark.parametrize("code", [10, 11, 12, 13, 20, 21])
+def test_agent_spawn_error_envelope_is_allowed_for_the_documented_exits(
+    tmp_path: Path, code: int
+) -> None:
+    sample = support.load_sample("agent-spawn", "error-lower-refused")
+    support.Scenario(tmp_path).add(
+        "agent-spawn", exit=code, stdout_json=sample, schema="agent-spawn/cli/error.json"
+    )
+
+
+@pytest.mark.parametrize("code", [0, 1, 2, 14, 15, 16, 17, 18, 19, 22, 23, 99, 130, 143])
+def test_agent_spawn_error_envelope_is_rejected_for_any_other_exit(
+    tmp_path: Path, code: int
+) -> None:
+    sample = support.load_sample("agent-spawn", "error-lower-refused")
+    with pytest.raises(support.ScenarioError):
+        support.Scenario(tmp_path).add(
+            "agent-spawn", exit=code, stdout_json=sample, schema="agent-spawn/cli/error.json"
+        )
+
+
+# --- flags with values before the subcommand fail loudly -----------------------------------
+
+
+def test_a_flag_with_a_value_before_the_subcommand_fails_loudly_with_exit_99(
+    tmp_path: Path,
+) -> None:
+    sc = support.Scenario(tmp_path).add("ticketctl", match=["create"], stdout="created", times=None)
+    res = call(sc, "ticketctl", "--site", "S", "create")
+    assert res.returncode == 99
+    assert "no scenario entry for argv ['--site', 'S', 'create']" in res.stderr
+    assert "flags with values must come after the subcommand" in res.stderr
+    assert call(sc, "ticketctl", "create", "--site", "S").stdout == "created"

@@ -428,3 +428,79 @@ def test_large_stdin_the_child_never_reads_does_not_hang_or_raise() -> None:
     res = run_py("pass", stdin=big, timeout=30)
     assert res.ok
     assert time.monotonic() - start < 10
+
+
+# --- kill order: the group is signalled while the leader is still unreaped -------------
+
+needs_waitid = pytest.mark.skipif(not hasattr(os, "waitid"), reason="os.waitid is missing")
+
+
+def _record_leader_state(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Wrap ``_kill_group``: note whether the leader is still an unreaped child at that moment."""
+    states: list[str] = []
+    real = gateway._kill_group
+
+    def spy(pid: int) -> None:
+        try:
+            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            states.append("unreaped")
+        except ChildProcessError:
+            states.append("reaped")
+        real(pid)
+
+    monkeypatch.setattr(gateway, "_kill_group", spy)
+    return states
+
+
+@needs_waitid
+def test_the_group_is_killed_while_the_exited_leader_is_still_unreaped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    states = _record_leader_state(monkeypatch)
+    res = run_py("pass", timeout=30)
+    assert res.ok
+    assert states == ["unreaped"]
+
+
+@needs_waitid
+def test_the_group_is_killed_before_the_leader_is_reaped_after_a_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    states = _record_leader_state(monkeypatch)
+    res = run_py("import time; time.sleep(30)", timeout=0.3)
+    assert res.timed_out
+    assert states == ["unreaped"]
+
+
+@needs_waitid
+def test_the_group_is_killed_before_the_leader_is_reaped_when_the_wait_is_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    states = _record_leader_state(monkeypatch)
+    pidfile = tmp_path / "pids"
+
+    def boom(signum: int, frame: object) -> None:
+        raise _Alarm
+
+    old = signal.signal(signal.SIGALRM, boom)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 2.0)
+        with pytest.raises(_Alarm):
+            code = GRANDCHILD + "import time\ntime.sleep(60)\n"
+            gateway.run([PY, "-c", code, str(pidfile)], env={})
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+        if pidfile.exists():
+            for p in (int(x) for x in pidfile.read_text().split()):
+                if _alive(p):
+                    os.kill(p, 9)  # the exact pids the child recorded
+    assert states == ["unreaped"]
+
+
+def test_without_waitid_the_documented_fallback_order_still_works(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gateway, "_HAS_WAITID", False)
+    assert run_py("raise SystemExit(3)", timeout=30).returncode == 3
+    assert run_py("import time; time.sleep(30)", timeout=0.3).timed_out

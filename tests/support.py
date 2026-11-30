@@ -71,7 +71,7 @@ SIGNALS = ("SIGINT", "SIGTERM")
 # agent-spawn's documented exit codes by kind of output (its interface, "Output by exit code"):
 # the result object for 0, 11 to 18 and 22; the error envelope for the other failures.
 _AGENT_SPAWN_RESULT_EXITS = frozenset({0, 11, 12, 13, 14, 15, 16, 17, 18, 22})
-_AGENT_SPAWN_NO_ENVELOPE_EXITS = frozenset({0, 14, 15, 16, 17, 18, 22})
+_AGENT_SPAWN_ENVELOPE_EXITS = frozenset({10, 11, 12, 13, 20, 21})
 
 
 def _check_exit_matches_schema(schema: str, code: int) -> None:
@@ -93,8 +93,11 @@ def _check_exit_matches_schema(schema: str, code: int) -> None:
             raise ScenarioError(f"{where}: ticketctl prints a success schema only for exit 0")
     elif tool == "agent-spawn":
         if name == "error.json":
-            if code in _AGENT_SPAWN_NO_ENVELOPE_EXITS:
-                raise ScenarioError(f"{where}: agent-spawn prints no error envelope for this exit")
+            if code not in _AGENT_SPAWN_ENVELOPE_EXITS:
+                raise ScenarioError(
+                    f"{where}: agent-spawn prints an error envelope only for exits "
+                    "10, 11, 12, 13, 20, 21"
+                )
         elif name in ("launch.json", "resume.json"):
             if code not in _AGENT_SPAWN_RESULT_EXITS:
                 raise ScenarioError(
@@ -150,7 +153,8 @@ class Scenario:
     """Scripts the calls the fake ``ticketctl`` and ``agent-spawn`` will answer.
 
     ``match`` is an ordered prefix of the call's positional tokens (the subcommand
-    words, which must come first) plus flags by presence; ``forbid`` lists tokens
+    words, which must come first; a flag that takes a value must come after them,
+    or the call fails loudly with exit 99) plus flags by presence; ``forbid`` lists tokens
     that must be absent. A fake never inherits the caller's environment: use
     :meth:`env` and pass it to ``gateway.run``.
 

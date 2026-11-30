@@ -14,6 +14,10 @@ An entry is ``{"match": [token, ...], "forbid": [token, ...], "times": 1,
 that do not start with ``-``; the subcommand words come first) plus flags by
 presence (``--flag`` or ``--flag=value``). A flag's value after the subcommand is
 positional too, so an entry for ``create`` never answers ``search --text create``.
+Because the fake does not know which flags take a value, a flag with a value must
+come after the subcommand tokens: ``ticketctl --site S create`` counts ``S`` as the
+first positional token, never matches ``match=["create"]`` and fails loudly with
+exit 99 and a stderr line naming the argv.
 ``forbid`` lists tokens that must be absent, so a ``create --dry-run`` entry can
 refuse ``--yes``. ``times`` is how often the entry may answer (``null`` for
 unlimited). The first entry that matches and still has calls left answers. A
@@ -149,7 +153,11 @@ def main(argv: list[str]) -> int:
         signal.pthread_sigmask(signal.SIG_UNBLOCK, blocked)
 
     if chosen is None:
-        print(f"fake {tool}: no scenario entry for argv {args!r}", file=sys.stderr)
+        print(
+            f"fake {tool}: no scenario entry for argv {args!r} "
+            "(flags with values must come after the subcommand tokens)",
+            file=sys.stderr,
+        )
         return NO_ENTRY_EXIT
     entry = entries[chosen]
     delay = float(entry.get("delay", 0))

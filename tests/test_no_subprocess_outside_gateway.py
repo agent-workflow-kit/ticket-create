@@ -7,7 +7,15 @@ function that can start or signal one, or reaching for a dynamic-import or
 dynamic-attribute escape hatch (``eval``, ``exec``, ``getattr``, ``__import__``,
 ``import_module``, ``resolve_name``) is a violation unless the call passes a
 literal string that names nothing banned. The scan is by name, wherever the name
-appears, so an alias (``x = os; x.system(...)``) is caught too.
+appears, so an alias (``x = os; x.system(...)``) is caught too. Namespace
+reflection (``__dict__``, ``vars``, ``globals``, ``locals``, ``__getattribute__``,
+``attrgetter``) and source loading (``compile``, ``importlib.util`` and
+``importlib.machinery``, ``find_spec``, ``module_from_spec``, ``exec_module``,
+``load_module``, ``spec_from_file_location``) are banned names too.
+
+This is a deny-by-default name scan, not a proof. It cannot see a name built at
+run time by a route that is not listed, so it raises the cost of an accidental or
+lazy bypass; code review covers the rest.
 
 The allow-list is ``gateway.py``, this file (its snippets are strings, and it is
 the detector) and ``tests/test_gateway.py`` (which must signal the exact process
@@ -35,7 +43,7 @@ ALLOWED = {
 BANNED_MODULES = {
     "subprocess", "_posixsubprocess", "posix", "ctypes", "_ctypes", "cffi", "pty",
     "multiprocessing", "concurrent.futures", "runpy", "webbrowser", "socketserver",
-    "pexpect", "asyncio.subprocess",
+    "pexpect", "asyncio.subprocess", "importlib.util", "importlib.machinery", "operator",
 }  # fmt: skip
 
 # Names that start, replace or signal a process, banned wherever they appear as an
@@ -48,6 +56,9 @@ BANNED_NAMES = {
     "Popen", "ProcessPoolExecutor", "CDLL", "PyDLL", "cdll", "pydll",
     "create_subprocess_exec", "create_subprocess_shell", "subprocess_exec", "subprocess_shell",
     "subprocess", "modules",
+    # reflection and code loading that can reach a banned name through a computed string
+    "__dict__", "__getattribute__", "vars", "globals", "locals", "attrgetter", "compile",
+    "load_module", "exec_module", "module_from_spec", "find_spec", "spec_from_file_location",
 }  # fmt: skip
 
 # Escape hatches: allowed only as a call with a literal string argument that names
@@ -241,6 +252,24 @@ BYPASSES = [
     "import builtins\nbuiltins.eval(code)",
     "e = eval\ne('1')",
     "__builtins__['eval']('1')",
+    # reflection on module namespaces and attribute access by computed name
+    "import os\nos.__dict__['sys' + 'tem']('id')",
+    "import os\nvars(os)['sys' + 'tem']('id')",
+    "import os\nglobals()['os'].system('id')",
+    "def f():\n    return locals()",
+    "import operator\noperator.attrgetter('system')(os)",
+    "from operator import attrgetter",
+    "import os\nos.__getattribute__('sys' + 'tem')('id')",
+    # loading a module from source, compiling code
+    "import importlib.util\nspec = importlib.util.find_spec('subprocess')",
+    "import importlib.util\nm = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(m)",
+    "import importlib.util\nimportlib.util.spec_from_file_location('s', path)",
+    "import importlib.machinery\nimportlib.machinery.SourceFileLoader('s', path).load_module()",
+    "from importlib import machinery",
+    "from importlib import util",
+    "from importlib.util import find_spec",
+    "import builtins\nbuiltins.__dict__['ev' + 'al']('1')",
+    "compile('import subprocess', 'x', 'exec')",
 ]
 
 

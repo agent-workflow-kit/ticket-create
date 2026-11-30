@@ -174,9 +174,16 @@ def test_agent_spawn_error_envelope_is_never_printed_for_success_or_wait_outcome
     assert _rejected("agent-spawn/cli/error.json", exit)
 
 
-@pytest.mark.parametrize("exit", [1, 2, 10, 12, 13, 20, 21, 130, 143])
-def test_agent_spawn_error_envelope_is_allowed_for_failures(exit: int) -> None:
+@pytest.mark.parametrize("exit", [10, 11, 12, 13, 20, 21])
+def test_agent_spawn_error_envelope_is_allowed_for_the_documented_exits(exit: int) -> None:
     assert not _rejected("agent-spawn/cli/error.json", exit)
+
+
+@pytest.mark.parametrize("exit", [1, 2, 130, 143])
+def test_agent_spawn_error_envelope_is_rejected_for_undocumented_and_signal_exits(
+    exit: int,
+) -> None:
+    assert _rejected("agent-spawn/cli/error.json", exit)
 
 
 @pytest.mark.parametrize("exit", [1, 2, 10, 20, 21, 130, 143])
