@@ -87,7 +87,7 @@
     },
     "type_name": {
       "type": "string",
-      "pattern": "^[\\p{L}\\p{N}][\\p{L}\\p{N} _.()&/+-]{0,62}[\\p{L}\\p{N}_.()&/+-]$|^[\\p{L}\\p{N}]$",
+      "pattern": "^(?:[^\\W_]|[^\\W_](?:[^\\W_]|[ _.()&/+-]){0,62}(?:[^\\W_]|[_.()&/+-]))$",
       "description": "An issue type name. Full match."
     },
     "repo_id": {

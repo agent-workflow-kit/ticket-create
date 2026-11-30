@@ -626,10 +626,10 @@ def test_field_array_items_are_checked(tmp_path: Path) -> None:
     assert art_fail(tmp_path, base(fields={"F": ["ok", "a\nb"]})).detail == "field"
 
 
-def test_pins_current_behavior_a_long_combining_run_is_accepted_pending_16(
+def test_a_long_combining_run_is_left_to_the_slot_validator(
     tmp_path: Path,
 ) -> None:
-    """The sanitizer truncates the run rather than replacing a code point; todo(#16) decides."""
+    """The reader rejects replaced code points only; ``slot`` refuses the long mark run."""
     assert isinstance(art(tmp_path, base(title="a" + "́" * 20)), JsonFile)
 
 
