@@ -35,7 +35,7 @@ This plan implements [interface.md](interface.md) and [design.md](design.md). Ea
 ## Stage 0: scaffold, config and gateway
 
 **Goal**: A runnable CLI skeleton with config loading, the gateway and the fakes.
-**Success Criteria**: `ticket-create --version`, `validate` (offline) and `--help` work; config loads with precedence, per-repo overrides and drop-ins; every config error names its key; the sibling check reports `tool_missing` and `tool_too_old` with install commands. `validate` offline covers the config and the siblings; the skill and template checks land in Stage 3. When ticketctl is released, fill in its minimum version.
+**Success Criteria**: `ticket-create --version`, `validate` (offline) and `--help` work; config loads with precedence, per-repo overrides and drop-ins; every config error names its key; the sibling check reports `tool_missing` and `tool_too_old` with install commands. `validate` offline covers the config and the siblings; the skill and template checks land in Stage 3. ticketctl is released: its minimum is `0.30.0` (D-33).
 **Tests**: config precedence and override-exclusion tests; the environment layer reads only `mode`, `model`, `timeout`, `duplicates.*` and `retention.*`; `credential_env` removes names from the hook and editor environment and `validate` warns while it is empty; `validate` warns `profile_missing_deny` for a replaced profile that lacks a deny for `ticketctl`, `agent-spawn`, `ticket-create` or `mcp__*`; drop-in merge; schema validation of `config.example.yaml`; the fakes validate against the pinned schemas; golden output of `validate --json`.
 **Status**: Not Started
 

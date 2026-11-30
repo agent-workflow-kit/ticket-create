@@ -283,7 +283,10 @@ def main(
         try:
             ctx.loaded = load_config(env=ctx.env, config_path=ctx.config_path, flags=flags)
         except ConfigError as exc:
-            raise from_config_error(exc) from None
+            err = from_config_error(exc)
+            if command.on_config_error is not None:
+                err = command.on_config_error(args, err)
+            raise err from None
         if command.check is not None:
             command.check(ctx, args)
         return _report_success(command.run(ctx, args), ctx, result_file)
