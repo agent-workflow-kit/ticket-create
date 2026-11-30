@@ -14,7 +14,14 @@ import re
 import unicodedata
 from collections.abc import Callable
 
-from .config import valid_type_name
+from .slot import (
+    ASSIGNEE_PATTERN,
+    FIELD_NAME_PATTERN,
+    LABEL_PATTERN,
+    PARENT_PATTERN,
+    check_field_name,
+    valid_type_name,
+)
 
 PROJECT = r"^[A-Z][A-Z0-9_]*$"
 REPO = (
@@ -22,26 +29,13 @@ REPO = (
     r"(?::[0-9]{1,5})?(?:/(?![.][.]?(?:/|$))[A-Za-z0-9._-]+)+$"
 )
 SITE = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
-ASSIGN = r"^[A-Za-z0-9][A-Za-z0-9:_.-]{0,127}$"
 SPRINT = r"^(?:open|next|[0-9]{1,18})$"
-TICKET_LABEL = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
-PARENT = r"^[A-Z][A-Z0-9_]{0,31}-[0-9]{1,12}$"
+TICKET_LABEL = LABEL_PATTERN  # owned by slot, the artifact validator
+PARENT = PARENT_PATTERN
 ACTOR = r"^(?:human|auto):[A-Za-z0-9._@-]{1,64}$"
 DECISION_ID = r"^[A-Za-z0-9._:@/-]{1,128}$"
 SKILL = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
-FIELD_NAME = r"^[A-Za-z][A-Za-z0-9 _.-]{0,99}$"
-RESERVED_FIELD_NAMES = (
-    "title",
-    "summary",
-    "description",
-    "labels",
-    "assignee",
-    "parent",
-    "epic",
-    "sprint",
-    "resolution",
-    "reporter",
-)
+FIELD_NAME = FIELD_NAME_PATTERN
 # The board grammar: 1 to 128 characters, none of the control, format or invisible
 # characters listed in schemas/defs.json (tab and newline included).
 BOARD = (
@@ -88,7 +82,7 @@ def type_name(value: str) -> str:
 
 def assign(value: str) -> str:
     """``me``, ``none`` or an account id."""
-    if value in ("me", "none") or re.fullmatch(ASSIGN, value):
+    if re.fullmatch(ASSIGNEE_PATTERN, value):
         return value
     raise argparse.ArgumentTypeError("not a valid assignee")
 
@@ -131,7 +125,7 @@ def draft_ref(value: str) -> str:
 
 def field_name(name: str) -> str:
     """A ``--set`` field name: the artifact ``fields`` grammar, minus the reserved names."""
-    if not re.fullmatch(FIELD_NAME, name) or name.lower() in RESERVED_FIELD_NAMES:
+    if check_field_name(name) is not None:
         raise argparse.ArgumentTypeError("not a valid field name")
     return name
 
