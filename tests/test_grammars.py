@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from ticket_create import grammars
+from ticket_create import grammars, slot
 
 DEFS = json.loads((Path(__file__).parent.parent / "schemas" / "defs.json").read_text())["$defs"]
 
@@ -134,12 +134,12 @@ def test_pattern_equals_the_schema_pattern(ours: str, key: str) -> None:
 def test_label_parent_and_assign_patterns_match_defs() -> None:
     assert DEFS["ticket_labels"]["items"]["pattern"] == grammars.TICKET_LABEL
     assert DEFS["parent_key"]["pattern"] == grammars.PARENT
-    assert DEFS["assignee"]["pattern"] == f"^(?:me|none|{grammars.ASSIGN[1:-1]})$"
+    assert DEFS["assignee"]["pattern"] == slot.ASSIGNEE_PATTERN
 
 
 def test_reserved_field_names_match_the_schema_not_list() -> None:
     not_pattern = DEFS["field_name"]["not"]["pattern"]
-    for name in grammars.RESERVED_FIELD_NAMES:
+    for name in slot.RESERVED_FIELD_NAMES:
         assert "".join(f"[{c.upper()}{c}]" for c in name) in not_pattern
 
 
@@ -171,6 +171,12 @@ def test_field_assignment_accepts(value: str) -> None:
 def test_field_assignment_rejects(value: str) -> None:
     with pytest.raises(argparse.ArgumentTypeError):
         grammars.field_assignment(value)
+
+
+@pytest.mark.parametrize("name", ["epic ", "Epic ", " title", "Summary  "])
+def test_field_name_ignores_surrounding_spaces_for_reserved_names(name: str) -> None:
+    with pytest.raises(argparse.ArgumentTypeError):
+        grammars.field_name(name)
 
 
 def test_field_assignment_value_may_hold_a_newline() -> None:
