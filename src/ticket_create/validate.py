@@ -14,9 +14,11 @@ import json
 import os
 import stat
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
-from . import siblings
+from . import resolve, siblings
+from .config import Config
 from .errors import CliError
 from .runtime import Context, Outcome
 from .sanitize import sanitize
@@ -165,7 +167,8 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
     any_missing = any(c.status == "missing" for c in found)
     checks.append(_check("siblings", not any_missing, "tool_missing" if any_missing else None))
 
-    # TODO(#20): the skill preflight and template checks ("skill", "templates") join here.
+    checks.append(_skill_check(config.skill, resolve.plugin_dirs(config), warnings))
+    checks.append(_templates_check(config))
     if probe:
         if any_missing:
             checks.append(_skipped("versions"))
@@ -173,7 +176,7 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
             checks.append(_check("versions", error is None, error.code if error else None))
         # TODO(#21): ``ticketctl validate --probe --json``; TODO(#25): the kind check and the
         # ``mcp_inherited`` warning. Both are listed as skipped until those issues wire them.
-        checks.insert(2, _skipped("ticketctl"))
+        checks.insert(4, _skipped("ticketctl"))
         checks.append(_skipped("kind_check"))
         if any(c.status == "unverified" for c in found):
             tools = ", ".join(c.tool for c in found if c.status == "unverified")
@@ -186,7 +189,7 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
             )
 
     result = _document(
-        valid=error is None,
+        valid=error is None and all(c["ok"] for c in checks),
         probe=probe,
         checks=checks,
         denies=[sanitize(d)[:MAX_DENY] for d in denies[:MAX_DENIES]],
@@ -195,6 +198,22 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
     if error is not None:
         raise CliError(error.code, error.message, details=error.details, result=result)
     return Outcome(result, _text(result))
+
+
+def _skill_check(skill: str, dirs: list[Path], warnings: list[dict[str, str]]) -> dict[str, Any]:
+    """The skill preflight as data: a missing skill fails the check, never the exit code."""
+    try:
+        got = resolve.preflight_skill(skill, dirs)
+    except CliError as err:
+        return _check("skill", False, err.code)
+    warnings.extend({"code": w["code"], "message": w["message"]} for w in got.warnings)
+    return _check("skill", True, None)
+
+
+def _templates_check(config: Config) -> dict[str, Any]:
+    """Every configured template exists as a regular file with an allowed base name."""
+    bad = [c for c in resolve.check_all_templates(config) if c.problem is not None]
+    return _check("templates", not bad, "template_invalid" if bad else None)
 
 
 def _text(result: Mapping[str, Any]) -> str:
