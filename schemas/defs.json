@@ -564,7 +564,8 @@
             "existing_differs",
             "mcp_inherited",
             "profile_missing_deny",
-            "skill_unchecked"
+            "skill_unchecked",
+            "version_unreadable"
           ]
         },
         {
@@ -1582,6 +1583,7 @@
         "sprint_closed",
         "no_sprint",
         "attempt_recorded",
+        "retained",
         "locked",
         "artifact_missing",
         "artifact_invalid",
