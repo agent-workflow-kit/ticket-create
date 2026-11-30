@@ -395,7 +395,6 @@ def test_element_count_exactly_at_the_cap_is_accepted_and_one_more_is_refused(
 
 def test_containers_count_toward_the_element_cap(tmp_path: Path) -> None:
     n = artifact.MAX_JSON_NODES
-    # "[" + n - 1 one-element "[]" children: 1 + (n - 1) containers + (n - 2) commas = 2n - 2.
     half = n // 2 + 1
     text = "[" + ",".join(["[]"] * half) + "]"  # 1 + half containers + (half - 1) commas
     assert 1 + half + (half - 1) > n
