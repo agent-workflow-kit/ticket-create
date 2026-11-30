@@ -10,8 +10,10 @@ point of output. Public API:
     LINE_CAP, CUT_MARKER, COMBINING_RUN_CAP
 
 Unicode data: "unassigned" is pinned to Unicode 15.0, the data of Python 3.12. Python 3.13
-ships 15.1, which assigned a few code points; ``_ASSIGNED_AFTER_15_0`` lists them so every
-supported Python gives one table (a test pins a digest of the whole table).
+ships 15.1, which assigned a few code points; ``_ASSIGNED_AFTER_15_0`` back-fills those 15.1
+code points only, so 3.12 and 3.13 (the CI matrix) give one table. A Python with newer
+Unicode (3.14 ships 16.0) gives a different table: the digest test fails there on purpose and
+the maintainer must extend ``_ASSIGNED_AFTER_15_0`` with the newly assigned ranges.
 """
 
 from __future__ import annotations
@@ -98,8 +100,14 @@ def _replace_run(run: str) -> str:
 def _cut(line: str) -> str:
     if len(line) <= LINE_CAP:
         return line
-    head = re.sub(_PARTIAL_MARKER, "", line[:LINE_CAP])
-    return head + CUT_MARKER
+    head = line[:LINE_CAP]
+    # Trim until stable: stacked partials ("<U+<U+0") must not leave one behind. A literal
+    # "<" ending the prefix is trimmed too, on purpose: it could start a marker.
+    while True:
+        trimmed = re.sub(_PARTIAL_MARKER, "", head)
+        if trimmed == head:
+            return head + CUT_MARKER
+        head = trimmed
 
 
 def sanitize(text: str, *, cut_lines: bool = False) -> str:

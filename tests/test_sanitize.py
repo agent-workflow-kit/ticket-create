@@ -175,8 +175,13 @@ PINNED_DECISION_DIGEST = "a47cae519336a0170b585551ffa0e1e2e4c3c2eb2ab88399b5bd18
 
 def test_decision_table_is_identical_on_every_python() -> None:
     # Python 3.12 ships Unicode 15.0 and 3.13 ships 15.1; the sanitizer pins 15.0 for
-    # "unassigned" so both give one table. A different Unicode version fails here on purpose.
-    assert _decision_digest() == PINNED_DECISION_DIGEST
+    # "unassigned" and back-fills 15.1 only, so those two give one table (the CI matrix).
+    # A Python with newer Unicode (3.14 has 16.0) fails here on purpose.
+    assert _decision_digest() == PINNED_DECISION_DIGEST, (
+        "the decision table differs: this Python's Unicode data is newer than 15.1. "
+        "Extend _ASSIGNED_AFTER_15_0 in sanitize.py with the ranges assigned since 15.1 "
+        "(compare unicodedata.category against 3.12) and update PINNED_DECISION_DIGEST."
+    )
 
 
 @pytest.mark.parametrize("cp", [*range(0x2FFC, 0x2FFF + 1), 0x31EF, 0x2EBF0, 0x2EC00, 0x2EE5D])
@@ -296,6 +301,32 @@ def test_cut_never_leaves_part_of_a_marker() -> None:
         assert "<" not in stripped, (pad, out)
 
 
+def test_cut_trims_a_partial_marker_made_of_a_replacement_start() -> None:
+    out = sanitize("x" * 198 + "​", cut_lines=True)
+    assert out == "x" * 198 + CUT_MARKER
+    assert sanitize(out, cut_lines=True) == out
+
+
+def test_cut_trims_a_partial_cut_marker_made_of_dots() -> None:
+    # The prefix ends in "<." which would look like the start of the cut marker.
+    out = sanitize("x" * 198 + "<." + "y" * 10, cut_lines=True)
+    assert out == "x" * 198 + CUT_MARKER
+    assert sanitize(out, cut_lines=True) == out
+
+
+def test_cut_trims_a_literal_lt_ending_the_prefix_on_purpose() -> None:
+    # Intended: a bare "<" at the cut could start a marker, so it goes too.
+    out = sanitize("x" * 199 + "<" + "y" * 10, cut_lines=True)
+    assert out == "x" * 199 + CUT_MARKER
+    assert sanitize(out, cut_lines=True) == out
+
+
+def test_cut_trims_stacked_partial_markers() -> None:
+    out = sanitize("a" * 193 + "<U+<U+0" + "zz", cut_lines=True)
+    assert out == "a" * 193 + CUT_MARKER
+    assert sanitize(out, cut_lines=True) == out
+
+
 def test_cut_happens_after_replacement_so_a_trailing_cr_marker_is_cut_too() -> None:
     out = sanitize("z" * 300 + "\r\nok", cut_lines=True)
     assert out == "z" * 200 + "<...>\nok"
@@ -315,6 +346,9 @@ HOSTILE = [
     "a" + "́" * 100 + "‍" * 50,
     "<U+0041><U+" + "​",
     "x" * 195 + "​" * 4,
+    "x" * 198 + "​",
+    "x" * 198 + "<." + "y" * 10,
+    "a" * 193 + "<U+<U+0" + "zz",
     "x" * 300 + "\n" + "́" * 30,
     "𐀀 lone",
     "\x1b[31mred\x1b[0m \x1b]0;title\x07",
