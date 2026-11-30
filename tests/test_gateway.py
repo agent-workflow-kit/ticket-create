@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 import os
 import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -504,3 +506,65 @@ def test_without_waitid_the_documented_fallback_order_still_works(
     monkeypatch.setattr(gateway, "_HAS_WAITID", False)
     assert run_py("raise SystemExit(3)", timeout=30).returncode == 3
     assert run_py("import time; time.sleep(30)", timeout=0.3).timed_out
+
+
+# spawn_pty and PtyProcess failure paths (the harness tests live in test_pty_harness.py) ------
+
+
+class _StuckPopen:
+    """A stand-in leader that never gets reaped (no real process is involved)."""
+
+    pid = 424242
+    returncode = None
+
+    def wait(self, timeout: float | None = None) -> int:
+        raise subprocess.TimeoutExpired("stuck", timeout or 0.0)
+
+
+def test_pty_close_closes_the_master_then_reports_a_leader_that_stays_alive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gateway, "_kill_group", lambda pid: None)
+    master, slave = os.openpty()
+    os.close(slave)
+    stuck: Any = _StuckPopen()
+    proc = gateway.PtyProcess(stuck, master)
+    with pytest.raises(gateway.PtyCloseError, match="424242"):
+        proc.close()
+    assert proc.closed
+    with pytest.raises(OSError):
+        os.fstat(master)
+
+
+def test_an_interrupt_between_the_start_and_the_wrapper_kills_and_reaps_the_child(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[Any] = []
+    killed: list[int] = []
+    real_popen = subprocess.Popen
+    real_kill = gateway._kill_group
+
+    class Recording(real_popen):  # type: ignore[type-arg]  # pyright: ignore
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            started.append(self)
+
+    def recording_kill(pid: int) -> None:
+        killed.append(pid)
+        real_kill(pid)
+
+    def interrupted(*_args: object, **_kwargs: object) -> gateway.PtyProcess:
+        raise KeyboardInterrupt
+
+    fds = len(os.listdir("/proc/self/fd"))
+    with monkeypatch.context() as patch:
+        patch.setattr(gateway.subprocess, "Popen", Recording)
+        patch.setattr(gateway, "_kill_group", recording_kill)
+        patch.setattr(gateway, "PtyProcess", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            gateway.spawn_pty([PY, "-I", "-c", "import time; time.sleep(60)"], env={"PATH": ""})
+    assert len(started) == 1
+    assert killed == [started[0].pid]
+    assert started[0].returncode is not None  # reaped by the handler
+    assert not Path(f"/proc/{started[0].pid}").exists()
+    assert len(os.listdir("/proc/self/fd")) == fds
