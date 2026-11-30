@@ -66,18 +66,69 @@ class ScenarioError(ValueError):
     """A scenario entry is malformed or its output does not match its schema."""
 
 
+SIGNALS = ("SIGINT", "SIGTERM")
+
+# agent-spawn's documented exit codes by kind of output (its interface, "Output by exit code"):
+# the result object for 0, 11 to 18 and 22; the error envelope for the other failures.
+_AGENT_SPAWN_RESULT_EXITS = frozenset({0, 11, 12, 13, 14, 15, 16, 17, 18, 22})
+_AGENT_SPAWN_NO_ENVELOPE_EXITS = frozenset({0, 14, 15, 16, 17, 18, 22})
+
+
+def _check_exit_matches_schema(schema: str, code: int) -> None:
+    """Reject a pairing of exit code and schema that the sibling's interface contradicts.
+
+    Only clear contradictions are rejected: a success schema with a failure exit, an
+    error envelope with a success exit, and the exits that print no envelope.
+    """
+    tool, _, rest = schema.partition("/")
+    name = rest.removeprefix("cli/")
+    where = f"exit {code} with schema {schema}"
+    if tool == "ticketctl":
+        if name == "error.json":
+            if code in (0, 130):  # 130 prints one stderr line and no envelope
+                raise ScenarioError(
+                    f"{where}: ticketctl prints an error envelope only for failures"
+                )
+        elif code != 0:
+            raise ScenarioError(f"{where}: ticketctl prints a success schema only for exit 0")
+    elif tool == "agent-spawn":
+        if name == "error.json":
+            if code in _AGENT_SPAWN_NO_ENVELOPE_EXITS:
+                raise ScenarioError(f"{where}: agent-spawn prints no error envelope for this exit")
+        elif name in ("launch.json", "resume.json"):
+            if code not in _AGENT_SPAWN_RESULT_EXITS:
+                raise ScenarioError(
+                    f"{where}: the result object is printed only for exits 0, 11-18, 22"
+                )
+        elif name == "launch-dry-run.json":
+            if code not in (0, 20):
+                raise ScenarioError(f"{where}: a dry-run plan is printed only for exits 0 and 20")
+        elif code != 0:
+            raise ScenarioError(f"{where}: this schema is printed only for exit 0")
+
+
 def check_entry(entry: Mapping[str, Any]) -> None:
     """Validate one scenario entry; raises ``ScenarioError`` or ``ValidationError``."""
-    known = {"match", "times", "exit", "stdout", "stdout_json", "stderr", "delay", "schema"}
+    known = {
+        "match", "forbid", "times", "exit", "stdout", "stdout_json", "stderr", "delay", "schema",
+        "signal",
+    }  # fmt: skip
     extra = set(entry) - known
     if extra:
         raise ScenarioError(f"unknown scenario keys: {sorted(extra)}")
+    for key in ("match", "forbid"):
+        value = entry.get(key, [])
+        if not isinstance(value, list) or not all(isinstance(t, str) for t in value):  # pyright: ignore[reportUnknownVariableType]
+            raise ScenarioError(f"{key} must be a list of strings")
+    if "signal" in entry and entry["signal"] not in SIGNALS:
+        raise ScenarioError(f"signal must be one of {SIGNALS}")
     if "stdout_json" in entry:
         if "stdout" in entry:
             raise ScenarioError("give stdout or stdout_json, not both")
         schema = entry.get("schema")
         if not schema:
             raise ScenarioError("stdout_json needs the pinned schema it conforms to")
+        _check_exit_matches_schema(schema, int(entry.get("exit", 0)))
         validate(schema, entry["stdout_json"])
     elif "schema" in entry:
         raise ScenarioError("schema is only meaningful with stdout_json")
@@ -98,8 +149,13 @@ def validate_scenario_file(path: Path) -> None:
 class Scenario:
     """Scripts the calls the fake ``ticketctl`` and ``agent-spawn`` will answer.
 
+    ``match`` is an ordered prefix of the call's positional tokens (the subcommand
+    words, which must come first) plus flags by presence; ``forbid`` lists tokens
+    that must be absent. A fake never inherits the caller's environment: use
+    :meth:`env` and pass it to ``gateway.run``.
+
     >>> sc = Scenario(tmp_path)
-    >>> sc.add("ticketctl", match=["create", "--dry-run"], stdout_json=plan,
+    >>> sc.add("ticketctl", match=["create", "--dry-run"], forbid=["--yes"], stdout_json=plan,
     ...        schema="ticketctl/cli/plan.json")
     >>> result = gateway.run([sc.program("ticketctl"), "create", "--dry-run"], env=sc.env())
     >>> sc.calls("ticketctl")[0]["argv"]
@@ -116,16 +172,29 @@ class Scenario:
         tool: str,
         *,
         match: Sequence[str] = (),
+        forbid: Sequence[str] = (),
         exit: int = 0,
         stdout: str | None = None,
         stdout_json: object = None,
         schema: str | None = None,
         stderr: str = "",
         delay: float = 0.0,
+        signal: str | None = None,
         times: int | None = 1,
     ) -> Scenario:
-        """Script one call. ``times=None`` answers every matching call."""
-        entry: dict[str, Any] = {"match": list(match), "times": times, "exit": exit}
+        """Script one call. ``times=None`` answers every matching call.
+
+        ``signal`` (``SIGINT`` or ``SIGTERM``) makes the fake interrupt itself after
+        the delay instead of printing: it models an interrupted run.
+        """
+        entry: dict[str, Any] = {
+            "match": match if isinstance(match, str) else list(match),
+            "forbid": forbid if isinstance(forbid, str) else list(forbid),
+            "times": times,
+            "exit": exit,
+        }
+        if signal is not None:
+            entry["signal"] = signal
         if stdout is not None:
             entry["stdout"] = stdout
         if stdout_json is not None:
