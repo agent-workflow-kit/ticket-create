@@ -26,7 +26,7 @@ import argparse
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from . import grammars
+from . import grammars, validate
 from .errors import CliError, usage_error
 from .runtime import Context, Outcome
 
@@ -58,6 +58,9 @@ class Command:
     config_flags: Callable[[argparse.Namespace], Mapping[str, object]] | None = None
     # True when the command takes --result-file (draft and create only).
     result_file: bool = False
+    # Turns the exit-2 error of a config that does not load into the error that carries the
+    # command's own result document (validate prints its document whatever the exit code).
+    on_config_error: Callable[[argparse.Namespace, CliError], CliError] | None = None
 
 
 def not_implemented(name: str) -> Handler:
@@ -224,8 +227,8 @@ def _check_export(ctx: Context, args: argparse.Namespace) -> None:
         raise usage_error("missing_option", "export needs exactly one of --audit and --log")
 
 
-# TODO(#27): draft, #35: create, #19: list, show, discard and prune, #6: validate,
-# #13: export. Each issue swaps its ``run`` and keeps the rest of its row.
+# TODO(#27): draft, #35: create, #19: list, show, discard and prune, #13: export.
+# Each issue swaps its ``run`` and keeps the rest of its row.
 COMMANDS: tuple[Command, ...] = (
     Command(
         "draft",
@@ -248,7 +251,13 @@ COMMANDS: tuple[Command, ...] = (
     Command("show", "show one draft", _add_show, run=not_implemented("show"), check=_check_show),
     Command("discard", "delete drafts", _add_discard, run=not_implemented("discard")),
     Command("prune", "delete expired drafts", _add_prune, run=not_implemented("prune")),
-    Command("validate", "check the setup offline", _add_validate, run=not_implemented("validate")),
+    Command(
+        "validate",
+        "check the setup offline",
+        _add_validate,
+        run=validate.run,
+        on_config_error=validate.config_failure,
+    ),
     Command(
         "export",
         "print the audit or log file",
