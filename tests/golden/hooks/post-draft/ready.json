@@ -9,7 +9,7 @@
   "outcome": "done",
   "site": "site-a",
   "project": "PROJ",
-  "type": null,
+  "type": "Bug",
   "sizes": {
     "title": 31,
     "body": 1204

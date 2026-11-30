@@ -6,7 +6,7 @@
   "origin": "headless",
   "site": "site-a",
   "project": "PROJ",
-  "type": null,
+  "type": "Task",
   "mode": "headless",
   "skill": "draft-ticket",
   "has_seed": false,

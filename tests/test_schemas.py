@@ -4,8 +4,7 @@ CI also runs ``check-jsonschema --check-metaschema`` (awkit-ci's ``schemas`` job
 These tests run the metaschema through ``jsonschema`` and check what that job cannot see: that a
 pattern compiles in Python's ``re`` (the engine ``jsonschema`` uses to evaluate ``pattern``), so a
 pattern that only an ECMAScript or PCRE engine accepts fails here, not on the first document. The
-CI job accepts the ``\\p{L}`` patterns listed in ``KNOWN_BAD_PATTERN`` (the metaschema only asks
-for a string), so the ``re`` check below is the real guard for them, not a copy of CI.
+metaschema only asks for a string, so the ``re`` check below is the real guard, not a copy of CI.
 """
 
 from __future__ import annotations
@@ -22,16 +21,6 @@ from tests import golden
 
 DRAFT = "https://json-schema.org/draft/2020-12/schema"
 FILES = sorted(p.relative_to(golden.SCHEMAS).as_posix() for p in golden.SCHEMAS.rglob("*.json"))
-
-# Files with a pattern Python's ``re`` rejects (``\p{L}``, ``\p{N}`` in ``type_name``), with the
-# exact JSON pointers of the bad patterns, until the slot validator replaces them with
-# ``[^\W_]``. Remove the entries in that change: a file that no longer fails is reported as
-# stale, so the list can only shrink.
-# TODO(#16): remove both entries when type_name stops using \p{...}.
-KNOWN_BAD_PATTERN: dict[str, frozenset[str]] = {
-    "defs.json": frozenset({"/$defs/type_name/pattern"}),
-    "config.json": frozenset({"/$defs/type_name/pattern"}),
-}
 
 # Subtrees that hold data, not schema: a ``pattern`` key inside them is not a pattern.
 _DATA_KEYWORDS = frozenset({"const", "enum", "default", "examples"})
@@ -86,44 +75,21 @@ def test_the_draft_is_2020_12_and_the_id_matches_the_path(rel: str) -> None:
     assert doc["$id"] == f"ticket-create/{rel}"
 
 
-def without_known_bad(doc: Any, pointers: frozenset[str]) -> Any:
-    """A deep copy with the keyword at each JSON pointer replaced by a compilable placeholder."""
-    copy = json.loads(json.dumps(doc))
-    for pointer in pointers:
-        *parents, last = pointer.split("/")[1:]
-        node = copy
-        for part in parents:
-            node = node[int(part)] if isinstance(node, list) else node[part]
-        node[last] = ".*"
-    return copy
-
-
 @pytest.mark.parametrize("rel", FILES)
 def test_every_schema_passes_the_metaschema(rel: str) -> None:
-    """Whether the metaschema check rejects the patterns in ``KNOWN_BAD_PATTERN`` is a property of
-    the library version (CI's pinned check-jsonschema accepts them), and the ``re`` test below is
-    their guard. Those exact patterns are replaced; every other keyword is still checked."""
-    doc = without_known_bad(load(rel), KNOWN_BAD_PATTERN.get(rel, frozenset()))
-    Draft202012Validator.check_schema(doc)
+    Draft202012Validator.check_schema(load(rel))
 
 
-def test_a_known_bad_file_is_still_checked_for_other_violations() -> None:
+def test_a_schema_violation_is_caught_by_the_metaschema() -> None:
     doc = load("defs.json")
     doc["$defs"]["type_name"]["minLength"] = "x"
-    cleaned = without_known_bad(doc, KNOWN_BAD_PATTERN["defs.json"])
-    assert cleaned["$defs"]["type_name"]["pattern"] == ".*"
     with pytest.raises(SchemaError):
-        Draft202012Validator.check_schema(cleaned)
+        Draft202012Validator.check_schema(doc)
 
 
 @pytest.mark.parametrize("rel", FILES)
 def test_every_pattern_runs_in_python_re(rel: str) -> None:
-    bad = {ptr for ptr, pat in patterns(load(rel)) if not runs(pat)}
-    if rel in KNOWN_BAD_PATTERN:
-        assert bad, f"{rel} has no failing pattern left: remove it from KNOWN_BAD_PATTERN"
-        assert bad == KNOWN_BAD_PATTERN[rel]
-    else:
-        assert bad == set()
+    assert {ptr for ptr, pat in patterns(load(rel)) if not runs(pat)} == set()
 
 
 def test_the_pattern_walk_sees_nested_and_named_patterns() -> None:
