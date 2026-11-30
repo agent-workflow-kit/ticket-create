@@ -25,7 +25,8 @@ def _no_update_mode(monkeypatch: pytest.MonkeyPatch) -> None:
     """``make golden-update`` runs the whole suite with the update variable set; these tests
     exercise the compare path and the update path explicitly, so they start from neither."""
     monkeypatch.delenv(golden.UPDATE_ENV, raising=False)
-    monkeypatch.delenv("CI", raising=False)
+    for var in golden.CI_VARS:  # a CI runner sets these; update mode is refused when any is set
+        monkeypatch.delenv(var, raising=False)
 
 
 def write(path: Path, doc: Any) -> None:
