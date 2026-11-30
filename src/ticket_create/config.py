@@ -305,6 +305,9 @@ def _valid_type_name(name: str) -> bool:
     )
 
 
+valid_type_name = _valid_type_name  # the one type-name rule, shared with the --type flag grammar
+
+
 def _type_name(nullable: bool = False) -> Validator:
     def check(value: Any, key: str) -> str | None:
         if value is None and nullable:
