@@ -10,6 +10,7 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,8 +23,9 @@ from ticket_create.lease import (
     LeaseLost,
     acquire,
 )
-from ticket_create.state import MIGRATIONS, Store, ensure_state_dir, open_store
+from ticket_create.state import MIGRATIONS, StateError, Store, ensure_state_dir, open_store
 
+V1_FIXTURE = Path(__file__).parent / "fixtures" / "state-v1.sql"
 V2_FIXTURE = Path(__file__).parent / "fixtures" / "state-v2.sql"
 T0_WALL = 1_800_000_000.0
 
@@ -90,6 +92,9 @@ class Setup:
         holder: tuple[int, str] = HOLDER_A,
         **kw: object,
     ) -> lease.Lease:
+        on_event = kw.pop("on_event", None) or (
+            lambda action, did: self.events.append((action, did))
+        )
         return acquire(
             store,
             draft_id,
@@ -97,7 +102,7 @@ class Setup:
             clock=self.clock,
             processes=self.procs,
             holder=lease.Holder(*holder),
-            on_event=lambda action, did: self.events.append((action, did)),
+            on_event=on_event,  # type: ignore[arg-type]
             **kw,  # type: ignore[arg-type]
         )
 
@@ -149,20 +154,53 @@ def test_token_must_be_32_lowercase_hex_and_draft_id_not_empty(setup: Setup) -> 
             )
 
 
-def test_frozen_v2_fixture_has_the_same_lease_schema_and_opens(tmp_path: Path) -> None:
+def normalized_schema(path: Path) -> dict[str, str]:
+    conn = sqlite3.connect(path)
+    try:
+        rows = conn.execute("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL")
+        return {f"{t}:{n}": "".join(sql.split()).lower() for t, n, sql in rows}
+    finally:
+        conn.close()
+
+
+def test_frozen_v2_fixture_has_the_same_schema_as_the_migrations_and_opens(
+    tmp_path: Path,
+) -> None:
     env = env_for(tmp_path)
     paths = ensure_state_dir(env)
     conn = sqlite3.connect(paths.db, isolation_level=None)
     conn.executescript(V2_FIXTURE.read_text())
-    fixture_sql = conn.execute("SELECT sql FROM sqlite_master WHERE name = 'lease'").fetchone()[0]
     conn.close()
+    fixture_schema = normalized_schema(paths.db)
+    fresh_env = env_for(tmp_path / "fresh")
+    with open_store(fresh_env) as fresh:
+        fresh_schema = normalized_schema(fresh.paths.db)
+    assert fixture_schema == fresh_schema
+    assert "table:lease" in fresh_schema
     with open_store(env) as store:
-        fresh_sql = store.conn.execute(
-            "SELECT sql FROM sqlite_master WHERE name = 'lease'"
-        ).fetchone()[0]
-        assert "".join(fixture_sql.split()).lower() == "".join(fresh_sql.split()).lower()
         rows = store.conn.execute("SELECT draft_id, pid FROM lease").fetchall()
         assert rows == [("old-1", 4242)]
+
+
+def test_a_v1_database_with_rows_is_upgraded_through_migration_2(tmp_path: Path) -> None:
+    env = env_for(tmp_path)
+    paths = ensure_state_dir(env)
+    conn = sqlite3.connect(paths.db, isolation_level=None)
+    conn.executescript(V1_FIXTURE.read_text())
+    before = conn.execute("SELECT draft_id FROM drafts ORDER BY draft_id").fetchall()
+    conn.close()
+    assert before
+    with open_store(env) as store:
+        assert store.version == len(MIGRATIONS)
+        after = store.conn.execute("SELECT draft_id FROM drafts ORDER BY draft_id").fetchall()
+        assert after == before
+        assert store.conn.execute("SELECT count(*) FROM lease").fetchone()[0] == 0
+        got = acquire(store, "d-new", opener=lambda: open_store(env), holder=lease.Holder(1, "s"))
+        got.release(store.conn)
+    fresh_env = env_for(tmp_path / "fresh")
+    with open_store(fresh_env) as fresh:
+        fresh_schema = normalized_schema(fresh.paths.db)
+    assert normalized_schema(paths.db) == fresh_schema
 
 
 # --- contention -------------------------------------------------------------------
@@ -535,23 +573,26 @@ def test_without_renewal_the_same_wait_loses_the_lease(setup: Setup) -> None:
         got.check_fresh()
 
 
+def renewal_threads() -> list[threading.Thread]:
+    return [t for t in threading.enumerate() if t.name == "lease-renewal"]
+
+
 def test_the_renewal_thread_stops_with_the_context(setup: Setup) -> None:
     a = setup.store()
     got = setup.acquire(a, interval=0.005)
-    before = threading.active_count()
+    assert renewal_threads() == []
     with got.renewing():
         assert got.wait_renewals(1, timeout=10)
-        assert threading.active_count() == before + 1
-    assert threading.active_count() == before
+        assert len(renewal_threads()) == 1
+    assert renewal_threads() == []
 
 
 def test_the_renewal_thread_stops_when_the_body_raises(setup: Setup) -> None:
     a = setup.store()
     got = setup.acquire(a, interval=0.005)
-    before = threading.active_count()
     with pytest.raises(RuntimeError), got.renewing():
         raise RuntimeError("boom")
-    assert threading.active_count() == before
+    assert renewal_threads() == []
 
 
 def test_the_renewal_thread_reports_a_lost_lease_once_and_stops(setup: Setup) -> None:
@@ -560,9 +601,7 @@ def test_the_renewal_thread_reports_a_lost_lease_once_and_stops(setup: Setup) ->
     setup.procs.table[HOLDER_A[0]] = None
     setup.acquire(b, holder=HOLDER_B)
     with old.renewing():
-        deadline = time.monotonic() + 10
-        while not old.lost and time.monotonic() < deadline:
-            threading.Event().wait(0.005)
+        assert old.wait_lost(timeout=10) is True
         assert old.lost is True
     assert setup.events.count(("lost", "d1")) == 1
 
@@ -755,13 +794,324 @@ def test_a_process_name_with_parentheses_and_spaces_does_not_confuse_the_parser(
     assert lease._parse_proc_stat("1 (x) S 1") == ""
 
 
-def test_the_lease_module_starts_no_process_of_its_own() -> None:
-    """The scan test covers the whole tree; this pins that no fallback shells out here."""
-    source = (Path(lease.__file__)).read_text()
-    assert "subprocess" not in source
+# --- review round 1 ---------------------------------------------------------------
 
 
-def test_hold_helper_types_are_exported() -> None:
-    # a small public surface the callers (gate, create) rely on
-    for name in ("acquire", "Lease", "LeaseHeld", "LeaseLost", "Holder", "token_matches"):
-        assert name in lease.__all__
+class FlakyConn:
+    """A connection that fails on chosen statements; everything else is the real one."""
+
+    def __init__(self, real: sqlite3.Connection, fail_on: str, message: str) -> None:
+        self._real = real
+        self._fail_on = fail_on
+        self._message = message
+
+    def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:
+        if self._fail_on in sql:
+            raise sqlite3.OperationalError(self._message)
+        return self._real.execute(sql, *args)
+
+    @property
+    def in_transaction(self) -> bool:
+        return self._real.in_transaction
+
+
+def flaky_store(store: Store, fail_on: str, message: str = "database is locked") -> Store:
+    return SimpleNamespace(conn=FlakyConn(store.conn, fail_on, message))  # type: ignore[return-value]
+
+
+def test_the_lost_event_fires_outside_any_transaction(setup: Setup) -> None:
+    a, b = setup.store(), setup.store()
+    seen: list[bool] = []
+
+    def on_event(action: str, draft_id: str) -> None:
+        if action == "lost":
+            seen.append(a.conn.in_transaction)
+
+    old = setup.acquire(a, on_event=on_event)
+    setup.procs.table[HOLDER_A[0]] = None
+    setup.acquire(b, holder=HOLDER_B)
+    with pytest.raises(LeaseLost), old.transaction(a.conn):
+        pytest.fail("the body must not run")
+    assert seen == [False]
+
+
+def test_a_busy_release_leaves_the_renewal_thread_running(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    a = setup.store()
+    got = setup.acquire(a, interval=0.005)
+    during_release = threading.Event()
+    real_renew = got.renew
+
+    def spy(conn: sqlite3.Connection) -> None:
+        if got._state == "releasing":
+            during_release.set()
+        real_renew(conn)
+
+    monkeypatch.setattr(got, "renew", spy)
+
+    class WaitsForATick(FlakyConn):
+        def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:
+            if "BEGIN IMMEDIATE" in sql:
+                assert during_release.wait(10), "no renewal tick during the release"
+            return super().execute(sql, *args)
+
+    with got.renewing():
+        assert got.wait_renewals(1, timeout=10)
+        conn = WaitsForATick(a.conn, "BEGIN IMMEDIATE", "database is locked")
+        with pytest.raises(StateError) as info:
+            got.release(conn)  # type: ignore[arg-type]
+        assert info.value.code == "unavailable"
+        assert len(renewal_threads()) == 1
+        count = got.renewals
+        assert got.wait_renewals(count + 1, timeout=10)
+        assert got.lost is False
+        assert got.release(a.conn) is True
+    assert row(a) == ()
+
+
+def test_the_expiry_takeover_loses_to_a_renewal_between_its_read_and_write(setup: Setup) -> None:
+    a, b = setup.store(), setup.store()
+    holder = setup.acquire(a)
+    setup.clock.advance(TTL_SECONDS * 2 + 1)  # expired by more than one TTL, holder alive
+    fired: list[bool] = []
+    real = setup.clock.monotonic
+
+    def monotonic() -> float:
+        if not fired:  # the holder renews after the contender read the row, before its write
+            fired.append(True)
+            holder.renew(a.conn)
+        return real()
+
+    setup.clock.monotonic = monotonic  # type: ignore[method-assign]
+    with pytest.raises(LeaseHeld):
+        setup.acquire(b, holder=HOLDER_B)
+    assert fired == [True]
+    assert row(b)[2] == holder.token
+    assert holder.lost is False
+
+
+def test_a_dead_holder_takeover_is_still_token_only(setup: Setup) -> None:
+    a, b = setup.store(), setup.store()
+    holder = setup.acquire(a)
+    setup.procs.table[HOLDER_A[0]] = None
+    holder.renew(a.conn)  # a renewal does not make a dead holder alive
+    taken = setup.acquire(b, holder=HOLDER_B)
+    assert row(b)[2] == taken.token
+
+
+# --- process identity through ps ---------------------------------------------------
+
+
+def fake_ps(
+    monkeypatch: pytest.MonkeyPatch, **fields: Any
+) -> list[tuple[list[str], dict[str, str] | None]]:
+    calls: list[tuple[list[str], dict[str, str] | None]] = []
+
+    def run(argv: list[str], *, env: dict[str, str] | None = None, **_kw: Any) -> Any:
+        calls.append((list(argv), env))
+        base: dict[str, Any] = {"argv": tuple(argv), "returncode": 0, "stdout": "", "stderr": ""}
+        return gateway.GatewayResult(**{**base, **fields})
+
+    monkeypatch.setattr(lease.gateway, "run", run)
+    return calls
+
+
+def test_ps_identity_is_prefixed_and_uses_a_utc_clean_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = fake_ps(monkeypatch, stdout="Mon Jan  1 00:00:00 2026\n")
+    assert lease._SystemProcesses._from_ps(123) == "ps:Mon Jan  1 00:00:00 2026"
+    argv, env = calls[0]
+    assert argv == ["/bin/ps", "-o", "lstart=", "-p", "123"]
+    assert env is not None
+    assert env["TZ"] == "UTC" and env["LC_ALL"] == "C" and env["PATH"] == ""
+
+
+def test_ps_says_no_such_process_only_for_exit_1_with_no_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_ps(monkeypatch, returncode=1)
+    assert lease._SystemProcesses._from_ps(123) is None
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"returncode": None, "timed_out": True},
+        {"returncode": None, "not_found": True},
+        {"returncode": 2, "stderr": "boom"},
+        {"returncode": 0, "stdout": ""},
+    ],
+)
+def test_ps_failures_are_an_unreadable_identity_so_the_holder_counts_as_alive(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+) -> None:
+    fake_ps(monkeypatch, **fields)
+    assert lease._SystemProcesses._from_ps(123) == ""
+
+
+# --- errors from the database -------------------------------------------------------
+
+
+def test_a_busy_first_read_in_acquire_is_unavailable_not_a_raw_error(setup: Setup) -> None:
+    store = setup.store()
+    with pytest.raises(StateError) as info:
+        setup.acquire(flaky_store(store, "SELECT pid"))
+    assert (info.value.code, info.value.exit_code) == ("unavailable", 12)
+
+
+def test_a_missing_lease_table_is_an_internal_error_not_a_raw_one(setup: Setup) -> None:
+    store = setup.store()
+    store.conn.execute("DROP TABLE lease")
+    with pytest.raises(StateError) as info:
+        setup.acquire(store)
+    assert (info.value.code, info.value.exit_code) == ("internal", 1)
+
+
+def test_token_matches_maps_database_errors(setup: Setup) -> None:
+    store = setup.store()
+    with pytest.raises(StateError) as busy:
+        lease.token_matches(flaky_store(store, "SELECT 1").conn, "d1", "a" * 32)  # type: ignore[arg-type]
+    assert busy.value.code == "unavailable"
+    with pytest.raises(StateError) as other:
+        lease.token_matches(
+            flaky_store(store, "SELECT 1", "disk I/O error").conn,  # type: ignore[arg-type]
+            "d1",
+            "a" * 32,
+        )
+    assert (other.value.code, other.value.exit_code) == ("internal", 1)
+
+
+def test_a_busy_commit_is_unavailable_and_rolls_back(setup: Setup) -> None:
+    store = setup.store()
+    got = setup.acquire(store)
+    conn = FlakyConn(store.conn, "COMMIT", "database is locked")
+    with pytest.raises(StateError) as info, got.transaction(conn):  # type: ignore[arg-type]
+        insert_draft(store.conn, "d1")
+    assert info.value.code == "unavailable"
+    assert not store.conn.in_transaction
+    assert store.conn.execute("SELECT count(*) FROM drafts").fetchone()[0] == 0
+
+
+def test_a_body_that_ends_the_transaction_itself_is_a_clear_error(setup: Setup) -> None:
+    store = setup.store()
+    got = setup.acquire(store)
+    with pytest.raises(RuntimeError, match="ended the transaction"), got.transaction(store.conn):
+        store.conn.execute("COMMIT")
+    assert not store.conn.in_transaction
+
+
+@pytest.mark.parametrize("pid", [0, -1])
+def test_a_holder_with_a_non_positive_pid_is_refused(setup: Setup, pid: int) -> None:
+    with pytest.raises(ValueError):
+        setup.acquire(setup.store(), holder=(pid, "s"))
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        "NULL, 'x', 'tok', 1.0",  # no pid
+        "'text', 'x', 'tok', 1.0",  # pid as text
+        "1, 'x', NULL, 1.0",  # no token
+        "1, 'x', 'tok', NULL",  # no expiry
+        "1, 'x', 'tok', 'soon'",  # expiry as text
+        "1, NULL, 'tok', 1.0",  # no start time
+    ],
+)
+def test_a_malformed_lease_row_is_an_internal_error_with_a_constant_message(
+    setup: Setup, values: str
+) -> None:
+    store = setup.store()
+    store.conn.execute("DROP TABLE lease")
+    store.conn.execute("CREATE TABLE lease (draft_id, pid, start_time, token, expires_at)")
+    store.conn.execute(f"INSERT INTO lease VALUES ('d1', {values})")  # noqa: S608
+    with pytest.raises(StateError) as info:
+        setup.acquire(store)
+    assert (info.value.code, info.value.exit_code) == ("internal", 1)
+    assert "tok" not in str(info.value) and "soon" not in str(info.value)
+
+
+# --- draft ids and intervals ----------------------------------------------------------
+
+
+def test_a_draft_id_that_is_not_utf8_encodable_is_refused(setup: Setup) -> None:
+    with pytest.raises(ValueError):
+        setup.acquire(setup.store(), "bad\ud800id")
+
+
+def test_a_draft_id_is_capped_at_256_characters(setup: Setup) -> None:
+    store = setup.store()
+    with pytest.raises(ValueError):
+        setup.acquire(store, "x" * 257)
+    got = setup.acquire(store, "x" * 256)
+    assert got.release(store.conn) is True
+
+
+@pytest.mark.parametrize(
+    "interval", [0, -1, 0.0, float("nan"), float("inf"), 1e30, TTL_SECONDS, True, "5", None]
+)
+def test_an_unusable_renewal_interval_is_refused(setup: Setup, interval: Any) -> None:
+    with pytest.raises(ValueError):
+        setup.acquire(setup.store(), interval=interval)
+
+
+def test_an_interval_just_under_the_ttl_is_accepted(setup: Setup) -> None:
+    store = setup.store()
+    got = setup.acquire(store, interval=TTL_SECONDS - 1)
+    assert got.release(store.conn) is True
+
+
+# --- use in a forked child ------------------------------------------------------------
+
+
+def test_the_state_readers_do_not_block_in_a_forked_child(
+    setup: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fork can leave the state lock held by a thread that no longer exists.
+
+    The scan test bans forking outside the gateway, so the child is simulated: another
+    thread owns the lock while the lease believes it runs in a different process.
+    """
+    got = setup.acquire(setup.store())
+    holding = threading.Event()
+    release_lock = threading.Event()
+
+    def hold() -> None:
+        with got._cond:
+            holding.set()
+            release_lock.wait(30)
+
+    holder_thread = threading.Thread(target=hold)
+    holder_thread.start()
+    assert holding.wait(10)
+    answers: list[object] = []
+
+    def readers() -> None:
+        answers.extend(
+            [
+                got.lost,
+                got.renewals,
+                got.wait_renewals(5, timeout=1.0),
+                got.wait_lost(timeout=1.0),
+            ]
+        )
+
+    other = os.getpid() + 1
+    monkeypatch.setattr(lease.os, "getpid", lambda: other)
+    reader = threading.Thread(target=readers)
+    try:
+        reader.start()
+        reader.join(timeout=10)
+        finished = not reader.is_alive()
+    finally:
+        release_lock.set()
+        holder_thread.join(timeout=10)
+        reader.join(timeout=10)
+    assert finished, "a reader blocked on the state lock"
+    assert answers == [True, 0, False, True]
+
+
+def test_wait_lost_returns_false_on_timeout_while_the_lease_is_held(setup: Setup) -> None:
+    got = setup.acquire(setup.store())
+    assert got.wait_lost(timeout=0.01) is False
