@@ -686,10 +686,17 @@ def test_empty_draft_id_is_rejected(tmp_path: Path) -> None:
 )
 def test_json_columns_must_hold_valid_json(tmp_path: Path, column: str) -> None:
     with open_store(env_for(tmp_path)) as store:
-        insert_draft(store.conn, "ok")
-        store.conn.execute(f"UPDATE drafts SET {column} = '[1]' WHERE draft_id = 'ok'")
-        with pytest.raises(sqlite3.IntegrityError):
-            store.conn.execute(f"UPDATE drafts SET {column} = '{{nope' WHERE draft_id = 'ok'")
+        # The seed is written once (migration 2), so every column is checked on INSERT.
+        for draft_id, value in (("ok", "[1]"), ("bad", "{nope")):
+            sql = (
+                "INSERT INTO drafts (draft_id, status, origin, created_at, updated_at, site, "
+                f"project, {column}) VALUES (?, 'ready', 'headless', 't', 't', 's', 'p', ?)"
+            )
+            if draft_id == "ok":
+                store.conn.execute(sql, (draft_id, value))
+            else:
+                with pytest.raises(sqlite3.IntegrityError):
+                    store.conn.execute(sql, (draft_id, value))
 
 
 def normalized_schema(path: Path) -> dict[str, str]:
@@ -704,7 +711,7 @@ def normalized_schema(path: Path) -> dict[str, str]:
 def test_frozen_v1_fixture_has_the_same_schema_as_migration_1(tmp_path: Path) -> None:
     fixture_db = tmp_path / "fixture.db"
     make_v1_fixture(fixture_db)
-    with open_store(env_for(tmp_path)) as store:
+    with open_store(env_for(tmp_path), migrations=MIGRATIONS[:1]) as store:
         migrated = store.paths.db
         fresh = normalized_schema(migrated)
     assert normalized_schema(fixture_db) == fresh
