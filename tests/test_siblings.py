@@ -66,6 +66,8 @@ def by_tool(checks: list[siblings.SiblingCheck]) -> dict[str, siblings.SiblingCh
         ("1.2.3-rc.1", (1, 2, 3), True),
         ("1.2.3.dev4", (1, 2, 3), True),
         ("1.2.3a1", (1, 2, 3), True),
+        ("1.2.3.post1", (1, 2, 3), False),
+        ("1.2.3.post1.dev2", (1, 2, 3), True),
         ("999999999.0.0", (999999999, 0, 0), False),
     ],
 )
@@ -202,11 +204,20 @@ def test_the_exact_minimum_passes_and_a_prerelease_of_it_does_not(
     tmp_path: Path, sc: Scenario
 ) -> None:
     minimum = siblings.SIBLING_BY_TOOL["ticketctl"].minimum
-    versions(sc, f"ticketctl {minimum}\n", f"agent-spawn {minimum}rc1\n")
+    spawn_minimum = siblings.SIBLING_BY_TOOL["agent-spawn"].minimum
+    versions(sc, f"ticketctl {minimum}\n", f"agent-spawn {spawn_minimum}rc1\n")
     bindir = install_fakes(tmp_path, sc)
     got = by_tool(siblings.check_siblings({"PATH": str(bindir)}, versions=True))
     assert got["ticketctl"].status == "ok"
-    assert got["agent-spawn"].status == "too_old"  # also far below its own minimum
+    assert got["agent-spawn"].status == "too_old"  # the prerelease of its own minimum
+
+
+def test_a_post_release_of_the_minimum_passes(tmp_path: Path, sc: Scenario) -> None:
+    spawn_minimum = siblings.SIBLING_BY_TOOL["agent-spawn"].minimum
+    versions(sc, "ticketctl 0.30.0.post1\n", f"agent-spawn {spawn_minimum}.post1\n")
+    bindir = install_fakes(tmp_path, sc)
+    got = siblings.check_siblings({"PATH": str(bindir)}, versions=True)
+    assert [c.status for c in got] == ["ok", "ok"]
 
 
 def test_a_prerelease_of_a_newer_version_passes(tmp_path: Path, sc: Scenario) -> None:
@@ -304,6 +315,11 @@ def _check(status: siblings.Status, found: str | None = None, reason: str | None
     return siblings.SiblingCheck(
         spec.tool, spec.minimum, spec.install, status=status, found=found, reason=reason
     )
+
+
+def test_the_missing_message_covers_a_tool_that_does_not_start() -> None:
+    err = siblings.first_error([siblings.SiblingCheck("ticketctl", "0.30.0", "i", "missing")])
+    assert err is not None and "not found or not executable on PATH: ticketctl" in err.message
 
 
 def test_missing_maps_to_tool_missing_naming_the_install_command() -> None:

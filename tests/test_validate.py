@@ -124,9 +124,22 @@ def test_validate_calls_nothing_but_version(s: Setup) -> None:
     assert [c["argv"] for c in s.sc.calls()] == [["--version"], ["--version"]]
 
 
-def test_validate_never_prints_the_environment(s: Setup) -> None:
+def test_a_sibling_probe_receives_no_credentials(s: Setup) -> None:
     s.tools()
-    _, _, text, err = s.run("--probe")
+    assert s.bin is not None
+    seen = s.tmp / "seen-names"
+    wrapper = s.bin / "ticketctl"
+    inner = s.tmp / "ticketctl-inner"
+    wrapper.rename(inner)
+    wrapper.write_text(
+        f'#!/bin/sh\n/usr/bin/env | /usr/bin/cut -d= -f1 > "{seen}"\nexec "{inner}" "$@"\n'
+    )
+    wrapper.chmod(0o755)
+    code, _, text, err = s.run("--probe")
+    assert code == 0
+    names_seen = seen.read_text().split()
+    assert "SECRET_TOKEN" not in names_seen
+    assert "PATH" in names_seen
     assert "hunter2" not in text + err
 
 
@@ -181,6 +194,11 @@ def test_a_profile_denying_all_four_has_no_warning_and_lists_the_denies(s: Setup
         "Bash(xticketctl:*)",
         "Bash(echo ticketctl)",
         "Read(ticketctl)",
+        "Bash(ticketctl status)",  # a narrow rule denies one subcommand only
+        "Bash(ticketctl status:*)",
+        "Bash(ticketctl create *)",
+        "Bash(ticketctl:status)",
+        "Bash(ticketctl-extra*)",
         "ticketctl",  # not a Bash rule
         "mcp__server",  # not the wildcard
         "Bash",
@@ -195,7 +213,9 @@ def test_rules_that_do_not_cover_ticketctl_do_not_count(s: Setup, rule: str) -> 
     assert "ticketctl" in w["message"]
 
 
-@pytest.mark.parametrize("rule", ["Bash(ticketctl)", "Bash(ticketctl:*)", "Bash(ticketctl *)"])
+@pytest.mark.parametrize(
+    "rule", ["Bash(ticketctl)", "Bash(ticketctl:*)", "Bash(ticketctl *)", "Bash(ticketctl*)"]
+)
 def test_bash_deny_forms_that_start_with_the_name_count(s: Setup, rule: str) -> None:
     s.tools()
     rest = ["Bash(agent-spawn:*)", "Bash(ticket-create:*)", "mcp__*"]
@@ -238,6 +258,25 @@ def test_profile_denies_are_capped_and_non_strings_ignored(s: Setup) -> None:
     _, doc, _, _ = s.run(config=profile(s.tmp, deny))
     assert_valid(doc)
     assert len(doc["profile_denies"]) == 200
+    assert all(len(d) <= 256 for d in doc["profile_denies"])
+
+
+def test_a_symlinked_profile_is_read(s: Setup) -> None:
+    s.tools()
+    real = s.tmp / "dotfiles"
+    real.mkdir()
+    (real / "profile.json").write_text(json.dumps({"permissions": {"deny": FULL_DENY}}))
+    link = s.tmp / "link.json"
+    link.symlink_to(real / "profile.json")
+    _, doc, _, _ = s.run(config=f"permission_profile: {link}\ncredential_env: [T]\n")
+    assert "profile_missing_deny" not in codes(doc)
+    assert doc["profile_denies"] == FULL_DENY
+
+
+def test_a_long_control_character_deny_still_fits_the_schema(s: Setup) -> None:
+    s.tools()
+    _, doc, _, _ = s.run(config=profile(s.tmp, ["\x1b" * 200, *FULL_DENY]))
+    assert_valid(doc)
     assert all(len(d) <= 256 for d in doc["profile_denies"])
 
 

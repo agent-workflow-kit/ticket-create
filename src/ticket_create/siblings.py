@@ -98,7 +98,8 @@ def parse_version(text: str, *, tool: str | None = None) -> Version | None:
     major, minor, patch = (int(g) for g in match.groups()[:3])
     if max(major, minor, patch) > MAX_NUMBER:
         return None
-    return Version(major, minor, patch, bool(match.group("tail")))
+    tail = match.group("tail")
+    return Version(major, minor, patch, bool(tail) and not re.fullmatch(r"\.post[0-9]+", tail))
 
 
 @dataclass(frozen=True)
@@ -178,7 +179,7 @@ def first_error(checks: Sequence[SiblingCheck]) -> CliError | None:
         installs = "; ".join(f"{c.tool}: {c.install}" for c in missing)
         return CliError(
             "tool_missing",
-            f"not found on PATH: {names}. Install with: {installs}",
+            f"not found or not executable on PATH: {names}. Install with: {installs}",
             details={"tool": first.tool, "install": first.install},
         )
     for c in checks:

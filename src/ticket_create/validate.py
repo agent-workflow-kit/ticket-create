@@ -10,12 +10,14 @@ the failure as its ``error`` member for exit 2 and 12.
 from __future__ import annotations
 
 import argparse
+import json
 from collections.abc import Mapping
 from typing import Any
 
-from . import artifact, siblings
+from . import siblings
 from .errors import CliError
 from .runtime import Context, Outcome
+from .sanitize import sanitize
 
 PROFILE_CAP = 1024 * 1024
 MAX_DENIES = 200  # schemas/cli/validate.json: profile_denies maxItems
@@ -68,12 +70,26 @@ def _document(
     }
 
 
+def _read_profile(path: str) -> object | None:
+    """The profile's JSON, following symlinks (a dotfile setup), or ``None`` when unusable."""
+    try:
+        with open(path, "rb") as handle:
+            raw = handle.read(PROFILE_CAP + 1)
+    except OSError:
+        return None
+    if len(raw) > PROFILE_CAP:
+        return None
+    try:
+        return json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+
+
 def read_denies(path: str) -> tuple[list[str], str | None]:
     """The ``permissions.deny`` strings of a profile file, or no denies and why it was unusable."""
-    read = artifact.read_json(path, cap=PROFILE_CAP)
-    if isinstance(read, artifact.Failure):
-        return [], "the file cannot be read"
-    value = read.value
+    value = _read_profile(path)
+    if value is None:
+        return [], "the file cannot be read or is not JSON"
     permissions = value.get("permissions") if isinstance(value, Mapping) else None
     deny = permissions.get("deny") if isinstance(permissions, Mapping) else None
     if not isinstance(deny, list):
@@ -82,14 +98,14 @@ def read_denies(path: str) -> tuple[list[str], str | None]:
 
 
 def _covers(rule: str, program: str) -> bool:
-    """A Bash deny rule counts for a program when its command starts with the program's name."""
-    if not (rule.startswith("Bash(") and rule.endswith(")")):
-        return False
-    command = rule[len("Bash(") : -1]
-    if not command.startswith(program):
-        return False
-    rest = command[len(program) :]
-    return rest == "" or rest[0] in " :*"
+    """A Bash deny rule counts for a program only as the whole program: ``Bash(program)``,
+    ``Bash(program:*)``, ``Bash(program *)`` or ``Bash(program*)``; a narrower rule does not."""
+    return rule in (
+        f"Bash({program})",
+        f"Bash({program}:*)",
+        f"Bash({program} *)",
+        f"Bash({program}*)",
+    )
 
 
 def missing_denies(denies: list[str]) -> list[str]:
@@ -159,7 +175,7 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
         valid=error is None,
         probe=probe,
         checks=checks,
-        denies=[d[:MAX_DENY] for d in denies[:MAX_DENIES]],
+        denies=[sanitize(d)[:MAX_DENY] for d in denies[:MAX_DENIES]],
         warnings=warnings,
     )
     if error is not None:
