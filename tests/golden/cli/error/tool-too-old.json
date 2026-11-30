@@ -1,0 +1,15 @@
+{
+  "error": {
+    "code": "tool_too_old",
+    "message": "ticketctl is too old",
+    "reason": null,
+    "retryable": false,
+    "outcome_unknown": false,
+    "draft_id": null,
+    "details": {
+      "tool": "ticketctl",
+      "minimum": "0.1.0",
+      "found": "0.0.9"
+    }
+  }
+}

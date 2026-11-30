@@ -1,0 +1,18 @@
+{
+  "ts": "2026-01-02T03:04:05.123456Z",
+  "seq": 3,
+  "phase": "outcome",
+  "attempt_id": null,
+  "actor": "auto:tester",
+  "decision_id": null,
+  "action": "draft",
+  "target": "0123456789abcdef0123456789abcdef",
+  "inputs": {
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "origin": "headless",
+    "agent_id": "ag-abcdefgh"
+  },
+  "result": {
+    "outcome": "ready"
+  }
+}

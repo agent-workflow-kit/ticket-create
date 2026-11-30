@@ -55,7 +55,10 @@ def make_tree(root: Path) -> tuple[Path, Path]:
             "$defs": {"n": {"type": "integer", "description": "first"}},
         },
     )
-    write(schemas / "cli" / "a.json", schema_doc("cli/a.json", {"n": {"$ref": "../defs.json#/$defs/n"}}))
+    write(
+        schemas / "cli" / "a.json",
+        schema_doc("cli/a.json", {"n": {"$ref": "../defs.json#/$defs/n"}}),
+    )
     write(schemas / "cli" / "b.json", schema_doc("cli/b.json", {"n": {"type": "integer"}}))
     write(schemas / "hooks" / "h.json", schema_doc("hooks/h.json", {"n": {"type": "integer"}}))
     write(schemas / "audit.json", schema_doc("audit.json", {"n": {"type": "integer"}}))
@@ -112,9 +115,7 @@ def test_a_golden_that_is_not_json_is_a_problem(tree: tuple[Path, Path]) -> None
 def test_a_schema_change_without_a_golden_update_is_a_problem(tree: tuple[Path, Path]) -> None:
     schemas, goldens = tree
     write(schemas / "cli" / "b.json", schema_doc("cli/b.json", {"n": {"type": "integer"}}, "two"))
-    assert any(
-        "cli/b.json: the schema" in p and "changed since" in p for p in problems_of(tree)
-    )
+    assert any("cli/b.json: the schema" in p and "changed since" in p for p in problems_of(tree))
     golden.write_manifest(schemas, goldens)
     assert problems_of(tree) == []
 
@@ -169,11 +170,15 @@ def test_a_manifest_entry_without_a_golden_is_a_problem(tree: tuple[Path, Path])
     manifest = read(goldens / golden.MANIFEST)
     manifest["cli/ghost.json"] = "0" * 64
     write(goldens / golden.MANIFEST, manifest)
-    assert any("cli/ghost.json: in MANIFEST.json but has no golden file" in p for p in problems_of(tree))
+    assert any(
+        "cli/ghost.json: in MANIFEST.json but has no golden file" in p for p in problems_of(tree)
+    )
 
 
 @pytest.mark.parametrize("name", ["README.md", "x.JSON", "Upper.json", "a_b.json", "notes.txt"])
-def test_a_stray_file_under_the_golden_tree_is_a_problem(tree: tuple[Path, Path], name: str) -> None:
+def test_a_stray_file_under_the_golden_tree_is_a_problem(
+    tree: tuple[Path, Path], name: str
+) -> None:
     _, goldens = tree
     (goldens / "cli" / "a" / name).write_text("x", encoding="utf-8")
     assert any(name in p and "not a golden file name" in p for p in problems_of(tree))

@@ -33,7 +33,9 @@ TS = "2026-01-02T03:04:05.123456Z"
 # --- cli/error: rendered by the real envelope ---------------------------------------------------
 
 ERRORS: dict[str, CliError] = {
-    "usage": CliError("usage", "--idea and --idea-file cannot be combined", reason="invalid_combination"),
+    "usage": CliError(
+        "usage", "--idea and --idea-file cannot be combined", reason="invalid_combination"
+    ),
     "draft-not-found": CliError("draft_not_found", "no such draft", draft_id=DRAFT_ID),
     "ambiguous-draft": CliError(
         "ambiguous_draft",

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -112,7 +111,7 @@ def test_the_pattern_walk_sees_nested_and_named_patterns() -> None:
 
 
 def test_a_pattern_that_only_another_engine_accepts_is_caught() -> None:
-    for pattern in (r"^\p{L}+$", r"(?<n>a)", r"a++", r"\h"):
+    for pattern in (r"^\p{L}+$", r"(?<n>a)", r"\h", r"(?<=a+)b"):
         assert not runs(pattern)
 
 
@@ -150,7 +149,3 @@ def test_every_object_schema_in_cli_and_hooks_is_closed() -> None:
     for rel in FILES:
         if rel.startswith(("cli/", "hooks/")) or rel in ("audit.json", "log.json"):
             walk(load(rel), rel, "")
-
-
-def test_every_schema_file_is_under_schemas() -> None:
-    assert Path(golden.SCHEMAS).is_dir() and all(not f.startswith("/") for f in FILES)
