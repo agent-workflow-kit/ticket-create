@@ -1,0 +1,506 @@
+"""Gateway behavior: results never raise on a bad exit, timeouts are reported, env is explicit."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from ticket_create import gateway
+
+PY = sys.executable
+
+
+def run_py(code: str, **kwargs):
+    # Explicit empty environment: never inherit the ambient one.
+    kwargs.setdefault("env", {})
+    return gateway.run([PY, "-c", code], **kwargs)
+
+
+def test_success_returns_exit_stdout_stderr() -> None:
+    res = run_py("import sys; print('out'); print('err', file=sys.stderr)")
+    assert (res.returncode, res.stdout, res.stderr, res.timed_out) == (0, "out\n", "err\n", False)
+    assert res.ok
+
+
+@pytest.mark.parametrize("code", [1, 2, 13, 22, 255])
+def test_nonzero_exit_does_not_raise(code: int) -> None:
+    res = run_py(f"raise SystemExit({code})")
+    assert res.returncode == code
+    assert not res.ok
+    assert not res.timed_out
+
+
+def test_stdin_is_passed_as_text() -> None:
+    res = run_py("import sys; sys.stdout.write(sys.stdin.read().upper())", stdin="héllo\n")
+    assert res.stdout == "HÉLLO\n"
+
+
+def test_no_stdin_means_closed_stdin_not_inherited() -> None:
+    res = run_py("import sys; print(repr(sys.stdin.read()))")
+    assert res.stdout.strip() == "''"
+
+
+def test_timeout_is_reported_not_raised() -> None:
+    res = run_py("import time; print('partial', flush=True); time.sleep(30)", timeout=0.5)
+    assert res.timed_out
+    assert res.returncode is None
+    assert not res.ok
+    assert res.stdout == "partial\n"
+
+
+def test_timeout_kills_the_child_process_group(tmp_path: Path) -> None:
+    pidfile = tmp_path / "grandchild.pid"
+    code = (
+        "import subprocess, sys, time\n"
+        f"p = subprocess.Popen([{PY!r}, '-c', 'import time; time.sleep(30)'])\n"
+        f"open({str(pidfile)!r}, 'w').write(str(p.pid))\n"
+        "time.sleep(30)\n"
+    )
+    res = run_py(code, timeout=1.5)
+    assert res.timed_out
+    pid = int(pidfile.read_text())
+    for _ in range(50):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        os.kill(pid, 9)  # the exact pid recorded by the test
+        pytest.fail("grandchild survived the timeout")
+
+
+def test_missing_program_is_a_result_not_an_exception() -> None:
+    res = gateway.run(["/nonexistent/definitely-not-here"], env={})
+    assert res.returncode is None
+    assert res.not_found
+    assert not res.ok
+    assert "definitely-not-here" in res.stderr
+
+
+def test_not_executable_is_a_result() -> None:
+    res = gateway.run(["/"], env={})
+    assert not res.ok
+    assert res.returncode is None
+
+
+def test_env_is_exactly_what_was_passed() -> None:
+    res = run_py(
+        "import json, os; print(json.dumps(sorted(os.environ)))",
+        env={"TC_ONLY": "1"},
+    )
+    # The interpreter itself may add LC_CTYPE (locale coercion); nothing inherited appears.
+    names = set(json.loads(res.stdout))
+    assert "TC_ONLY" in names
+    assert names - {"TC_ONLY", "LC_CTYPE"} == set()
+
+
+def test_cwd_is_honored(tmp_path: Path) -> None:
+    res = run_py("import os; print(os.getcwd())", cwd=tmp_path)
+    assert Path(res.stdout.strip()).resolve() == tmp_path.resolve()
+
+
+def test_invalid_utf8_output_is_replaced_not_raised() -> None:
+    res = run_py("import sys; sys.stdout.buffer.write(b'a\\xffb')")
+    assert res.stdout == "a�b"
+
+
+def test_output_cap_truncates_flags_and_keeps_draining() -> None:
+    # Far above the pipe buffer on both streams: the child must still exit 0, so the
+    # pumps keep reading (and discarding) after the cap.
+    code = (
+        "import sys\n"
+        "chunk = 'x' * 65536\n"
+        "for _ in range(32):\n"
+        "    sys.stdout.write(chunk)\n"
+        "    sys.stderr.write(chunk)\n"
+    )
+    res = run_py(code, max_output=1000, timeout=30)
+    assert res.returncode == 0
+    assert res.truncated
+    assert len(res.stdout) == 1000 and len(res.stderr) == 1000
+    assert not res.ok  # truncated output is not a success
+
+
+def test_empty_argv_is_a_programming_error() -> None:
+    with pytest.raises(ValueError):
+        gateway.run([], env={})
+
+
+def test_argv_must_be_strings() -> None:
+    with pytest.raises(TypeError):
+        gateway.run([PY, 3], env={})  # type: ignore[list-item]
+
+
+def test_env_is_a_required_keyword_with_no_inherit_option() -> None:
+    with pytest.raises(TypeError):
+        gateway.run([PY, "-c", "pass"])  # type: ignore[call-arg]
+    with pytest.raises(TypeError):
+        gateway.run([PY, "-c", "pass"], env=None)  # type: ignore[arg-type]
+
+
+def test_argv_is_never_interpreted_by_a_shell() -> None:
+    res = run_py("import sys; print(sys.argv[1:])")
+    res2 = gateway.run([PY, "-c", "import sys; print(sys.argv[1])", "$(echo hi); `x`"], env={})
+    assert res.ok
+    assert res2.stdout.strip() == "$(echo hi); `x`"
+
+
+# --- tolerant sibling JSON ---------------------------------------------------
+
+
+def test_parse_ignores_unknown_keys() -> None:
+    obj = gateway.parse_sibling_json('{"key": "A-1", "future": [1]}', required=("key",))
+    assert obj["key"] == "A-1"
+
+
+def test_parse_missing_required_key_fails() -> None:
+    with pytest.raises(gateway.SiblingOutputError, match="url"):
+        gateway.parse_sibling_json('{"key": "A-1"}', required=("key", "url"))
+
+
+@pytest.mark.parametrize("text", ["", "   ", "not json", "[1]", '"s"', "null", "{", '{"a": 1} x'])
+def test_parse_rejects_non_objects_and_garbage(text: str) -> None:
+    with pytest.raises(gateway.SiblingOutputError):
+        gateway.parse_sibling_json(text)
+
+
+def test_parse_rejects_duplicate_keys() -> None:
+    with pytest.raises(gateway.SiblingOutputError):
+        gateway.parse_sibling_json('{"a": 1, "a": 2}')
+
+
+def test_parse_rejects_non_finite_numbers() -> None:
+    with pytest.raises(gateway.SiblingOutputError):
+        gateway.parse_sibling_json('{"a": NaN}')
+
+
+def test_parse_null_required_value_is_present() -> None:
+    # A key that is present with a null value is present; schemas decide nullability.
+    assert gateway.parse_sibling_json('{"a": null}', required=("a",)) == {"a": None}
+
+
+@pytest.mark.parametrize("text", ['{"a": 1e999}', '{"a": -1e999}', '{"a": [1E400]}'])
+def test_parse_rejects_floats_that_overflow_to_infinity(text: str) -> None:
+    with pytest.raises(gateway.SiblingOutputError):
+        gateway.parse_sibling_json(text)
+
+
+def test_parse_accepts_ordinary_floats() -> None:
+    assert gateway.parse_sibling_json('{"a": 1.5e3}') == {"a": 1500.0}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"a": "\\ud800"}',
+        '{"\\udfff": 1}',
+        '{"a": ["x", {"b": "\\udc00y"}]}',
+    ],
+)
+def test_parse_rejects_lone_surrogates_in_keys_and_values(text: str) -> None:
+    with pytest.raises(gateway.SiblingOutputError):
+        gateway.parse_sibling_json(text)
+
+
+def test_parse_accepts_a_surrogate_pair_written_as_one_character() -> None:
+    assert gateway.parse_sibling_json('{"a": "\\ud83d\\ude00"}') == {"a": "\U0001f600"}
+
+
+def _nested(depth: int) -> str:
+    return '{"a":' * depth + "1" + "}" * depth
+
+
+def test_parse_accepts_nesting_up_to_64_levels() -> None:
+    assert gateway.parse_sibling_json(_nested(64))
+
+
+def test_parse_rejects_nesting_deeper_than_64_levels() -> None:
+    with pytest.raises(gateway.SiblingOutputError, match="deep"):
+        gateway.parse_sibling_json(_nested(65))
+    with pytest.raises(gateway.SiblingOutputError, match="deep"):
+        gateway.parse_sibling_json('{"a":' + "[" * 70 + "]" * 70 + "}")
+
+
+def test_parse_pathologically_deep_input_is_an_error_not_a_recursion_error() -> None:
+    with pytest.raises(gateway.SiblingOutputError):
+        gateway.parse_sibling_json("[" * 200_000 + "]" * 200_000)
+    with pytest.raises(gateway.SiblingOutputError):
+        gateway.parse_sibling_json('{"a":' * 200_000)
+
+
+# --- ok means a complete, successful run ------------------------------------
+
+
+def test_ok_requires_complete_output() -> None:
+    base = gateway.GatewayResult(("x",), 0, "", "")
+    assert base.ok
+    assert not gateway.GatewayResult(("x",), 0, "", "", truncated=True).ok
+    assert not gateway.GatewayResult(("x",), 0, "", "", incomplete=True).ok
+    assert not gateway.GatewayResult(("x",), 0, "", "", timed_out=True).ok
+
+
+# --- startup failures are results ---------------------------------------------
+
+
+@pytest.mark.parametrize("where", ["argv", "env_value", "env_key", "cwd"])
+def test_nul_byte_is_a_result_not_a_raise(where: str, tmp_path: Path) -> None:
+    argv = [PY, "-c", "pass"]
+    env: dict[str, str] = {}
+    cwd: str | None = None
+    if where == "argv":
+        argv.append("a\0b")
+    elif where == "env_value":
+        env["K"] = "a\0b"
+    elif where == "env_key":
+        env["K\0"] = "v"
+    else:
+        cwd = str(tmp_path) + "\0x"
+    res = gateway.run(argv, env=env, cwd=cwd)
+    assert res.returncode is None
+    assert not res.not_found
+    assert not res.ok
+    assert res.stderr
+
+
+def test_nul_byte_in_the_program_name_is_a_result() -> None:
+    res = gateway.run(["a\0b"], env={})
+    assert res.returncode is None and not res.ok
+
+
+def test_bad_cwd_is_its_own_failure_not_program_not_found(tmp_path: Path) -> None:
+    res = gateway.run([PY, "-c", "pass"], env={}, cwd=tmp_path / "missing")
+    assert res.returncode is None
+    assert not res.not_found
+    assert "cwd" in res.stderr and "missing" in res.stderr
+    afile = tmp_path / "afile"
+    afile.write_text("x")
+    res = gateway.run([PY, "-c", "pass"], env={}, cwd=afile)
+    assert res.returncode is None and not res.not_found and "cwd" in res.stderr
+
+
+def test_missing_program_with_a_good_cwd_is_not_found(tmp_path: Path) -> None:
+    res = gateway.run(["/nonexistent/prog"], env={}, cwd=tmp_path)
+    assert res.not_found
+
+
+# --- bare names resolve only against the explicit PATH ---------------------------
+
+
+@pytest.mark.parametrize("env", [{}, {"PATH": ""}])
+def test_a_bare_name_is_not_found_without_an_explicit_path(env: dict[str, str]) -> None:
+    # ``ls`` exists on every machine this runs on; with no PATH it must still not start.
+    res = gateway.run(["ls"], env=env)
+    assert res.not_found
+    assert res.returncode is None
+
+
+@pytest.mark.parametrize("path", ["", ".", ":", "relative/dir", ".:"])
+def test_a_planted_executable_in_cwd_is_never_run(tmp_path: Path, path: str) -> None:
+    marker = tmp_path / "ran"
+    plant = tmp_path / "plant"
+    plant.write_text(f"#!{PY}\nopen({str(marker)!r}, 'w').write('x')\n")
+    plant.chmod(0o755)
+    res = gateway.run(["plant"], env={"PATH": path}, cwd=tmp_path)
+    assert res.not_found
+    assert not marker.exists()
+
+
+def test_a_bare_name_resolves_against_the_explicit_absolute_path(tmp_path: Path) -> None:
+    prog = tmp_path / "hello"
+    prog.write_text(f"#!{PY}\nimport sys\nprint('hi', sys.argv[0])\n")
+    prog.chmod(0o755)
+    res = gateway.run(["hello"], env={"PATH": f"/nonexistent:{tmp_path}"})
+    assert res.ok
+    assert res.stdout.split()[0] == "hi"
+
+
+def test_a_non_executable_file_on_path_is_not_found(tmp_path: Path) -> None:
+    (tmp_path / "plain").write_text("x")
+    res = gateway.run(["plain"], env={"PATH": str(tmp_path)})
+    assert res.not_found
+
+
+# --- process groups -------------------------------------------------------------
+
+GRANDCHILD = (
+    "import os, subprocess, sys\n"
+    f"g = subprocess.Popen([{PY!r}, '-c', 'import time; time.sleep(30)'])\n"
+    "open(sys.argv[1], 'w').write(f'{os.getpid()} {g.pid}')\n"
+)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    # a zombie still answers kill 0
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().split(")")[-1].split()[0] != "Z"
+    except OSError:
+        return True
+
+
+def _wait_gone(pid: int, seconds: float = 5.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if not _alive(pid):
+            return True
+        time.sleep(0.05)
+    return not _alive(pid)
+
+
+def test_a_grandchild_holding_the_pipes_does_not_delay_run_and_is_killed(tmp_path: Path) -> None:
+    pidfile = tmp_path / "pids"
+    start = time.monotonic()
+    res = gateway.run([PY, "-c", GRANDCHILD, str(pidfile)], env={}, timeout=30)
+    elapsed = time.monotonic() - start
+    leader, grandchild = (int(x) for x in pidfile.read_text().split())
+    try:
+        assert res.ok and not res.incomplete
+        assert elapsed < 4.0, elapsed
+        assert _wait_gone(grandchild), "grandchild survived the call"
+    finally:
+        if _alive(grandchild):
+            os.kill(grandchild, 9)  # the exact pid the child recorded
+    assert not _alive(leader)
+
+
+def test_a_grandchild_that_left_the_group_marks_the_result_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(gateway, "_JOIN_GRACE", 0.3)
+    pidfile = tmp_path / "pids"
+    code = GRANDCHILD.replace(
+        "subprocess.Popen([", "subprocess.Popen(start_new_session=True, args=["
+    )
+    res = gateway.run([PY, "-c", code, str(pidfile)], env={}, timeout=30)
+    leader, grandchild = (int(x) for x in pidfile.read_text().split())
+    try:
+        assert res.returncode == 0
+        assert res.incomplete
+        assert not res.ok
+    finally:
+        if _alive(grandchild):
+            os.kill(grandchild, 9)  # the exact pid the child recorded
+    assert _wait_gone(grandchild)
+
+
+class _Alarm(Exception):
+    pass
+
+
+def test_an_exception_during_the_wait_kills_the_group_and_propagates(tmp_path: Path) -> None:
+    pidfile = tmp_path / "pids"
+    code = GRANDCHILD + "import time\ntime.sleep(60)\n"
+
+    def boom(signum: int, frame: object) -> None:
+        raise _Alarm
+
+    old = signal.signal(signal.SIGALRM, boom)
+    pids: list[int] = []
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 2.5)
+        with pytest.raises(_Alarm):
+            gateway.run([PY, "-c", code, str(pidfile)], env={})
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        pids = [int(x) for x in pidfile.read_text().split()]
+        assert all(_wait_gone(p) for p in pids), "a process of the group survived"
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+        if pidfile.exists():
+            for p in (int(x) for x in pidfile.read_text().split()):
+                if _alive(p):
+                    os.kill(p, 9)  # the exact pids the child recorded
+
+
+def test_large_stdin_the_child_never_reads_does_not_hang_or_raise() -> None:
+    big = "x" * (8 * 1024 * 1024)
+    start = time.monotonic()
+    res = run_py("pass", stdin=big, timeout=30)
+    assert res.ok
+    assert time.monotonic() - start < 10
+
+
+# --- kill order: the group is signalled while the leader is still unreaped -------------
+
+needs_waitid = pytest.mark.skipif(not hasattr(os, "waitid"), reason="os.waitid is missing")
+
+
+def _record_leader_state(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Wrap ``_kill_group``: note whether the leader is still an unreaped child at that moment."""
+    states: list[str] = []
+    real = gateway._kill_group
+
+    def spy(pid: int) -> None:
+        try:
+            os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+            states.append("unreaped")
+        except ChildProcessError:
+            states.append("reaped")
+        real(pid)
+
+    monkeypatch.setattr(gateway, "_kill_group", spy)
+    return states
+
+
+@needs_waitid
+def test_the_group_is_killed_while_the_exited_leader_is_still_unreaped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    states = _record_leader_state(monkeypatch)
+    res = run_py("pass", timeout=30)
+    assert res.ok
+    assert states == ["unreaped"]
+
+
+@needs_waitid
+def test_the_group_is_killed_before_the_leader_is_reaped_after_a_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    states = _record_leader_state(monkeypatch)
+    res = run_py("import time; time.sleep(30)", timeout=0.3)
+    assert res.timed_out
+    assert states == ["unreaped"]
+
+
+@needs_waitid
+def test_the_group_is_killed_before_the_leader_is_reaped_when_the_wait_is_interrupted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    states = _record_leader_state(monkeypatch)
+    pidfile = tmp_path / "pids"
+
+    def boom(signum: int, frame: object) -> None:
+        raise _Alarm
+
+    old = signal.signal(signal.SIGALRM, boom)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 2.0)
+        with pytest.raises(_Alarm):
+            code = GRANDCHILD + "import time\ntime.sleep(60)\n"
+            gateway.run([PY, "-c", code, str(pidfile)], env={})
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+        if pidfile.exists():
+            for p in (int(x) for x in pidfile.read_text().split()):
+                if _alive(p):
+                    os.kill(p, 9)  # the exact pids the child recorded
+    assert states == ["unreaped"]
+
+
+def test_without_waitid_the_documented_fallback_order_still_works(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gateway, "_HAS_WAITID", False)
+    assert run_py("raise SystemExit(3)", timeout=30).returncode == 3
+    assert run_py("import time; time.sleep(30)", timeout=0.3).timed_out

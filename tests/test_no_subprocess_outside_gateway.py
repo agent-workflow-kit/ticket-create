@@ -1,0 +1,296 @@
+"""Only ``gateway.py`` may start a process (CLAUDE.md rule; design D-14).
+
+An AST scan of every Python file under ``src/``, ``tests/`` and ``plugin/``, so a
+violation cannot hide in a string or comment. The rule is deny by default: outside
+the allow-list below, importing a module that can start a process, naming a
+function that can start or signal one, or reaching for a dynamic-import or
+dynamic-attribute escape hatch (``eval``, ``exec``, ``getattr``, ``__import__``,
+``import_module``, ``resolve_name``) is a violation unless the call passes a
+literal string that names nothing banned. The scan is by name, wherever the name
+appears, so an alias (``x = os; x.system(...)``) is caught too. Namespace
+reflection (``__dict__``, ``vars``, ``globals``, ``locals``, ``__getattribute__``,
+``attrgetter``) and source loading (``compile``, ``importlib.util`` and
+``importlib.machinery``, ``find_spec``, ``module_from_spec``, ``exec_module``,
+``load_module``, ``spec_from_file_location``) are banned names too.
+
+This is a deny-by-default name scan, not a proof. It cannot see a name built at
+run time by a route that is not listed, so it raises the cost of an accidental or
+lazy bypass; code review covers the rest.
+
+The allow-list is ``gateway.py``, this file (its snippets are strings, and it is
+the detector) and ``tests/test_gateway.py`` (which must signal the exact process
+ids its own children record).
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).parent.parent
+SCAN_DIRS = [ROOT / "src", ROOT / "tests", ROOT / "plugin"]
+GATEWAY = ROOT / "src" / "ticket_create" / "gateway.py"
+ALLOWED = {
+    GATEWAY,
+    ROOT / "tests" / "test_no_subprocess_outside_gateway.py",
+    ROOT / "tests" / "test_gateway.py",
+}
+
+# A module (or dotted module prefix) whose import is itself a violation.
+BANNED_MODULES = {
+    "subprocess", "_posixsubprocess", "posix", "ctypes", "_ctypes", "cffi", "pty",
+    "multiprocessing", "concurrent.futures", "runpy", "webbrowser", "socketserver",
+    "pexpect", "asyncio.subprocess", "importlib.util", "importlib.machinery", "operator",
+}  # fmt: skip
+
+# Names that start, replace or signal a process, banned wherever they appear as an
+# attribute (``anything.system``), a bare name or an imported name.
+BANNED_NAMES = {
+    "system", "popen", "fork", "forkpty", "startfile", "kill", "killpg",
+    "posix_spawn", "posix_spawnp",
+    "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",
+    "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
+    "Popen", "ProcessPoolExecutor", "CDLL", "PyDLL", "cdll", "pydll",
+    "create_subprocess_exec", "create_subprocess_shell", "subprocess_exec", "subprocess_shell",
+    "subprocess", "modules",
+    # reflection and code loading that can reach a banned name through a computed string
+    "__dict__", "__getattribute__", "vars", "globals", "locals", "attrgetter", "compile",
+    "load_module", "exec_module", "module_from_spec", "find_spec", "spec_from_file_location",
+}  # fmt: skip
+
+# Escape hatches: allowed only as a call with a literal string argument that names
+# nothing banned. The value says which argument is the literal.
+DYNAMIC = {
+    "eval": 0,
+    "exec": 0,
+    "getattr": 1,
+    "__import__": 0,
+    "import_module": 0,
+    "resolve_name": 0,
+}
+DYNAMIC_KEYWORD = {"eval": "source", "exec": "source", "getattr": "name", "__import__": "name",
+                   "import_module": "name", "resolve_name": "name"}  # fmt: skip
+ALWAYS_BANNED_REFERENCES = {"__builtins__"}
+
+
+def _banned_word(text: str) -> bool:
+    """True when a literal names a banned module, module prefix, name or escape hatch."""
+    words = set(re.findall(r"[A-Za-z_][A-Za-z0-9_]*", text))
+    single = {m for m in BANNED_MODULES if "." not in m}
+    if words & (BANNED_NAMES | set(DYNAMIC) | single | ALWAYS_BANNED_REFERENCES):
+        return True
+    squeezed = re.sub(r"\s+", "", text)
+    return any(m in squeezed for m in BANNED_MODULES if "." in m)
+
+
+def _module_banned(name: str) -> bool:
+    return any(name == m or name.startswith(m + ".") for m in BANNED_MODULES)
+
+
+def _literal_arg(call: ast.Call, func_name: str) -> str | None:
+    """The literal string argument that names the target of a dynamic call, if there is one."""
+    index = DYNAMIC[func_name]
+    node: ast.expr | None = None
+    if len(call.args) > index:
+        node = call.args[index]
+    else:
+        for kw in call.keywords:
+            if kw.arg == DYNAMIC_KEYWORD[func_name]:
+                node = kw.value
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    return None
+
+
+def _ref_name(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return None
+
+
+def violations(source: str) -> list[str]:
+    """Process-starting or process-hiding constructs in ``source``, as short descriptions."""
+    found: list[str] = []
+    tree = ast.parse(source)
+    harmless_calls: set[int] = set()  # id() of the func node of an allowed literal call
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            name = _ref_name(node.func)
+            if name in DYNAMIC:
+                literal = _literal_arg(node, name)
+                if literal is not None and not _banned_word(literal):
+                    harmless_calls.add(id(node.func))
+
+    for node in ast.walk(tree):
+        line = getattr(node, "lineno", 0)
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if _module_banned(a.name):
+                    found.append(f"import {a.name} (line {line})")
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if _module_banned(mod):
+                found.append(f"from {mod} import ... (line {line})")
+            for a in node.names:
+                if a.name == "*":
+                    found.append(f"from {mod} import * (line {line})")
+                    continue
+                if _module_banned(f"{mod}.{a.name}" if mod else a.name):
+                    found.append(f"from {mod or '.'} import {a.name} (line {line})")
+                elif a.name in BANNED_NAMES or a.name in DYNAMIC:
+                    found.append(f"from {mod or '.'} import {a.name} (line {line})")
+        elif isinstance(node, ast.Attribute):
+            if node.attr in BANNED_NAMES or node.attr in ALWAYS_BANNED_REFERENCES:
+                found.append(f".{node.attr} (line {line})")
+            elif node.attr in DYNAMIC and id(node) not in harmless_calls:
+                found.append(f".{node.attr} without a harmless literal (line {line})")
+        elif isinstance(node, ast.Name):
+            if node.id in BANNED_NAMES or node.id in ALWAYS_BANNED_REFERENCES:
+                found.append(f"{node.id} (line {line})")
+            elif node.id in DYNAMIC and id(node) not in harmless_calls:
+                found.append(f"{node.id} without a harmless literal (line {line})")
+    return found
+
+
+def scanned_files() -> list[Path]:
+    return [
+        p
+        for d in SCAN_DIRS
+        if d.is_dir()
+        for p in sorted(d.rglob("*.py"))
+        if "__pycache__" not in p.parts
+    ]
+
+
+def test_the_scan_covers_src_tests_and_plugin_python_files() -> None:
+    files = scanned_files()
+    names = {p.name for p in files}
+    assert {"gateway.py", "cli.py", "support.py", "_fake.py", "test_fakes.py"} <= names
+    for allowed in ALLOWED:
+        assert allowed in files, allowed
+
+
+def test_no_module_other_than_the_gateway_starts_a_process() -> None:
+    bad = {
+        str(p.relative_to(ROOT)): v
+        for p in scanned_files()
+        if p not in ALLOWED and (v := violations(p.read_text()))
+    }
+    assert bad == {}
+
+
+def test_the_gateway_is_the_one_module_that_does() -> None:
+    assert any("subprocess" in v for v in violations(GATEWAY.read_text()))
+
+
+BYPASSES = [
+    # direct
+    "import subprocess",
+    "import subprocess as sp",
+    "from subprocess import run",
+    "import os\nos.system('x')",
+    "import os as o\no.execv('/bin/sh', [])",
+    "from os import popen",
+    "import os\nos.posix_spawn('/bin/sh', [], {})",
+    "import pty",
+    "import multiprocessing",
+    "import asyncio\nasyncio.create_subprocess_exec('x')",
+    "from . import subprocess",
+    # importlib and friends
+    "__import__('subprocess')",
+    "import importlib\nimportlib.import_module('subprocess')",
+    "import importlib\nimportlib.import_module(name)",
+    "from importlib import import_module as im\nim('subprocess')",
+    "import importlib\nm = importlib.import_module\nm('subprocess')",
+    "import importlib\nimportlib.import_module(name='subprocess')",
+    "import importlib\nimportlib.import_module(name=n)",
+    "import importlib\nimportlib.import_module('concurrent.futures')",
+    "import builtins\nbuiltins.__import__('subprocess')",
+    "import pkgutil\npkgutil.resolve_name('subprocess.run')",
+    "import pkgutil\npkgutil.resolve_name(x)",
+    "from pkgutil import resolve_name",
+    # attribute and alias tricks
+    "import os\ngetattr(os, 'system')('id')",
+    "import os\ngetattr(os, name)",
+    "import os\nx = os\nx.system('id')",
+    "from os import *\nsystem('id')",
+    "from os import system as s\ns('id')",
+    "import os\nos.kill(1, 0)",
+    "import os\nos.killpg(1, 9)",
+    "import os\nos.fork()",
+    "import os\nos.spawnv(0, '/bin/sh', [])",
+    "import sys\nsys.modules['os'].system('id')",
+    "import sys\nx = sys.modules",
+    # other process starters
+    "import posix\nposix.fork()",
+    "import ctypes\nctypes.CDLL(None).system(b'id')",
+    "import _posixsubprocess",
+    "from concurrent.futures import ProcessPoolExecutor",
+    "import concurrent.futures",
+    "from concurrent import futures",
+    "import asyncio.subprocess",
+    "from asyncio import subprocess",
+    "import asyncio\nasyncio.subprocess.create_subprocess_exec('x')",
+    "loop.subprocess_exec(f, 'x')",
+    "loop.subprocess_shell(f, 'x')",
+    "import runpy\nrunpy.run_path('x')",
+    "import webbrowser\nwebbrowser.open('x')",
+    "import socketserver",
+    "from multiprocessing import Process",
+    "import cffi",
+    # code from strings
+    "eval('1')\neval(code)",
+    "exec(code)",
+    "exec('import subprocess')",
+    "eval('__import__(\"subprocess\")')",
+    "import builtins\nbuiltins.eval(code)",
+    "e = eval\ne('1')",
+    "__builtins__['eval']('1')",
+    # reflection on module namespaces and attribute access by computed name
+    "import os\nos.__dict__['sys' + 'tem']('id')",
+    "import os\nvars(os)['sys' + 'tem']('id')",
+    "import os\nglobals()['os'].system('id')",
+    "def f():\n    return locals()",
+    "import operator\noperator.attrgetter('system')(os)",
+    "from operator import attrgetter",
+    "import os\nos.__getattribute__('sys' + 'tem')('id')",
+    # loading a module from source, compiling code
+    "import importlib.util\nspec = importlib.util.find_spec('subprocess')",
+    "import importlib.util\nm = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(m)",
+    "import importlib.util\nimportlib.util.spec_from_file_location('s', path)",
+    "import importlib.machinery\nimportlib.machinery.SourceFileLoader('s', path).load_module()",
+    "from importlib import machinery",
+    "from importlib import util",
+    "from importlib.util import find_spec",
+    "import builtins\nbuiltins.__dict__['ev' + 'al']('1')",
+    "compile('import subprocess', 'x', 'exec')",
+]
+
+
+@pytest.mark.parametrize("source", BYPASSES)
+def test_detector_flags_each_way_of_starting_or_hiding_a_process(source: str) -> None:
+    assert violations(source), source
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "x = 'subprocess'\n# import subprocess",
+        "import os\nos.getcwd()",
+        "import json\njson.loads('{}')",
+        "from ticket_create import gateway\ngateway.run(['x'], env={})",
+        "getattr(obj, 'name')",
+        "import importlib\nimportlib.import_module('json')",
+        "import signal\nsignal.raise_signal(signal.SIGINT)",
+        "import threading\nthreading.Thread(target=f).start()",
+        "proc.wait()",
+    ],
+)
+def test_detector_ignores_harmless_code(source: str) -> None:
+    assert violations(source) == []

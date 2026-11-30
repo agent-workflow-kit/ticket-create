@@ -100,6 +100,12 @@ See [Dependencies](interface.md#dependencies) for the pinned minimums.
 | V-18 | The interactive launch with `--result-file` and `--json` prints one result line after the session and writes the file | to verify live (Stage 4) |
 | V-19 | The template input is readable at the path the session's start line gives | to verify live (Stage 4) |
 
+## Gateway
+
+Every subprocess call goes through `gateway.run`, which takes a required keyword-only `env` that replaces the environment completely; there is no way to inherit the caller's, so a credential never reaches a child by default and callers build explicit environments (the allowlist and `credential_env` of the interface, and an empty `PATH` or absolute program paths in tests). A bare program name is looked up only in the absolute directories of the `PATH` in that `env` (never the default path, never the cwd), so an empty environment cannot start a binary by accident. The gateway returns a result for every failure to start, for a timeout and for a non-zero exit, and it kills the process group it created after every call, so a grandchild that holds the pipes cannot delay or outlive it. Where `os.waitid` exists the leader is waited for without reaping, the group is killed while the unreaped leader still reserves the group id, and only then is the leader reaped; where it is missing (macOS) the leader is reaped first, a documented weaker order.
+
+The gateway has no entry point yet for a program that needs the human's terminal (the interactive editor and the review screen, #30); that call goes here too, as an inherited-tty entry point, so the no-subprocess-outside-gateway test keeps holding (todo in `gateway.py`, issue #17).
+
 ## Modules
 
 | Module | Responsibility |
@@ -134,7 +140,7 @@ Every lower tool's output is parsed tolerantly and its exit code mapped as in [L
 
 ## Test strategy
 
-- All subprocess calls go through `gateway.py`; tests use fake `ticketctl` and `agent-spawn` programs in `tests/fakebin/` and copies of their schemas pinned to a version.
+- All subprocess calls go through `gateway.py`, enforced by a deny-by-default AST scan of `src/`, `tests/` and `plugin/` (allow-list: the gateway, the scan's own test and `tests/test_gateway.py`); the scan is a deny-by-default name scan, not a proof (it bans process starters, dynamic-import and reflection names such as `__dict__`, `vars`, `attrgetter` and `compile`, and the source-loading parts of `importlib`), so it raises the cost of an accidental or lazy bypass and code review covers the rest; tests use fake `ticketctl` and `agent-spawn` programs in `tests/fakebin/` and copies of their schemas pinned to a version.
 - Golden files for every `--json` output and hook payload; every output validates against `schemas/`.
 - A test generated from the interface's transition table, one case per row (T1 to T19), and a test of the gate table, one case per cell, run before the lease so that a live `drafting` draft gives exit 20, not 12.
 - Terminal tests drive the review screen, the prompt and the editor through a pseudo-terminal harness, including the stale-input and escape-sequence cases, the forged-fields attack at 24 rows, row allocator cases at 24 rows with 20 fields, tab and wide-character lines, the autowrap-off check, a padded title, the fold with the gutter at 80 columns, the too-small terminal, the `v` viewer (a cut item blocks `y` until shown, a page at a time; the shown set resets on a resize and a `y` typed against a stale size sends nothing), the closed prompt lines at 40 and 80 columns with autowrap on (the whole prompt is readable) and the width test: every code point the sanitizer leaves alone is drawn in a pseudo-terminal and its real cursor advance never exceeds the counted width (the rule counts printable ASCII as 1 and every other code point as 2).
@@ -144,4 +150,4 @@ Every lower tool's output is parsed tolerantly and its exit code mapped as in [L
 
 ## Dependencies
 
-`pyyaml` (config, required by design guide §3), `pydantic` (config validation, §3). Everything else is the standard library. There is no TUI, so no Textual.
+`pyyaml` (config, required by design guide §3), `pydantic` (config validation, §3). Everything else is the standard library. There is no TUI, so no Textual. Development only: `jsonschema` and `referencing` (tests validate the fakes' output and the golden files against the pinned sibling schemas, and `referencing` is the registry that resolves the schemas' `$ref`s and names the error for an unknown schema; the runtime has no use for either).
