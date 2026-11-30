@@ -272,17 +272,7 @@ def test_the_grammars_copied_into_drafts_equal_the_schema() -> None:
     }
     for copied, pattern in expected.items():
         assert f"^{copied}$" == pattern, copied
-    # Python's re has no \p{L}/\p{N}. The copy spells a letter or digit as [^\W_], and
-    # the equality below is the schema with its two spellings rewritten the same way.
-    type_pattern = DEFS["type_name"]["pattern"]
-    in_class = "[\\p{L}\\p{N}"
-    rewritten = type_pattern.replace("[\\p{L}\\p{N}]", "[^\\W_]")
-    rewritten = re.sub(
-        r"\[\\p\{L\}\\p\{N\}([^\]]+)\]", lambda m: f"(?:[^\\W_]|[{m.group(1)}])", rewritten
-    )
-    assert in_class not in rewritten
-    # (the schema's two anchored alternatives become the copy's unanchored ones)
-    assert drafts.TYPE_NAME_RE == rewritten.removeprefix("^").removesuffix("$").replace("$|^", "|")
+    assert f"^{drafts.TYPE_NAME_RE}$" == DEFS["type_name"]["pattern"]
     assert drafts.TICKET_KEY_MAX == DEFS["ticket_key"]["maxLength"]
     assert drafts.TITLE_MAX == DEFS["title"]["maxLength"]
     assert drafts.BODY_MD_MAX == DEFS["body_md"]["maxLength"]

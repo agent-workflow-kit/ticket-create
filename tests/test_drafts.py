@@ -72,26 +72,8 @@ def attempt(store: Store, draft_id: str = D0, **kw: object) -> Attempt:
     return insert_attempt(store.conn, draft_id, **args)  # type: ignore[arg-type]
 
 
-def _python_patterns(node: object) -> object:
-    """The schema with the ECMA ``\\p{L}``/``\\p{N}`` classes spelled for Python's ``re``."""
-    if isinstance(node, dict):
-        return {
-            k: (
-                v.replace("\\p{L}", "a-zA-ZÀ-￿").replace("\\p{N}", "0-9")
-                if k == "pattern" and isinstance(v, str)
-                else _python_patterns(v)
-            )
-            for k, v in node.items()
-        }
-    if isinstance(node, list):
-        return [_python_patterns(v) for v in node]
-    return node
-
-
 def draft_validator() -> Draft202012Validator:
-    doc = _python_patterns(DEFS_DOC)
-    assert isinstance(doc, dict)
-    reg: Registry = Registry().with_resource(DEFS_DOC["$id"], Resource.from_contents(doc))
+    reg: Registry = Registry().with_resource(DEFS_DOC["$id"], Resource.from_contents(DEFS_DOC))
     return Draft202012Validator({"$ref": f"{DEFS_DOC['$id']}#/$defs/draft"}, registry=reg)
 
 

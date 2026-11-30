@@ -112,10 +112,8 @@ URL_RE: Final = r"https?://[^\s]+"
 TITLE_RE: Final = r"[^\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f-\u1160\u17b4-\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffc\u0009\u000a]+"  # noqa: E501
 BODY_MD_RE: Final = r"[^\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f-\u1160\u17b4-\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffc]*"  # noqa: E501
 NOTES_RE: Final = BODY_MD_RE
-# type_name uses \p{L}\p{N}, which Python's re cannot compile. A letter or digit is
-# [^\W_] (word characters without the underscore: str.isalnum), and a class that adds
-# other characters to it becomes an alternation. A test derives this from the schema.
-TYPE_NAME_RE: Final = r"[^\W_](?:[^\W_]|[ _.()&/+-]){0,62}(?:[^\W_]|[_.()&/+-])|[^\W_]"
+# type_name: a letter or digit of any script is [^\W_] (Python's re, as in the schema).
+TYPE_NAME_RE: Final = r"(?:[^\W_]|[^\W_](?:[^\W_]|[ _.()&/+-]){0,62}(?:[^\W_]|[_.()&/+-]))"
 URL_MAX: Final = 2048
 BODY_MD_MAX: Final = 29000
 NOTES_MAX: Final = 4096
