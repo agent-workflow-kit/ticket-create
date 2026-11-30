@@ -1,0 +1,480 @@
+"""The per-draft lease (interface: Concurrency; design D-11).
+
+One row of the ``lease`` table per held lease: the holder's PID and process start
+identity, a wall-clock expiry and a random 128-bit ``token`` set at every
+acquisition. The time to live is 60 seconds and the holder renews every 20.
+
+Rules this module enforces:
+
+* **Acquire.** An absent row is inserted. A row whose holder is dead (no process with
+  that PID, or one with another start identity: a reused PID) or whose expiry passed
+  by more than one time to live is taken over with a fresh token (``taken_over``).
+  Anything else is :class:`LeaseHeld` (exit 12 ``unavailable``, reason ``locked``).
+  A holder is judged only by its exact PID plus start identity; an unreadable start
+  identity counts as alive. Every write is compare-and-set on the row just read, so
+  two contenders can never both win.
+* **Token check.** :meth:`Lease.transaction` opens ``BEGIN IMMEDIATE`` and, inside it,
+  checks that the row still carries this lease's token; otherwise it rolls back, marks
+  the lease lost and raises :class:`LeaseLost` before the body runs. Because the check
+  and the body share one write transaction, a takeover cannot land between them.
+  Every draft-changing write goes through it (or through :func:`token_matches` inside
+  the caller's own ``BEGIN IMMEDIATE``).
+* **Freshness.** :meth:`Lease.check_fresh` (and ``transaction(fresh=True)``, used before
+  T10 and before ``sprint add --yes``) refuses when the last successful renewal is
+  older than the time to live on either clock. The monotonic clock does not count a
+  suspend on every platform, the wall clock does but can step backwards, so the larger
+  of the two ages decides (a negative age counts as zero). A holder that slept through
+  its expiry is refused here, and a takeover after the sleep also leaves its token
+  stale, so it cannot write either way.
+* **Renewal.** :meth:`Lease.renewing` runs a daemon thread that renews every
+  ``interval`` seconds on its *own* connection (``opener`` makes it inside the thread).
+  A renewal that finds another token marks the lease lost (``lost``) and the thread
+  ends. Any other failure is ``stalled`` (once per streak) and is retried.
+
+Fork safety: the gateway's ``spawn_pty`` uses ``preexec_fn``, which is unsafe when
+another thread holds a lock at fork time. The renewal thread holds no module-level lock
+and none shared with callers: its only lock is the lease's own state lock, taken for a
+few assignments and never across I/O, and its SQLite connection is private to it. A
+caller must still not run its own code between ``fork`` and ``exec`` that touches a
+lease or the store; the child is exec'd at once and the thread does not exist there.
+A lease object used in another process than the one that acquired it (a bare fork)
+raises :class:`LeaseLost` and never touches the database.
+
+Events (``acquired``, ``released``, ``taken_over``, ``lost``, ``stalled``) go to the
+``on_event`` callback, after the database change and never inside a transaction; a
+failing callback never changes the lease.
+
+TODO(#16): wire ``on_event`` to the ``log.jsonl`` writer (the ``lease`` log event).
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+import sqlite3
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+from . import gateway
+from .state import Store, StateError, _busy, _internal, _is_busy
+
+__all__ = [
+    "RENEW_INTERVAL_SECONDS",
+    "SYSTEM_CLOCK",
+    "SYSTEM_PROCESSES",
+    "TTL_SECONDS",
+    "Clock",
+    "Holder",
+    "Lease",
+    "LeaseError",
+    "LeaseHeld",
+    "LeaseLost",
+    "ProcessTable",
+    "StateError",
+    "acquire",
+    "own_holder",
+    "token_matches",
+]
+
+TTL_SECONDS = 60.0
+RENEW_INTERVAL_SECONDS = 20.0
+
+_ATTEMPTS = 5
+_JOIN_SECONDS = 10.0
+_PS_TIMEOUT = 5.0
+_STAT_START_INDEX = 19  # starttime is field 22 of /proc/PID/stat; field 3 is index 0 after "comm"
+
+
+class LeaseError(StateError):
+    """A lease problem: exit 12 ``unavailable`` with reason ``locked``."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__("unavailable", 12, message)
+        self.reason = "locked"
+
+
+class LeaseHeld(LeaseError):
+    """Another live holder has the lease."""
+
+
+class LeaseLost(LeaseError):
+    """This lease is no longer valid: taken over, released, stale or used after a fork."""
+
+
+class Clock(Protocol):
+    def monotonic(self) -> float: ...
+
+    def time(self) -> float: ...
+
+
+class _SystemClock:
+    def monotonic(self) -> float:
+        return time.monotonic()
+
+    def time(self) -> float:
+        return time.time()
+
+
+SYSTEM_CLOCK: Clock = _SystemClock()
+
+
+class ProcessTable(Protocol):
+    def start_time(self, pid: int) -> str | None:
+        """The start identity of ``pid``: None when no such process, '' when unreadable."""
+        ...
+
+
+@dataclass(frozen=True)
+class Holder:
+    pid: int
+    start_time: str
+
+
+def _parse_proc_stat(text: str) -> str:
+    """The start time field of a ``/proc/PID/stat`` line ('' when it cannot be read).
+
+    The command name is in parentheses and may hold spaces and parentheses, so the
+    fields are counted from the last closing parenthesis.
+    """
+    _, sep, rest = text.rpartition(")")
+    fields = rest.split()
+    if not sep or len(fields) <= _STAT_START_INDEX or not fields[_STAT_START_INDEX].isdigit():
+        return ""
+    return fields[_STAT_START_INDEX]
+
+
+class _SystemProcesses:
+    """Process start identity from ``/proc`` (with the boot id), else ``ps`` via the gateway."""
+
+    def start_time(self, pid: int) -> str | None:
+        if pid <= 0:
+            return None
+        if Path("/proc/self/stat").is_file():
+            return self._from_proc(pid)
+        return self._from_ps(pid)
+
+    @staticmethod
+    def _from_proc(pid: int) -> str | None:
+        try:
+            text = Path(f"/proc/{pid}/stat").read_text(errors="replace")
+        except (FileNotFoundError, ProcessLookupError):
+            return None
+        except OSError:
+            return ""
+        start = _parse_proc_stat(text)
+        if not start:
+            return ""
+        try:
+            boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+        except OSError:
+            boot = ""
+        return f"{boot}:{start}"
+
+    @staticmethod
+    def _from_ps(pid: int) -> str | None:
+        res = gateway.run(
+            ["/bin/ps", "-o", "lstart=", "-p", str(pid)],
+            env={"PATH": "", "LC_ALL": "C"},
+            timeout=_PS_TIMEOUT,
+        )
+        out = res.stdout.strip()
+        if res.returncode == 0 and out:
+            return f"ps:{out}"
+        if res.returncode == 1 and not out and not res.timed_out and not res.not_found:
+            return None
+        return ""
+
+
+SYSTEM_PROCESSES: ProcessTable = _SystemProcesses()
+
+
+def own_holder(processes: ProcessTable = SYSTEM_PROCESSES) -> Holder:
+    pid = os.getpid()
+    return Holder(pid, processes.start_time(pid) or "")
+
+
+def token_matches(conn: sqlite3.Connection, draft_id: str, token: str) -> bool:
+    """True when the lease row of ``draft_id`` carries ``token``.
+
+    Call it inside the caller's own ``BEGIN IMMEDIATE`` when :meth:`Lease.transaction`
+    does not fit; the answer is only reliable inside that write transaction.
+    """
+    found = conn.execute(
+        "SELECT 1 FROM lease WHERE draft_id = ? AND token = ?", (draft_id, token)
+    ).fetchone()
+    return found is not None
+
+
+def _write(conn: sqlite3.Connection, sql: str, params: tuple[object, ...]) -> int:
+    """One statement in its own ``BEGIN IMMEDIATE`` transaction; the rows it changed."""
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            changed = conn.execute(sql, params).rowcount
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+    except sqlite3.OperationalError as exc:
+        if _is_busy(exc):
+            raise _busy() from None
+        raise _internal("state.db cannot be used") from None
+    return changed
+
+
+def _emit(on_event: Callable[[str, str], None] | None, action: str, draft_id: str) -> None:
+    if on_event is None:
+        return
+    try:
+        on_event(action, draft_id)
+    except Exception:  # noqa: BLE001 - a log failure must never change the lease
+        pass
+
+
+def _holder_dead(pid: int, stored_start: str, processes: ProcessTable) -> bool:
+    current = processes.start_time(pid)
+    if current is None:
+        return True
+    if current == "" or stored_start == "":
+        return False  # cannot tell: alive
+    return current != stored_start
+
+
+def acquire(
+    store: Store,
+    draft_id: str,
+    *,
+    opener: Callable[[], Store],
+    holder: Holder | None = None,
+    clock: Clock = SYSTEM_CLOCK,
+    processes: ProcessTable = SYSTEM_PROCESSES,
+    on_event: Callable[[str, str], None] | None = None,
+    interval: float = RENEW_INTERVAL_SECONDS,
+) -> Lease:
+    """Take the lease of ``draft_id`` or raise :class:`LeaseHeld`.
+
+    ``opener`` opens the renewal thread's own store (called inside that thread).
+    """
+    if not isinstance(draft_id, str) or not draft_id:
+        raise ValueError("draft_id must be a non-empty string")
+    me = holder or own_holder(processes)
+    conn = store.conn
+    for _ in range(_ATTEMPTS):
+        found = conn.execute(
+            "SELECT pid, start_time, token, expires_at FROM lease WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+        token = secrets.token_hex(16)
+        took_over = found is not None
+        if found is not None:
+            pid, start, old_token, expires_at = found
+            expired = clock.time() > expires_at + TTL_SECONDS
+            if not (expired or _holder_dead(pid, start, processes)):
+                raise LeaseHeld("the draft's lease is held by another process")
+        mono, wall = clock.monotonic(), clock.time()
+        if found is None:
+            changed = _write(
+                conn,
+                "INSERT INTO lease (draft_id, pid, start_time, token, expires_at) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT (draft_id) DO NOTHING",
+                (draft_id, me.pid, me.start_time, token, wall + TTL_SECONDS),
+            )
+        else:
+            changed = _write(
+                conn,
+                "UPDATE lease SET pid = ?, start_time = ?, token = ?, expires_at = ? "
+                "WHERE draft_id = ? AND token = ?",
+                (me.pid, me.start_time, token, wall + TTL_SECONDS, draft_id, old_token),
+            )
+        if changed == 1:
+            _emit(on_event, "taken_over" if took_over else "acquired", draft_id)
+            return Lease(draft_id, token, took_over, clock, opener, on_event, interval, mono, wall)
+    raise LeaseHeld("the draft's lease is contended")
+
+
+class Lease:
+    """A held lease. Build one with :func:`acquire`."""
+
+    def __init__(
+        self,
+        draft_id: str,
+        token: str,
+        took_over: bool,
+        clock: Clock,
+        opener: Callable[[], Store],
+        on_event: Callable[[str, str], None] | None,
+        interval: float,
+        mono: float,
+        wall: float,
+    ) -> None:
+        self.draft_id = draft_id
+        self.token = token
+        self.took_over = took_over
+        self._clock = clock
+        self._opener = opener
+        self._on_event = on_event
+        self._interval = interval
+        self._owner_pid = os.getpid()
+        self._cond = threading.Condition()
+        self._state = "held"  # held | lost | released
+        self._last_mono = mono
+        self._last_wall = wall
+        self._renewals = 0
+
+    # --- state ---------------------------------------------------------------
+
+    @property
+    def lost(self) -> bool:
+        with self._cond:
+            return self._state == "lost"
+
+    @property
+    def renewals(self) -> int:
+        with self._cond:
+            return self._renewals
+
+    def wait_renewals(self, count: int, *, timeout: float) -> bool:
+        """Wait until at least ``count`` renewals succeeded; False on timeout."""
+        with self._cond:
+            return self._cond.wait_for(lambda: self._renewals >= count, timeout)
+
+    def _mark_lost(self) -> None:
+        with self._cond:
+            changed = self._state == "held"
+            if changed:
+                self._state = "lost"
+        if changed:
+            _emit(self._on_event, "lost", self.draft_id)
+
+    def _require_usable(self) -> None:
+        if os.getpid() != self._owner_pid:
+            raise LeaseLost("the lease belongs to another process")
+        with self._cond:
+            state = self._state
+        if state != "held":
+            raise LeaseLost("the draft's lease is no longer held")
+
+    # --- checks --------------------------------------------------------------
+
+    def check_fresh(self) -> None:
+        """Refuse (:class:`LeaseLost`) when the last renewal is older than the time to live."""
+        self._require_usable()
+        with self._cond:
+            mono_age = self._clock.monotonic() - self._last_mono
+            wall_age = self._clock.time() - self._last_wall
+        if max(mono_age, wall_age, 0.0) > TTL_SECONDS:
+            raise LeaseLost("the lease was not renewed within its time to live")
+
+    @contextmanager
+    def transaction(self, conn: sqlite3.Connection, *, fresh: bool = False) -> Iterator[None]:
+        """A write transaction that runs only while the row still carries this token.
+
+        ``fresh=True`` also runs :meth:`check_fresh` (before T10 and ``sprint add --yes``).
+        Commits on a normal exit, rolls back on an exception.
+        """
+        self._require_usable()
+        if fresh:
+            self.check_fresh()
+        if conn.in_transaction:
+            raise RuntimeError("the connection is already in a transaction")
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+        except sqlite3.OperationalError as exc:
+            if _is_busy(exc):
+                raise _busy() from None
+            raise _internal("state.db cannot be used") from None
+        try:
+            if not token_matches(conn, self.draft_id, self.token):
+                self._mark_lost()
+                raise LeaseLost("the draft's lease was taken over")
+            yield
+            conn.execute("COMMIT")
+        except BaseException:
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
+            raise
+
+    # --- renewal and release -------------------------------------------------
+
+    def renew(self, conn: sqlite3.Connection) -> None:
+        """Extend the expiry; :class:`LeaseLost` when the token is no longer in the row."""
+        self._require_usable()
+        mono, wall = self._clock.monotonic(), self._clock.time()
+        changed = _write(
+            conn,
+            "UPDATE lease SET expires_at = ? WHERE draft_id = ? AND token = ?",
+            (wall + TTL_SECONDS, self.draft_id, self.token),
+        )
+        if changed != 1:
+            self._mark_lost()
+            raise LeaseLost("the draft's lease was taken over")
+        with self._cond:
+            if self._state == "held":
+                self._last_mono, self._last_wall = mono, wall
+                self._renewals += 1
+                self._cond.notify_all()
+
+    def release(self, conn: sqlite3.Connection) -> bool:
+        """Delete the row if it still carries this token; True when it did."""
+        if os.getpid() != self._owner_pid:
+            return False
+        with self._cond:
+            if self._state != "held":
+                return False
+            self._state = "released"
+        try:
+            changed = _write(
+                conn,
+                "DELETE FROM lease WHERE draft_id = ? AND token = ?",
+                (self.draft_id, self.token),
+            )
+        except BaseException:
+            with self._cond:
+                self._state = "held"  # still ours; the caller may retry
+            raise
+        if changed == 1:
+            _emit(self._on_event, "released", self.draft_id)
+        return changed == 1
+
+    @contextmanager
+    def renewing(self) -> Iterator[None]:
+        """Renew in a background thread for the duration of the block."""
+        stop = threading.Event()
+        thread = threading.Thread(
+            target=self._renew_loop, args=(stop,), name="lease-renewal", daemon=True
+        )
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join(timeout=_JOIN_SECONDS)
+
+    def _renew_loop(self, stop: threading.Event) -> None:
+        store: Store | None = None
+        stalled = False
+        try:
+            while not stop.wait(self._interval):
+                try:
+                    if store is None:
+                        store = self._opener()
+                    self.renew(store.conn)
+                    stalled = False
+                except LeaseLost:
+                    return
+                except Exception:  # noqa: BLE001 - the thread must survive; reported as stalled
+                    if not stalled:
+                        stalled = True
+                        _emit(self._on_event, "stalled", self.draft_id)
+                    if store is not None:
+                        store.close()
+                        store = None
+        finally:
+            if store is not None:
+                store.close()

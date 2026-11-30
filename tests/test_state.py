@@ -704,7 +704,7 @@ def normalized_schema(path: Path) -> dict[str, str]:
 def test_frozen_v1_fixture_has_the_same_schema_as_migration_1(tmp_path: Path) -> None:
     fixture_db = tmp_path / "fixture.db"
     make_v1_fixture(fixture_db)
-    with open_store(env_for(tmp_path)) as store:
+    with open_store(env_for(tmp_path), migrations=MIGRATIONS[:1]) as store:
         migrated = store.paths.db
         fresh = normalized_schema(migrated)
     assert normalized_schema(fixture_db) == fresh

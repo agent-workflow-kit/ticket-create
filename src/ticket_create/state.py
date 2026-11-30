@@ -115,11 +115,30 @@ _V1: Migration = (
     """,
 )
 
-MIGRATIONS: tuple[Migration, ...] = (_V1,)
+# Migration 2: the per-draft lease (``ticket_create.lease``). One row per held lease; no
+# foreign key to ``drafts`` because a new draft's lease is taken before its row exists.
+# ``start_time`` is the holder's process start identity ('' when it could not be read),
+# ``expires_at`` is wall-clock seconds, ``token`` is 128 random bits as 32 lowercase hex.
+_V2: Migration = (
+    """
+    CREATE TABLE lease (
+        draft_id TEXT PRIMARY KEY CHECK (length(draft_id) > 0),
+        pid INTEGER NOT NULL CHECK (pid > 0),
+        start_time TEXT NOT NULL,
+        token TEXT NOT NULL CHECK (length(token) = 32 AND token NOT GLOB '*[^0-9a-f]*'),
+        expires_at REAL NOT NULL
+    ) STRICT
+    """,
+)
+
+MIGRATIONS: tuple[Migration, ...] = (_V1, _V2)
 
 # The tables a database at version N must hold (cumulative). One entry per
 # migration; a test keeps the two tuples the same length.
-_REQUIRED_TABLES: tuple[frozenset[str], ...] = (frozenset({"meta", "drafts", "attempts"}),)
+_REQUIRED_TABLES: tuple[frozenset[str], ...] = (
+    frozenset({"meta", "drafts", "attempts"}),
+    frozenset({"meta", "drafts", "attempts", "lease"}),
+)
 
 SCHEMA_VERSION_KEY = "schema_version"
 
