@@ -60,9 +60,7 @@ class Fixture:
         self.body.write_text("B")
 
     def add(self, match: list[str], payload: Any, schema: str, exit: int = 0, **kw: Any) -> None:
-        self.sc.add(
-            "ticketctl", match=match, stdout_json=payload, schema=schema, exit=exit, **kw
-        )
+        self.sc.add("ticketctl", match=match, stdout_json=payload, schema=schema, exit=exit, **kw)
 
     def fail(self, match: list[str], exit: int, payload: Any | None = None, **kw: Any) -> None:
         """An error envelope with ``exit`` (a payload given as ``envelope(...)``)."""
@@ -142,9 +140,7 @@ def test_config_and_site_flags_use_the_equals_form(f: Fixture, tmp_path: Path) -
 
 
 @pytest.mark.parametrize("bad", ["-x", "--config=/x", "DEMO-1\n", "demo-1", "DEMO-", "D EMO-1", ""])
-def test_a_ticket_key_that_fails_its_grammar_is_refused_before_a_call(
-    f: Fixture, bad: str
-) -> None:
+def test_a_ticket_key_that_fails_its_grammar_is_refused_before_a_call(f: Fixture, bad: str) -> None:
     with pytest.raises(CliError) as e:
         f.client.get(bad, site="main")
     assert e.value.code == "internal"
@@ -231,7 +227,9 @@ def test_get_missing_required_key_is_a_failure(f: Fixture) -> None:
 
 
 def test_get_with_a_ticket_lacking_its_key_is_a_failure(f: Fixture) -> None:
-    f.sc.add("ticketctl", match=["get"], stdout=json.dumps({"tickets": [{"site": "m"}], "errors": []}))
+    f.sc.add(
+        "ticketctl", match=["get"], stdout=json.dumps({"tickets": [{"site": "m"}], "errors": []})
+    )
     with pytest.raises(CliError):
         f.client.get("DEMO-2", site="main")
 
@@ -273,14 +271,32 @@ def test_search_rejects_a_project_that_could_be_a_flag(f: Fixture, tmp_path: Pat
 
 
 def test_sprints_list_and_show(f: Fixture) -> None:
-    f.add(["sprints", "list"], load_sample("ticketctl", "sprints-list"), "ticketctl/cli/sprints-list.json")
-    f.add(["sprints", "show"], load_sample("ticketctl", "sprints-show"), "ticketctl/cli/sprints-show.json")
-    sprints = f.client.sprints_list(site="main", project="DEMO", state="future", board="Board 1", limit=500)
+    f.add(
+        ["sprints", "list"],
+        load_sample("ticketctl", "sprints-list"),
+        "ticketctl/cli/sprints-list.json",
+    )
+    f.add(
+        ["sprints", "show"],
+        load_sample("ticketctl", "sprints-show"),
+        "ticketctl/cli/sprints-show.json",
+    )
+    sprints = f.client.sprints_list(
+        site="main", project="DEMO", state="future", board="Board 1", limit=500
+    )
     assert [s.id for s in sprints] == [1, 2, 3]
-    assert sprints[2] == tc.Sprint(id=3, name="Sprint three", state="future", start=None, end=None, board=1)
+    assert sprints[2] == tc.Sprint(
+        id=3, name="Sprint three", state="future", start=None, end=None, board=1
+    )
     argv = f.argv()
     assert argv[:3] == ["sprints", "list", "--json"]
-    for want in ("--site=main", "--project=DEMO", "--state=future", "--board=Board 1", "--limit=500"):
+    for want in (
+        "--site=main",
+        "--project=DEMO",
+        "--state=future",
+        "--board=Board 1",
+        "--limit=500",
+    ):
         assert want in argv
     one = f.client.sprints_show(2, site="main")
     assert one is not None and one.state == "active" and one.board == 1
@@ -331,7 +347,12 @@ def test_validate_probe_reports_problems_and_bad_queries(f: Fixture) -> None:
 
 
 def test_validate_probe_with_no_findings_is_ok(f: Fixture) -> None:
-    clean = {"probe": True, "valid": True, "warnings": [], "sites": [{"site": "main", "problems": []}]}
+    clean = {
+        "probe": True,
+        "valid": True,
+        "warnings": [],
+        "sites": [{"site": "main", "problems": []}],
+    }
     f.add(["validate"], clean, "ticketctl/cli/validate.json")
     report = f.client.validate_probe()
     assert report.ok is True and report.problems == () and report.bad_queries == ()
@@ -372,14 +393,22 @@ class FakeConfig:
 
 
 def test_sites_resolve_returns_the_site(f: Fixture) -> None:
-    f.add(["sites", "resolve"], load_sample("ticketctl", "sites-resolve-project"), "ticketctl/cli/sites-resolve.json")
+    f.add(
+        ["sites", "resolve"],
+        load_sample("ticketctl", "sites-resolve-project"),
+        "ticketctl/cli/sites-resolve.json",
+    )
     got = tc.sites_resolve(FakeConfig(None), f.sc.env(), "DEMO", program=f.sc.program("ticketctl"))  # type: ignore[arg-type]
     assert got == "zed"
     assert f.argv() == ["sites", "resolve", "DEMO-1", "--json"]
 
 
 def test_sites_resolve_passes_the_config_path(f: Fixture, tmp_path: Path) -> None:
-    f.add(["sites", "resolve"], load_sample("ticketctl", "sites-resolve-project"), "ticketctl/cli/sites-resolve.json")
+    f.add(
+        ["sites", "resolve"],
+        load_sample("ticketctl", "sites-resolve-project"),
+        "ticketctl/cli/sites-resolve.json",
+    )
     cfg = tmp_path / "tc.yaml"
     tc.sites_resolve(FakeConfig(cfg), f.sc.env(), "DEMO", program=f.sc.program("ticketctl"))  # type: ignore[arg-type]
     assert f.argv()[-1] == f"--config={cfg}"
@@ -402,7 +431,11 @@ def test_sites_resolve_refuses_a_project_outside_its_grammar(f: Fixture, bad: st
 
 
 def test_sites_resolve_with_a_site_outside_its_grammar_is_a_failure(f: Fixture) -> None:
-    f.sc.add("ticketctl", match=["sites", "resolve"], stdout=json.dumps({"key": None, "site": "-x", "rule": "project"}))
+    f.sc.add(
+        "ticketctl",
+        match=["sites", "resolve"],
+        stdout=json.dumps({"key": None, "site": "-x", "rule": "project"}),
+    )
     with pytest.raises(CliError) as e:
         tc.sites_resolve(FakeConfig(None), f.sc.env(), "DEMO", program=f.sc.program("ticketctl"))  # type: ignore[arg-type]
     assert e.value.code == "lower_failed"
@@ -422,7 +455,9 @@ def test_the_plan_call_passes_files_never_text(f: Fixture, tmp_path: Path) -> No
     extra = tmp_path / "f1.txt"
     extra.write_text("v")
     plan = f.client.create_plan(
-        f.request(parent="DEMO-1", assign="me", labels=("a", "b"), set_files=(("Story points", extra),))
+        f.request(
+            parent="DEMO-1", assign="me", labels=("a", "b"), set_files=(("Story points", extra),)
+        )
     )
     assert plan.state == "ready"
     argv = f.argv()
@@ -453,7 +488,11 @@ def test_the_form_probe_call_has_no_values(f: Fixture) -> None:
         envelope(
             "invalid_request",
             reason="missing_required_fields",
-            details={"required_fields": [{"name": "Component", "kind": "option", "allowed_values": ["A"]}]},
+            details={
+                "required_fields": [
+                    {"name": "Component", "kind": "option", "allowed_values": ["A"]}
+                ]
+            },
         ),
     )
     got = f.client.create_plan(
@@ -461,7 +500,9 @@ def test_the_form_probe_call_has_no_values(f: Fixture) -> None:
     )
     assert got.state == "blocked" and got.blocked is not None
     assert got.blocked.reason == "missing_required_fields"
-    assert got.blocked.required_fields == ({"name": "Component", "kind": "option", "allowed_values": ["A"]},)
+    assert got.blocked.required_fields == (
+        {"name": "Component", "kind": "option", "allowed_values": ["A"]},
+    )
     argv = f.argv()
     assert not any(a.startswith(("--title-file", "--body-file", "--dedupe-key")) for a in argv)
 
@@ -470,7 +511,9 @@ def test_the_form_probe_with_the_probe_type_lists_the_candidates(f: Fixture) -> 
     f.fail(
         ["create", "--dry-run"],
         22,
-        envelope("invalid_request", reason="invalid_value", details={"candidates": ["Bug", "Task"]}),
+        envelope(
+            "invalid_request", reason="invalid_value", details={"candidates": ["Bug", "Task"]}
+        ),
     )
     got = f.client.create_plan(
         tc.CreateRequest(site="main", project="DEMO", actor="human:me", type=tc.PROBE_TYPE)
@@ -507,7 +550,9 @@ def test_plan_ignores_unknown_keys(f: Fixture) -> None:
     assert f.client.create_plan(f.request()).state == "ready"
 
 
-def test_the_description_is_the_to_of_the_description_change_even_when_not_first(f: Fixture) -> None:
+def test_the_description_is_the_to_of_the_description_change_even_when_not_first(
+    f: Fixture,
+) -> None:
     plan = copy.deepcopy(PLAN)
     plan["changes"].reverse()
     f.add(["create", "--dry-run"], plan, "ticketctl/cli/plan.json")
@@ -531,11 +576,17 @@ def _plan_without_description(kind: str) -> dict[str, Any]:
     return plan
 
 
-@pytest.mark.parametrize("kind", ["missing", "null", "object", "list", "number", "changes_not_list"])
+@pytest.mark.parametrize(
+    "kind", ["missing", "null", "object", "list", "number", "changes_not_list"]
+)
 def test_a_plan_whose_description_is_missing_or_not_a_string_is_lower_failed(
     f: Fixture, kind: str
 ) -> None:
-    f.sc.add("ticketctl", match=["create", "--dry-run"], stdout=json.dumps(_plan_without_description(kind)))
+    f.sc.add(
+        "ticketctl",
+        match=["create", "--dry-run"],
+        stdout=json.dumps(_plan_without_description(kind)),
+    )
     with pytest.raises(CliError) as e:
         f.client.create_plan(f.request())
     assert (e.value.code, e.value.exit_code) == ("lower_failed", 12)
@@ -572,7 +623,8 @@ def test_the_description_is_sanitized_when_kept(f: Fixture) -> None:
     plan["changes"][1]["to"] = "a\x1b[2Jb"
     f.sc.add("ticketctl", match=["create", "--dry-run"], stdout=json.dumps(plan))
     got = f.client.create_plan(f.request())
-    assert got.plan is not None and "\x1b" not in got.plan.description
+    assert got.plan is not None and got.plan.description is not None
+    assert "\x1b" not in got.plan.description
     assert got.plan.description == sanitize.sanitize("a\x1b[2Jb")
 
 
@@ -585,7 +637,9 @@ def test_an_empty_plan_with_a_dedupe_match_is_already_created_with_the_key(f: Fi
     assert (got.state, got.existing_key) == ("already_created", "DEMO-4")
 
 
-def test_an_empty_plan_whose_match_is_not_a_key_is_already_created_without_a_key(f: Fixture) -> None:
+def test_an_empty_plan_whose_match_is_not_a_key_is_already_created_without_a_key(
+    f: Fixture,
+) -> None:
     plan = copy.deepcopy(PLAN)
     plan["steps"] = []
     plan["dedupe_match"] = "10042"
@@ -603,14 +657,20 @@ def test_an_empty_plan_with_no_match_is_lower_failed(f: Fixture) -> None:
     assert e.value.code == "lower_failed"
 
 
-def test_dry_run_exit_20_already_exists_is_already_created_with_the_existing_key(f: Fixture) -> None:
+def test_dry_run_exit_20_already_exists_is_already_created_with_the_existing_key(
+    f: Fixture,
+) -> None:
     f.fail(["create", "--dry-run"], 20, load_sample("ticketctl", "error-already-exists"))
     got = f.client.create_plan(f.request())
     assert (got.state, got.existing_key, got.plan) == ("already_created", "DEMO-4", None)
 
 
 def test_dry_run_exit_20_already_exists_with_a_bad_key_has_no_key(f: Fixture) -> None:
-    f.fail(["create", "--dry-run"], 20, envelope("already_exists", reason="already_exists", details={"existing_id": "10042"}))
+    f.fail(
+        ["create", "--dry-run"],
+        20,
+        envelope("already_exists", reason="already_exists", details={"existing_id": "10042"}),
+    )
     assert f.client.create_plan(f.request()).existing_key is None
 
 
@@ -648,7 +708,11 @@ def test_dry_run_other_exit_21_is_exit_21_with_candidates(f: Fixture, code: str)
     f.fail(["create", "--dry-run"], 21, envelope(code, details={"candidates": ["a", "b"]}))
     with pytest.raises(CliError) as e:
         f.client.create_plan(f.request())
-    assert (e.value.code, e.value.exit_code, e.value.details["candidates"]) == ("ambiguous", 21, ["a", "b"])
+    assert (e.value.code, e.value.exit_code, e.value.details["candidates"]) == (
+        "ambiguous",
+        21,
+        ["a", "b"],
+    )
 
 
 @pytest.mark.parametrize(
@@ -664,7 +728,9 @@ def test_dry_run_other_exit_21_is_exit_21_with_candidates(f: Fixture, code: str)
         (3, "internal", None),
     ],
 )
-def test_dry_run_every_other_exit_is_lower_failed(f: Fixture, exit: int, code: str, reason: str | None) -> None:
+def test_dry_run_every_other_exit_is_lower_failed(
+    f: Fixture, exit: int, code: str, reason: str | None
+) -> None:
     f.fail(["create", "--dry-run"], exit, envelope(code, reason=reason, message="SECRET-TEXT"))
     with pytest.raises(CliError) as e:
         f.client.create_plan(f.request())
@@ -801,7 +867,11 @@ def test_a_url_that_is_not_http_is_dropped_not_kept(f: Fixture) -> None:
 
 
 def test_row_exit_11_vetoed(f: Fixture) -> None:
-    f.fail(["create", "--yes"], 11, envelope("vetoed", details={"hook": "pre-create", "hook_stderr": "no\x1b[2J"}))
+    f.fail(
+        ["create", "--yes"],
+        11,
+        envelope("vetoed", details={"hook": "pre-create", "hook_stderr": "no\x1b[2J"}),
+    )
     got = write(f)
     assert (got.outcome, got.kind) == ("failed", "vetoed")
     assert got.error is not None and (got.error.code, got.error.exit_code) == ("vetoed", 11)
@@ -810,10 +880,19 @@ def test_row_exit_11_vetoed(f: Fixture) -> None:
 
 
 def test_row_exit_12_outcome_unknown(f: Fixture) -> None:
-    f.fail(["create", "--yes"], 12, envelope("outcome_unknown", outcome_unknown=True, details={"attempt_id": "0123456789abcdef"}))
+    f.fail(
+        ["create", "--yes"],
+        12,
+        envelope(
+            "outcome_unknown", outcome_unknown=True, details={"attempt_id": "0123456789abcdef"}
+        ),
+    )
     got = write(f)
     assert (got.outcome, got.kind) == ("unknown", "outcome_unknown")
-    assert got.error is not None and (got.error.code, got.error.exit_code) == ("outcome_unknown", 12)
+    assert got.error is not None and (got.error.code, got.error.exit_code) == (
+        "outcome_unknown",
+        12,
+    )
     assert got.ticketctl_attempt_id == "0123456789abcdef"
 
 
@@ -842,22 +921,32 @@ def test_row_exit_12_other_codes_are_lower_failed(f: Fixture, code: str) -> None
 
 
 def test_row_exit_12_rejected_on_labels_says_the_site_refuses_the_dedupe_label(f: Fixture) -> None:
-    f.fail(["create", "--yes"], 12, envelope("rejected", details={"field_errors": {"labels": "not allowed"}}))
+    f.fail(
+        ["create", "--yes"],
+        12,
+        envelope("rejected", details={"field_errors": {"labels": "not allowed"}}),
+    )
     got = write(f)
     assert got.kind == "lower_failed" and got.error is not None
     assert "dedupe label" in got.error.message and "ticketctl directly" in got.error.message
 
 
 def test_rejected_on_another_field_has_the_plain_message(f: Fixture) -> None:
-    f.fail(["create", "--yes"], 12, envelope("rejected", details={"field_errors": {"summary": "x"}}))
+    f.fail(
+        ["create", "--yes"], 12, envelope("rejected", details={"field_errors": {"summary": "x"}})
+    )
     got = write(f)
     assert got.error is not None and "dedupe label" not in got.error.message
 
 
 def test_row_exit_12_partial_is_unknown_because_a_write_may_have_landed(f: Fixture) -> None:
-    f.fail(["create", "--yes"], 12, envelope("partial", details={"result": None}))
+    f.fail(
+        ["create", "--yes"],
+        12,
+        envelope("partial", details={"result": load_sample("ticketctl", "create-ok")}),
+    )
     got = write(f)
-    assert (got.outcome, got.kind) == ("unknown", "unknown")
+    assert (got.outcome, got.kind) == ("unknown", "outcome_unknown")
 
 
 def test_row_exit_12_lookup_incomplete_is_lower_failed(f: Fixture) -> None:
@@ -884,23 +973,35 @@ def test_row_exit_13_escalated(f: Fixture) -> None:
     got = write(f)
     assert (got.outcome, got.kind) == ("failed", "escalated")
     assert got.escalation == tc.Escalation(
-        hooks=("pre-create",), decision_ids=("dec-1",), reason=sanitize.sanitize("needs\x1b[31m review")
+        hooks=("pre-create",),
+        decision_ids=("dec-1",),
+        reason=sanitize.sanitize("needs\x1b[31m review"),
     )
     assert got.error is not None and (got.error.code, got.error.exit_code) == ("escalated", 13)
-    assert "\x1b" not in got.escalation.reason
+    assert got.escalation is not None and "\x1b" not in got.escalation.reason
 
 
 def test_escalation_without_details_still_maps(f: Fixture) -> None:
     f.fail(["create", "--yes"], 13, envelope("escalated"))
     got = write(f)
-    assert got.kind == "escalated" and got.escalation == tc.Escalation(hooks=(), decision_ids=(), reason="")
+    assert got.kind == "escalated" and got.escalation == tc.Escalation(
+        hooks=(), decision_ids=(), reason=""
+    )
 
 
 @pytest.mark.parametrize(
     ("exit", "code", "reason"),
-    [(13, "confirmation_required", None), (2, "usage", "invalid_combination"), (2, "usage", "yes_requires_expect_plan"), (2, "invalid_config", "config_invalid"), (20, "declined", "declined")],
+    [
+        (13, "confirmation_required", None),
+        (2, "usage", "invalid_combination"),
+        (2, "usage", "yes_requires_expect_plan"),
+        (2, "invalid_config", "config_invalid"),
+        (20, "declined", "declined"),
+    ],
 )
-def test_row_cannot_happen_with_yes_is_internal_and_failed(f: Fixture, exit: int, code: str, reason: str | None) -> None:
+def test_row_cannot_happen_with_yes_is_internal_and_failed(
+    f: Fixture, exit: int, code: str, reason: str | None
+) -> None:
     f.fail(["create", "--yes"], exit, envelope(code, reason=reason))
     got = write(f)
     assert (got.outcome, got.kind) == ("failed", "internal")
@@ -908,11 +1009,19 @@ def test_row_cannot_happen_with_yes_is_internal_and_failed(f: Fixture, exit: int
 
 
 @pytest.mark.parametrize(
-    ("exit", "code"),
-    [(20, "stale_ticket"), (20, "precondition_failed"), (13, "weird"), (14, "something"), (30, "x")],
+    ("exit", "code", "reason"),
+    [
+        (20, "stale_ticket", "stale_ticket"),
+        (20, "precondition_failed", "precondition_failed"),
+        (13, "unavailable", None),  # an undocumented pairing: not in the schema, so sent raw
+        (14, "internal", None),
+        (30, "no_such_transition", "no_such_transition"),
+    ],
 )
-def test_row_any_other_exit_and_code_is_lower_failed(f: Fixture, exit: int, code: str) -> None:
-    f.fail(["create", "--yes"], exit, envelope(code))
+def test_row_any_other_exit_and_code_is_lower_failed(
+    f: Fixture, exit: int, code: str, reason: str | None
+) -> None:
+    f.raw(["create", "--yes"], exit, json.dumps(envelope(code, reason=reason)))
     got = write(f)
     assert got.outcome == "failed"
     assert got.error is not None and (got.error.code, got.error.exit_code) == ("lower_failed", 12)
@@ -922,7 +1031,10 @@ def test_row_exit_20_already_exists(f: Fixture) -> None:
     f.fail(["create", "--yes"], 20, load_sample("ticketctl", "error-already-exists"))
     got = write(f)
     assert (got.outcome, got.kind, got.existing_key) == ("failed", "already_exists", "DEMO-4")
-    assert got.error is not None and (got.error.code, got.error.reason) == ("refused", "already_created")
+    assert got.error is not None and (got.error.code, got.error.reason) == (
+        "refused",
+        "already_created",
+    )
     assert got.error.details["existing_key"] == "DEMO-4"
 
 
@@ -936,9 +1048,15 @@ def test_row_exit_21_ambiguous(f: Fixture) -> None:
 
 @pytest.mark.parametrize(
     ("exit", "code", "reason"),
-    [(22, "invalid_request", "invalid_value"), (22, "invalid_request", "secret_in_body"), (10, "not_found", None)],
+    [
+        (22, "invalid_request", "invalid_value"),
+        (22, "invalid_request", "secret_in_body"),
+        (10, "not_found", None),
+    ],
 )
-def test_row_exit_22_and_10_are_blocked(f: Fixture, exit: int, code: str, reason: str | None) -> None:
+def test_row_exit_22_and_10_are_blocked(
+    f: Fixture, exit: int, code: str, reason: str | None
+) -> None:
     f.fail(["create", "--yes"], exit, envelope(code, reason=reason))
     got = write(f)
     assert (got.outcome, got.kind) == ("failed", "blocked")
@@ -950,7 +1068,11 @@ def test_blocked_missing_required_fields_maps_to_its_own_code(f: Fixture) -> Non
     f.fail(
         ["create", "--yes"],
         22,
-        envelope("invalid_request", reason="missing_required_fields", details={"required_fields": [{"name": "C", "kind": "option"}]}),
+        envelope(
+            "invalid_request",
+            reason="missing_required_fields",
+            details={"required_fields": [{"name": "C", "kind": "option"}]},
+        ),
     )
     got = write(f)
     assert got.error is not None and got.error.code == "missing_required_fields"
@@ -980,7 +1102,12 @@ def test_row_unreadable_output_stays_unknown(f: Fixture, exit: int) -> None:
 
 
 def test_an_envelope_without_a_code_is_unreadable_and_unknown(f: Fixture) -> None:
-    f.sc.add("ticketctl", match=["create", "--yes"], exit=22, stdout=json.dumps({"error": {"message": "x"}}))
+    f.sc.add(
+        "ticketctl",
+        match=["create", "--yes"],
+        exit=22,
+        stdout=json.dumps({"error": {"message": "x"}}),
+    )
     assert write(f).outcome == "unknown"
 
 
@@ -991,7 +1118,9 @@ def test_a_timeout_on_the_write_stays_unknown(f: Fixture) -> None:
     assert (got.outcome, got.kind) == ("unknown", "unknown")
 
 
-def test_a_missing_ticketctl_on_the_write_is_failed_tool_missing(f: Fixture, tmp_path: Path) -> None:
+def test_a_missing_ticketctl_on_the_write_is_failed_tool_missing(
+    f: Fixture, tmp_path: Path
+) -> None:
     client = tc.Client(f.sc.env(), program=str(tmp_path / "absent"))
     got = client.create_write(f.request(), expect_plan=HASH)
     assert (got.outcome, got.kind) == ("failed", "tool_missing")
@@ -1005,8 +1134,17 @@ def test_truncated_write_output_stays_unknown(f: Fixture) -> None:
 
 
 def test_an_error_message_never_holds_provider_text(f: Fixture) -> None:
-    for exit, code in ((11, "vetoed"), (12, "rejected"), (13, "escalated"), (22, "invalid_request")):
-        f.fail(["create", "--yes"], exit, envelope(code, reason="invalid_value" if exit == 22 else None, message="LEAK-ME"))
+    for exit, code in (
+        (11, "vetoed"),
+        (12, "rejected"),
+        (13, "escalated"),
+        (22, "invalid_request"),
+    ):
+        f.fail(
+            ["create", "--yes"],
+            exit,
+            envelope(code, reason="invalid_value" if exit == 22 else None, message="LEAK-ME"),
+        )
         got = write(f)
         assert got.error is not None and "LEAK-ME" not in got.error.message
 
@@ -1059,7 +1197,14 @@ def test_sprint_add_plan_with_no_steps_means_already_in_the_sprint(f: Fixture) -
 
 @pytest.mark.parametrize("exit", [12, 20, 21, 10, 2, 22])
 def test_sprint_add_plan_failures_raise(f: Fixture, exit: int) -> None:
-    code = {12: "unavailable", 20: "sprint_closed", 21: "ambiguous_sprint", 10: "not_found", 2: "usage", 22: "invalid_request"}[exit]
+    code = {
+        12: "unavailable",
+        20: "sprint_closed",
+        21: "ambiguous_sprint",
+        10: "not_found",
+        2: "usage",
+        22: "invalid_request",
+    }[exit]
     reason = {20: "sprint_closed", 2: "invalid_combination", 22: "invalid_value"}.get(exit)
     details = {"candidates": ["a"]} if exit == 21 else None
     f.fail(["sprint", "add"], exit, envelope(code, reason=reason, details=details))
@@ -1071,12 +1216,29 @@ def test_sprint_add_plan_failures_raise(f: Fixture, exit: int) -> None:
 
 
 def test_sprint_add_write_argv(f: Fixture) -> None:
-    f.add(["sprint", "add"], load_sample("ticketctl", "sprint-add-ok"), "ticketctl/cli/sprint-add.json")
-    got = f.client.sprint_add_write("DEMO-4", sprint_id=2, site="main", actor="human:me", expect_plan="b" * 64, decision_ids=("d",))
+    f.add(
+        ["sprint", "add"],
+        load_sample("ticketctl", "sprint-add-ok"),
+        "ticketctl/cli/sprint-add.json",
+    )
+    got = f.client.sprint_add_write(
+        "DEMO-4",
+        sprint_id=2,
+        site="main",
+        actor="human:me",
+        expect_plan="b" * 64,
+        decision_ids=("d",),
+    )
     assert got.step == "done" and got.error is None
     argv = f.argv()
     assert argv[:4] == ["sprint", "add", "DEMO-4", "--yes"]
-    for want in ("--expect-plan=" + "b" * 64, "--sprint=2", "--site=main", "--actor=human:me", "--decision-id=d"):
+    for want in (
+        "--expect-plan=" + "b" * 64,
+        "--sprint=2",
+        "--site=main",
+        "--actor=human:me",
+        "--decision-id=d",
+    ):
         assert want in argv
     assert "--dry-run" not in argv
 
@@ -1084,7 +1246,12 @@ def test_sprint_add_write_argv(f: Fixture) -> None:
 def test_sprint_add_unchanged_is_done(f: Fixture) -> None:
     unchanged = {**load_sample("ticketctl", "create-reused"), "action": "sprint_add"}
     f.add(["sprint", "add"], unchanged, "ticketctl/cli/sprint-add.json")
-    assert f.client.sprint_add_write("DEMO-4", sprint_id=2, site="main", actor="human:me", expect_plan="b" * 64).step == "done"
+    assert (
+        f.client.sprint_add_write(
+            "DEMO-4", sprint_id=2, site="main", actor="human:me", expect_plan="b" * 64
+        ).step
+        == "done"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1101,9 +1268,17 @@ def test_sprint_add_unchanged_is_done(f: Fixture) -> None:
         (1, "internal", None, "unknown"),
     ],
 )
-def test_sprint_add_write_exits(f: Fixture, exit: int, code: str, reason: str | None, step: str) -> None:
-    f.fail(["sprint", "add"], exit, envelope(code, reason=reason, details={"candidates": ["x"]} if exit == 21 else None))
-    got = f.client.sprint_add_write("DEMO-4", sprint_id=2, site="main", actor="human:me", expect_plan="b" * 64)
+def test_sprint_add_write_exits(
+    f: Fixture, exit: int, code: str, reason: str | None, step: str
+) -> None:
+    f.fail(
+        ["sprint", "add"],
+        exit,
+        envelope(code, reason=reason, details={"candidates": ["x"]} if exit == 21 else None),
+    )
+    got = f.client.sprint_add_write(
+        "DEMO-4", sprint_id=2, site="main", actor="human:me", expect_plan="b" * 64
+    )
     assert got.step == step
     if step == "done":
         assert got.error is None
@@ -1114,8 +1289,12 @@ def test_sprint_add_write_exits(f: Fixture, exit: int, code: str, reason: str | 
 def test_sprint_add_write_unreadable_and_signal_are_unknown(f: Fixture) -> None:
     f.raw(["sprint", "add"], 0, "garbage")
     f.sc.add("ticketctl", match=["sprint", "add"], signal="SIGINT")
-    a = f.client.sprint_add_write("DEMO-4", sprint_id=2, site="main", actor="human:me", expect_plan="b" * 64)
-    b = f.client.sprint_add_write("DEMO-4", sprint_id=2, site="main", actor="human:me", expect_plan="b" * 64)
+    a = f.client.sprint_add_write(
+        "DEMO-4", sprint_id=2, site="main", actor="human:me", expect_plan="b" * 64
+    )
+    b = f.client.sprint_add_write(
+        "DEMO-4", sprint_id=2, site="main", actor="human:me", expect_plan="b" * 64
+    )
     assert (a.step, b.step) == ("unknown", "unknown")
 
 
@@ -1123,7 +1302,9 @@ def test_sprint_add_refuses_a_bad_key_or_hash_before_a_call(f: Fixture) -> None:
     with pytest.raises(CliError):
         f.client.sprint_add_plan("-x", sprint_id=2, site="main", actor="human:me")
     with pytest.raises(CliError):
-        f.client.sprint_add_write("DEMO-4", sprint_id=2, site="main", actor="human:me", expect_plan="nope")
+        f.client.sprint_add_write(
+            "DEMO-4", sprint_id=2, site="main", actor="human:me", expect_plan="nope"
+        )
     assert f.sc.calls("ticketctl") == []
 
 
@@ -1131,7 +1312,7 @@ def test_sprint_add_refuses_a_bad_key_or_hash_before_a_call(f: Fixture) -> None:
 
 
 def test_lower_error_is_sanitized_and_capped(f: Fixture) -> None:
-    long = "x" * 5000 + "\x1b[2J"
+    long = "x" * 4000 + "\x1b[2J"
     f.fail(["create", "--yes"], 12, envelope("unavailable", message=long))
     got = write(f)
     assert got.error is not None

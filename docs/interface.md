@@ -127,8 +127,8 @@ Stored fields: `draft_id`, `status`, `origin`, `created_at`, `updated_at`, `site
 | T10 | `ready`, `unknown`, `created`, `sprint_failed` | the write starts (`ticketctl create --yes` is about to run) | `unknown` | one transaction on the lease token: `generation` set (under `--again`: plus 1, `created_key`, `created_url` cleared, `sprint` reset to the call's selector with step `none`), attempt inserted with outcome `unknown`, status set |
 | T11 | `unknown` (from T10) | ticketctl exit 0 (`created` or `reused`) | `created`, or `sprint_failed` when a sprint was requested | attempt `created` or `reused`; `created_key`, `created_url` set; `sprint.step` is `pending` when a sprint was requested; every other `unknown` attempt of the same generation becomes `reused` with the same key, so the stored status always agrees with `rest_status` |
 | T12 | `unknown` (from T10) | ticketctl exit 20 `already_exists` | `rest_status` | attempt `failed`; the screen shows the `already_created` state |
-| T13 | `unknown` (from T10) | every other definite ticketctl answer: exit 2, 10, 11, 13, 20 (any other reason), 21, 22, or exit 12 with any code except `outcome_unknown` | `rest_status` | attempt `failed` |
-| T14 | `unknown` (from T10) | ticketctl exit 12 `outcome_unknown`, ticketctl's own exit 1, death by signal, unreadable output, or a crash of ticket-create | `unknown` | attempt stays `unknown` |
+| T13 | `unknown` (from T10) | every other definite ticketctl answer: exit 2, 10, 11, 13, 20 (any other reason), 21, 22, or exit 12 with any code except `outcome_unknown` and `partial` | `rest_status` | attempt `failed` |
+| T14 | `unknown` (from T10) | ticketctl exit 12 `outcome_unknown` or `partial`, ticketctl's own exit 1, death by signal, unreadable output, or a crash of ticket-create | `unknown` | attempt stays `unknown` |
 | T15 | `ready`, `unknown` | the human answers `accept` on the `already_created` state | `rest_status` | no attempt row; the ticket is read (see Screen state); `created_key`, `created_url` set; every `unknown` attempt of the current generation becomes `reused`; under `--again` that is the generation the row had before it, after which `generation` (plus 1), `created_key`, `created_url` and `sprint` are set as in T10 |
 | T16 | `created`, `sprint_failed` | the sprint step fails or does not finish | `sprint_failed` | key kept; exit 12 `partial` |
 | T17 | `created`, `sprint_failed` | a sprint-only run succeeds or fails | `created` or `sprint_failed` | no attempt; `sprint.step` records it |
@@ -614,7 +614,7 @@ Exit 13 escalates and any other non-zero exit vetoes (exit 11) for `pre-draft`; 
 |---|---|---|---|
 | `ticketctl create --yes` | 0 | records the key, URL and `reused` | `created` or `reused`; status `created` |
 | | 11 | shows the vetoing hook's reason (sanitized) and exits 11 | `failed`; `rest_status` |
-| | 12 `outcome_unknown` | exits 12 with the attempt in `details` | stays `unknown` |
+| | 12 `outcome_unknown`, 12 `partial` (a write may have landed, which a create that has one provider call should never report) | exits 12 `outcome_unknown` with the attempt in `details` | stays `unknown` |
 | | 12 other (`auth_required`, `bad_credentials`, `forbidden`, `rejected`, `unavailable`, `timeout`, `rate_limited`, `provider_changed`) | shows the code and message (sanitized), exits 12 `lower_failed` (`rejected` on a `labels` error says the site refuses the dedupe label and the ticket can only be made through ticketctl directly) | `failed`; `rest_status` |
 | | 13 `escalated` | the escalation question | `failed` (a second attempt follows on yes) |
 | | 13 `confirmation_required`, 2, 20 `declined` | cannot happen with `--yes` and a correct call: exits 1 `internal` (a ticket-create bug; nothing was written) | `failed` |
