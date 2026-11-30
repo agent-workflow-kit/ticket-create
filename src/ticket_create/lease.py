@@ -81,6 +81,7 @@ __all__ = [
     "ProcessTable",
     "StateError",
     "acquire",
+    "is_held",
     "own_holder",
     "token_matches",
 ]
@@ -223,6 +224,36 @@ def token_matches(conn: sqlite3.Connection, draft_id: str, token: str) -> bool:
     except sqlite3.Error as exc:
         raise _db_error(exc) from None
     return found is not None
+
+
+def is_held(
+    conn: sqlite3.Connection,
+    draft_id: str,
+    *,
+    clock: Clock = SYSTEM_CLOCK,
+    processes: ProcessTable = SYSTEM_PROCESSES,
+) -> bool:
+    """True when a live process holds the lease of ``draft_id`` (read only, no transaction).
+
+    It is the refusal rule of :func:`acquire` read the other way: the row exists, its holder
+    (PID plus start identity) is alive and its expiry has not passed by more than one time
+    to live. ``list`` and the gate use it; it never changes the row.
+    """
+    _check_draft_id(draft_id)
+    try:
+        found = conn.execute(
+            "SELECT pid, start_time, token, expires_at FROM lease WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+    except sqlite3.Error as exc:
+        raise _db_error(exc) from None
+    if found is None:
+        return False
+    if not _row_is_valid(found):
+        raise _internal("state.db is damaged: the lease row is malformed")
+    pid, start, _token, expires_at = found
+    expired = clock.time() > expires_at + TTL_SECONDS
+    return not (expired or _holder_dead(pid, start, processes))
 
 
 def _write(conn: sqlite3.Connection, sql: str, params: tuple[object, ...]) -> int:
@@ -475,6 +506,18 @@ class Lease:
             wall_age = self._clock.time() - self._last_wall
         if max(mono_age, wall_age, 0.0) > TTL_SECONDS:
             raise LeaseLost("the lease was not renewed within its time to live")
+
+    def check_token(self, conn: sqlite3.Connection) -> None:
+        """Raise :class:`LeaseLost` unless the row still carries this lease's token.
+
+        It is the ``check_lease`` argument of ``transitions.apply``: ``apply`` runs it inside
+        its own ``BEGIN IMMEDIATE``, which :meth:`transaction` cannot be nested in. It opens
+        no transaction and fires no event (the renewal thread notices a takeover itself).
+        Freshness (before T10 and ``sprint add --yes``) is a separate :meth:`check_fresh`.
+        """
+        self._require_usable()
+        if not token_matches(conn, self.draft_id, self.token):
+            raise LeaseLost("the draft's lease was taken over")
 
     @contextmanager
     def transaction(self, conn: sqlite3.Connection, *, fresh: bool = False) -> Iterator[None]:
