@@ -1,0 +1,35 @@
+{
+  "valid": false,
+  "probe": false,
+  "checks": [
+    {
+      "name": "config",
+      "ok": true,
+      "code": null
+    },
+    {
+      "name": "siblings",
+      "ok": false,
+      "code": "tool_missing"
+    }
+  ],
+  "profile_denies": [],
+  "warnings": [
+    {
+      "code": "credential_env_empty",
+      "message": "credential_env is empty: hooks and the editor inherit the ticket system's token variable; list its name in credential_env"
+    }
+  ],
+  "error": {
+    "code": "tool_missing",
+    "message": "not found or not executable on PATH: agent-spawn. Install with: agent-spawn: uv tool install git+https://github.com/agent-workflow-kit/agent-spawn",
+    "reason": null,
+    "retryable": false,
+    "outcome_unknown": false,
+    "draft_id": null,
+    "details": {
+      "tool": "agent-spawn",
+      "install": "uv tool install git+https://github.com/agent-workflow-kit/agent-spawn"
+    }
+  }
+}

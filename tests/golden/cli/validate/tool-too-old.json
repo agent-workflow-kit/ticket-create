@@ -1,0 +1,54 @@
+{
+  "valid": false,
+  "probe": true,
+  "checks": [
+    {
+      "name": "config",
+      "ok": true,
+      "code": null
+    },
+    {
+      "name": "siblings",
+      "ok": true,
+      "code": null
+    },
+    {
+      "name": "ticketctl",
+      "ok": true,
+      "code": null,
+      "skipped": true
+    },
+    {
+      "name": "versions",
+      "ok": false,
+      "code": "tool_too_old"
+    },
+    {
+      "name": "kind_check",
+      "ok": true,
+      "code": null,
+      "skipped": true
+    }
+  ],
+  "profile_denies": [],
+  "warnings": [
+    {
+      "code": "credential_env_empty",
+      "message": "credential_env is empty: hooks and the editor inherit the ticket system's token variable; list its name in credential_env"
+    }
+  ],
+  "error": {
+    "code": "tool_too_old",
+    "message": "ticketctl 0.1.0 is older than the minimum 0.30.0. Upgrade with: uv tool install git+https://github.com/agent-workflow-kit/ticketctl",
+    "reason": null,
+    "retryable": false,
+    "outcome_unknown": false,
+    "draft_id": null,
+    "details": {
+      "tool": "ticketctl",
+      "minimum": "0.30.0",
+      "found": "0.1.0",
+      "install": "uv tool install git+https://github.com/agent-workflow-kit/ticketctl"
+    }
+  }
+}

@@ -19,11 +19,15 @@ that code.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tests import golden
+from tests.test_siblings import install_fakes, versions
+from tests.test_validate import FULL_DENY, GOOD, Setup, profile
 from ticket_create.errors import CliError, envelope
 from ticket_create.sanitize import sanitize
 
@@ -121,6 +125,63 @@ def test_a_non_ascii_message_reaches_the_golden_unescaped() -> None:
         (golden.GOLDEN / "cli" / "error" / "usage-from-argv-unicode.json").read_text("utf-8")
     )
     assert "caf\u00e9-\u2603" in doc["error"]["message"]
+
+
+# --- cli/validate: rendered by the real command against fake siblings -------------------------
+
+
+def _tools(s: Setup, ticketctl: str | None = GOOD[0], agent_spawn: str | None = GOOD[1]) -> None:
+    s.tools(ticketctl, agent_spawn)
+
+
+def _one_sibling(s: Setup) -> None:
+    versions(s.sc, *GOOD)
+    s.bin = install_fakes(s.tmp, s.sc, tools=("ticketctl",))
+
+
+# case -> (exit code, setup, argv, config text or a function of tmp dir)
+VALIDATE: dict[str, tuple[int, Any, tuple[str, ...], str | Callable[[Path], str] | None]] = {
+    "ok-offline": (0, _tools, (), None),
+    "ok-probe": (0, _tools, ("--probe",), None),
+    "profile-denies": (
+        0,
+        _tools,
+        (),
+        lambda tmp: profile(tmp, FULL_DENY),
+    ),
+    "profile-missing-deny": (
+        0,
+        _tools,
+        (),
+        lambda tmp: profile(tmp, ["Bash(ticketctl:*)"]),
+    ),
+    "probe-version-unreadable": (
+        0,
+        lambda s: _tools(s, GOOD[0], "agent-spawn 0.0.0\n"),
+        ("--probe",),
+        None,
+    ),
+    "tool-missing": (12, _one_sibling, (), None),
+    "tool-too-old": (
+        12,
+        lambda s: _tools(s, "ticketctl 0.1.0\n", GOOD[1]),
+        ("--probe",),
+        None,
+    ),
+    "invalid-config": (2, _tools, (), "mode: sideways\n"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(VALIDATE))
+def test_validate_goldens(case: str, tmp_path: Path) -> None:
+    code, setup, argv, config = VALIDATE[case]
+    s = Setup(tmp_path)
+    setup(s)
+    text: str | None = config(tmp_path) if callable(config) else config
+    got, doc, out, _ = s.run(*argv, config=text)
+    assert got == code
+    assert out.isascii()
+    golden.assert_golden("cli", "validate", case, doc)
 
 
 # --- hooks: specimens, to be rendered by the hook runner (TODO(#28)) --------------------------
@@ -544,6 +605,7 @@ def expected_goldens() -> set[str]:
     """The golden files the case tables above render, relative to ``tests/golden``."""
     return (
         {f"cli/error/{case}.json" for case in (*ERRORS, *ARGV_CASES)}
+        | {f"cli/validate/{case}.json" for case in VALIDATE}
         | {f"hooks/{hook}/{case}.json" for hook, case in HOOKS}
         | {f"records/audit/{case}.json" for case in AUDIT}
         | {f"records/log/{case}.json" for case in LOG}

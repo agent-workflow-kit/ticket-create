@@ -75,7 +75,6 @@ PENDING: dict[str, int] = {
     "cli/show.json": 19,
     "cli/discard.json": 19,
     "cli/prune.json": 19,
-    "cli/validate.json": 6,
     "cli/export.json": 13,
 }
 
