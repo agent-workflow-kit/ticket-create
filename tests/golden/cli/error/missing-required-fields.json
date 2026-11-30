@@ -1,0 +1,26 @@
+{
+  "error": {
+    "code": "missing_required_fields",
+    "message": "ticketctl needs more fields",
+    "reason": "missing_required_fields",
+    "retryable": false,
+    "outcome_unknown": false,
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "details": {
+      "required_fields": [
+        {
+          "name": "Severity",
+          "kind": "option",
+          "allowed_values": [
+            "low",
+            "high"
+          ]
+        },
+        {
+          "name": "Notes",
+          "kind": "text"
+        }
+      ]
+    }
+  }
+}

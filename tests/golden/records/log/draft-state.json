@@ -1,0 +1,10 @@
+{
+  "ts": "2026-01-02T03:04:05.123456Z",
+  "seq": 5,
+  "level": "info",
+  "event": "draft_state",
+  "draft_id": "0123456789abcdef0123456789abcdef",
+  "from": null,
+  "to": "drafting",
+  "reason": "draft_started"
+}

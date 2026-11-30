@@ -1,0 +1,25 @@
+{
+  "ts": "2026-01-02T03:04:05.123456Z",
+  "seq": 1,
+  "phase": "attempted",
+  "attempt_id": "AAAAAAAAAAAAAAAAAAAAAA",
+  "actor": "human:tester",
+  "decision_id": [],
+  "action": "create",
+  "target": "site-a/PROJ",
+  "inputs": {
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "dedupe_key": "ticket-create:0123456789abcdef0123456789abcdef",
+    "plan_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "body_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "origin": "interactive",
+    "overrides": [
+      "title"
+    ],
+    "override_count": 1,
+    "override_escalation": null
+  },
+  "result": {
+    "outcome": "attempted"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "error": {
+    "code": "usage",
+    "message": "--idea and --idea-file cannot be combined",
+    "reason": "invalid_combination",
+    "retryable": false,
+    "outcome_unknown": false,
+    "draft_id": null,
+    "details": {}
+  }
+}

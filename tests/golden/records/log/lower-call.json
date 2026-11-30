@@ -1,0 +1,11 @@
+{
+  "ts": "2026-01-02T03:04:05.123456Z",
+  "seq": 4,
+  "level": "debug",
+  "event": "lower_call",
+  "tool": "ticketctl",
+  "call": "create",
+  "exit_code": null,
+  "duration_ms": 800,
+  "draft_id": "0123456789abcdef0123456789abcdef"
+}

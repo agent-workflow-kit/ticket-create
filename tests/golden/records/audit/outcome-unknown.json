@@ -1,0 +1,20 @@
+{
+  "ts": "2026-01-02T03:04:05.123456Z",
+  "seq": 6,
+  "phase": "outcome",
+  "attempt_id": "DDDDDDDDDDDDDDDDDDDDDD",
+  "actor": "human:tester",
+  "decision_id": [],
+  "action": "create",
+  "target": "site-a/PROJ",
+  "inputs": {
+    "draft_id": "0123456789abcdef0123456789abcdef"
+  },
+  "result": {
+    "key": null,
+    "reused": false,
+    "ticketctl_attempt_id": "tc-2",
+    "outcome": "unknown",
+    "code": null
+  }
+}
