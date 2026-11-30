@@ -144,4 +144,4 @@ Every lower tool's output is parsed tolerantly and its exit code mapped as in [L
 
 ## Dependencies
 
-`pyyaml` (config, required by design guide §3), `pydantic` (config validation, §3). Everything else is the standard library. There is no TUI, so no Textual.
+`pyyaml` (config, required by design guide §3), `pydantic` (config validation, §3). Everything else is the standard library. There is no TUI, so no Textual. Development only: `jsonschema` (tests validate the fakes' output and the golden files against the pinned and own schemas; the runtime has no use for it).

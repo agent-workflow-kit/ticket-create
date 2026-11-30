@@ -1,0 +1,13 @@
+{
+  "error": {
+    "code": "unavailable",
+    "message": "the provider did not answer in time",
+    "reason": null,
+    "retryable": true,
+    "retry_after_s": null,
+    "outcome_unknown": false,
+    "site": "main",
+    "key": null,
+    "details": null
+  }
+}

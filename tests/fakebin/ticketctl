@@ -1,0 +1,4 @@
+#!/bin/sh
+# Fake ticketctl, driven by the scenario file in TC_FAKE_SCENARIO (see _fake.py).
+# TC_FAKE_PYTHON names the interpreter so the fake does not depend on PATH.
+exec "${TC_FAKE_PYTHON:-python3}" "${0%/*}/_fake.py" ticketctl "$@"
