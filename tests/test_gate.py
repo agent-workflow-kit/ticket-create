@@ -121,27 +121,64 @@ def _doc_refusal(cell: str) -> tuple[str, str] | None:
     return (m.group(1), m.group(2)) if m else None
 
 
-# The doc's phrase for an allowed cell -> the plan name the code uses for it. A column whose
-# plan is fixed by the column (continue, discard) is keyed by the phrase and the column.
-_PHRASE_PLANS: dict[tuple[str, str | None], str] = {
-    ("full create", None): "full_create",
-    ("full create with the same key", None): "full_create_same_key",
-    ("an override of the full create", None): "full_create_with_sprint",
-    ("new generation, full create", None): "new_generation",
-    ("sprint-only run", None): "sprint_only",
-    ("sprint-only run (the stored sprint)", None): "sprint_only_stored",
+# The doc's phrase for an allowed cell -> the plan name the code uses for it. A phrase in
+# _ANY_COLUMN_PLANS means the same in every column; a phrase whose plan is fixed by its column
+# (continue, discard) is keyed by the phrase and the column and matches nothing else.
+_ANY_COLUMN_PLANS: dict[str, str] = {
+    "full create": "full_create",
+    "full create with the same key": "full_create_same_key",
+    "an override of the full create": "full_create_with_sprint",
+    "new generation, full create": "new_generation",
+    "sprint-only run": "sprint_only",
+    "sprint-only run (the stored sprint)": "sprint_only_stored",
+}
+_COLUMN_PLANS: dict[tuple[str, str], str] = {
     ("allowed", "continue"): "continue",
     ("allowed", "discard"): "discard",
     ("allowed, its prompt says a ticket may exist", "discard"): "discard_unknown",
 }
+
+
+def _plan_for_phrase(
+    cell: str,
+    column: str,
+    any_column: dict[str, str] = _ANY_COLUMN_PLANS,
+    by_column: dict[tuple[str, str], str] = _COLUMN_PLANS,
+) -> str | None:
+    """The plan a documented phrase names in a column; None when the phrase is not valid there.
+
+    A column-keyed phrase matches only its own column and an unkeyed one is a deliberate
+    fallback; a phrase present in both tables is ambiguous and is an error, never a shadow.
+    """
+    keyed = by_column.get((cell, column))
+    unkeyed = any_column.get(cell)
+    assert keyed is None or unkeyed is None, f"phrase is both keyed and unkeyed: {cell!r}"
+    return keyed if keyed is not None else unkeyed
+
+
+def test_a_keyed_phrase_is_not_shadowed_by_an_unkeyed_one_or_taken_in_another_column() -> None:
+    assert _plan_for_phrase("allowed", "continue") == "continue"
+    assert _plan_for_phrase("allowed", "discard") == "discard"
+    assert _plan_for_phrase("allowed", "create") is None
+    assert _plan_for_phrase("allowed, its prompt says a ticket may exist", "continue") is None
+    assert _plan_for_phrase("full create", "again") == "full_create"
+    with pytest.raises(AssertionError):
+        _plan_for_phrase("x", "continue", {"x": "a"}, {("x", "continue"): "b"})
+    assert _plan_for_phrase("x", "discard", {}, {("x", "continue"): "b"}) is None
+
+
 # Cells the doc marks as decided by the live check, not by the cell: (status, column) -> plan.
 _LIVE_CELLS: dict[tuple[str, str], str] = {
     ("drafting", "continue"): "continue",  # allowed for an orphan, exit 20 live otherwise
     ("drafting", "discard"): "discard",  # exit 20 live while the draft is live
 }
 _DOC_COLUMNS = ("create", "again", "sprint", "continue", "discard")
-_ORPHAN_PHRASE = "allowed for an orphan"
-_LIVE_PHRASE = "exit 20 `live` while the draft is live"
+_LIVE_CELL_PHRASES: dict[tuple[str, str], str] = {
+    ("drafting", "continue"): (
+        "allowed for an orphan (lease free and no live agent found), exit 20 `live` otherwise"
+    ),
+    ("drafting", "discard"): "exit 20 `live` while the draft is live (lease held or agent running)",
+}
 
 
 def test_the_code_agrees_with_the_interface_table() -> None:
@@ -157,7 +194,7 @@ def test_the_code_agrees_with_the_interface_table() -> None:
             outcome, code, detail = CELLS[(status, column)]
             where = (status, column, cell)
             if (status, column) in _LIVE_CELLS:
-                assert cell.startswith((_ORPHAN_PHRASE, _LIVE_PHRASE)), where
+                assert cell == _LIVE_CELL_PHRASES[(status, column)], where
                 assert (outcome, detail) == ("allow", _LIVE_CELLS[(status, column)]), where
                 continue
             doc = _doc_refusal(cell)
@@ -167,7 +204,7 @@ def test_the_code_agrees_with_the_interface_table() -> None:
                 assert code is not None
                 assert (exit_of[code], detail) == doc, where
                 continue
-            plan = _PHRASE_PLANS.get((cell, None)) or _PHRASE_PLANS.get((cell, column))
+            plan = _plan_for_phrase(cell, column)
             assert plan is not None, f"unrecognised phrase in the Gate table: {where}"
             assert (outcome, detail) == ("allow", plan), where
             decision = gate.gate(status, request_for(column))

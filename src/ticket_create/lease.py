@@ -517,15 +517,6 @@ class Lease:
                 self._state = "released"
                 self._cond.notify_all()
 
-    def _draft_gone(self, conn: sqlite3.Connection) -> bool:
-        try:
-            found = conn.execute(
-                "SELECT 1 FROM drafts WHERE draft_id = ?", (self.draft_id,)
-            ).fetchone()
-        except sqlite3.Error as exc:
-            raise _db_error(exc) from None
-        return found is None
-
     def _require_usable(self) -> None:
         if self._foreign():
             raise LeaseLost("the lease belongs to another process")
@@ -595,13 +586,49 @@ class Lease:
 
     # --- renewal and release -------------------------------------------------
 
+    def _extend(self, conn: sqlite3.Connection, expires_at: float) -> bool | None:
+        """Extend the expiry in one ``BEGIN IMMEDIATE`` transaction; classify a miss there too.
+
+        None when the row carried the token and was extended. Otherwise True for a takeover
+        (any lease row of the draft remains, or the draft row still exists) and False when
+        both the draft row and its lease row are gone (what T2, T18 and T19 leave behind).
+        A new draft has a lease before its drafts row exists, so a missing drafts row alone
+        is not a deletion.
+        """
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                changed = conn.execute(
+                    "UPDATE lease SET expires_at = ? WHERE draft_id = ? AND token = ?",
+                    (expires_at, self.draft_id, self.token),
+                ).rowcount
+                result: bool | None = None
+                if changed != 1:
+                    lease_row = conn.execute(
+                        "SELECT 1 FROM lease WHERE draft_id = ?", (self.draft_id,)
+                    ).fetchone()
+                    draft_row = conn.execute(
+                        "SELECT 1 FROM drafts WHERE draft_id = ?", (self.draft_id,)
+                    ).fetchone()
+                    result = lease_row is not None or draft_row is not None
+                conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+        except sqlite3.Error as exc:
+            raise _db_error(exc) from None
+        return result
+
     def renew(self, conn: sqlite3.Connection) -> None:
         """Extend the expiry; :class:`LeaseLost` when the token is no longer in the row.
 
-        When the draft itself no longer exists (T2, T18 and T19 delete the lease row with it)
-        the lease is marked released without a ``lost`` event, and :meth:`release` then
-        returns False; that is not an error. A missing row of a draft that still exists is a
-        takeover: ``lost``.
+        The update and the reads that classify a miss run in one write transaction. When the
+        draft row and every lease row of the draft are gone (T2, T18 and T19 delete both) the
+        lease is marked released without a ``lost`` event, and :meth:`release` then returns
+        False; that is not an error. Any other miss, a lease row with another token or a
+        draft that still exists, is a takeover: ``lost``. A draft that has no row yet (the
+        lease is acquired first) and whose lease row was taken over is therefore ``lost``.
         """
         if self._foreign():
             raise LeaseLost("the lease belongs to another process")
@@ -611,18 +638,14 @@ class Lease:
             if self._state != "held":
                 raise LeaseLost("the draft's lease is no longer held")
         mono, wall = self._clock.monotonic(), self._clock.time()
-        changed = _write(
-            conn,
-            "UPDATE lease SET expires_at = ? WHERE draft_id = ? AND token = ?",
-            (wall + TTL_SECONDS, self.draft_id, self.token),
-        )
-        if changed != 1:
-            if self._draft_gone(conn):
-                # T2, T18 and T19 delete the lease row with the draft: nothing was taken over
-                self._mark_released()
-                raise LeaseLost("the draft was deleted")
-            self._mark_lost()
-            raise LeaseLost("the draft's lease was taken over")
+        taken_over = self._extend(conn, wall + TTL_SECONDS)
+        if taken_over is not None:
+            if taken_over:
+                self._mark_lost()
+                raise LeaseLost("the draft's lease was taken over")
+            # T2, T18 and T19 delete the lease row with the draft: nothing was taken over
+            self._mark_released()
+            raise LeaseLost("the draft was deleted")
         with self._cond:
             if self._state == "held":
                 self._last_mono, self._last_wall = mono, wall

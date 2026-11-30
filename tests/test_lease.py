@@ -1328,3 +1328,46 @@ def test_update_draft_rolls_back_with_the_lease_transaction_on_an_error(setup: S
         drafts.update_draft(store.conn, DRAFT_ID, {"title": "Half"})
         raise ZeroDivisionError
     assert store.conn.execute("SELECT title FROM drafts").fetchone() == (None,)
+
+
+def test_a_renewal_after_a_takeover_of_a_draft_with_no_row_yet_is_lost(setup: Setup) -> None:
+    a, b = setup.store(), setup.store()  # gate.enter holds the lease before the drafts row exists
+    old = setup.acquire(a)
+    setup.procs.table[HOLDER_A[0]] = None
+    setup.acquire(b, holder=HOLDER_B)
+    with pytest.raises(LeaseLost):
+        old.renew(a.conn)
+    assert setup.events.count(("lost", "d1")) == 1
+    assert old.lost is True
+
+
+def test_a_renewal_with_the_draft_gone_but_another_lease_row_is_lost(setup: Setup) -> None:
+    store = setup.store()
+    insert_draft(store.conn, "d1")
+    got = setup.acquire(store)
+    store.conn.execute("DELETE FROM drafts WHERE draft_id = 'd1'")
+    store.conn.execute("UPDATE lease SET token = ? WHERE draft_id = 'd1'", ("f" * 32,))
+    with pytest.raises(LeaseLost):
+        got.renew(store.conn)
+    assert setup.events.count(("lost", "d1")) == 1
+    assert got.lost is True
+
+
+def test_a_renewal_with_no_draft_and_no_lease_row_is_released_silently(setup: Setup) -> None:
+    store = setup.store()
+    got = setup.acquire(store)  # a draft that never got its row, then its lease row went away
+    store.conn.execute("DELETE FROM lease WHERE draft_id = 'd1'")
+    with pytest.raises(LeaseLost):
+        got.renew(store.conn)
+    assert ("lost", "d1") not in setup.events
+    assert got.lost is False
+
+
+def test_a_renewal_with_the_draft_present_and_no_lease_row_is_lost(setup: Setup) -> None:
+    store = setup.store()
+    insert_draft(store.conn, "d1")
+    got = setup.acquire(store)
+    store.conn.execute("DELETE FROM lease WHERE draft_id = 'd1'")
+    with pytest.raises(LeaseLost):
+        got.renew(store.conn)
+    assert setup.events.count(("lost", "d1")) == 1
