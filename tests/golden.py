@@ -152,6 +152,10 @@ def schema_files(schemas: Path = SCHEMAS) -> list[str]:
 _DATA_KEYWORDS = frozenset({"const", "enum", "default", "examples"})
 
 
+# Keywords whose value maps a user-chosen name to a schema: the names are not keywords.
+_NAME_MAPS = frozenset({"properties", "$defs", "definitions", "patternProperties"})
+
+
 def _ref_values(node: Any) -> list[str]:
     found: list[str] = []
     if isinstance(node, dict):
@@ -160,6 +164,9 @@ def _ref_values(node: Any) -> list[str]:
                 continue
             if key == "$ref" and isinstance(value, str):
                 found.append(value)
+            elif key in _NAME_MAPS and isinstance(value, dict):
+                for sub in value.values():
+                    found.extend(_ref_values(sub))
             else:
                 found.extend(_ref_values(value))
     elif isinstance(node, list):

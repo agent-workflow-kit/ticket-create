@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from jsonschema import Draft202012Validator
+from jsonschema.exceptions import SchemaError
 
 from tests import golden
 
@@ -85,12 +86,34 @@ def test_the_draft_is_2020_12_and_the_id_matches_the_path(rel: str) -> None:
     assert doc["$id"] == f"ticket-create/{rel}"
 
 
-@pytest.mark.parametrize("rel", [f for f in FILES if f not in KNOWN_BAD_PATTERN])
+def without_known_bad(doc: Any, pointers: frozenset[str]) -> Any:
+    """A deep copy with the keyword at each JSON pointer replaced by a compilable placeholder."""
+    copy = json.loads(json.dumps(doc))
+    for pointer in pointers:
+        *parents, last = pointer.split("/")[1:]
+        node = copy
+        for part in parents:
+            node = node[int(part)] if isinstance(node, list) else node[part]
+        node[last] = ".*"
+    return copy
+
+
+@pytest.mark.parametrize("rel", FILES)
 def test_every_schema_passes_the_metaschema(rel: str) -> None:
-    """The files in ``KNOWN_BAD_PATTERN`` are left out: whether the metaschema check rejects a
-    pattern is a property of the library version (CI's pinned check-jsonschema accepts them), and
-    the ``re`` test below is their guard."""
-    Draft202012Validator.check_schema(load(rel))
+    """Whether the metaschema check rejects the patterns in ``KNOWN_BAD_PATTERN`` is a property of
+    the library version (CI's pinned check-jsonschema accepts them), and the ``re`` test below is
+    their guard. Those exact patterns are replaced; every other keyword is still checked."""
+    doc = without_known_bad(load(rel), KNOWN_BAD_PATTERN.get(rel, frozenset()))
+    Draft202012Validator.check_schema(doc)
+
+
+def test_a_known_bad_file_is_still_checked_for_other_violations() -> None:
+    doc = load("defs.json")
+    doc["$defs"]["type_name"]["minLength"] = "x"
+    cleaned = without_known_bad(doc, KNOWN_BAD_PATTERN["defs.json"])
+    assert cleaned["$defs"]["type_name"]["pattern"] == ".*"
+    with pytest.raises(SchemaError):
+        Draft202012Validator.check_schema(cleaned)
 
 
 @pytest.mark.parametrize("rel", FILES)

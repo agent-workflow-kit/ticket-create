@@ -424,6 +424,16 @@ def test_only_real_ref_values_are_followed(tree: tuple[Path, Path]) -> None:
         assert len(golden.digest("cli/b.json", schemas)) == 64
 
 
+def test_a_ref_under_a_property_named_like_a_data_keyword_is_followed() -> None:
+    doc = {
+        "properties": {"default": {"$ref": "a.json"}, "enum": {"$ref": "b.json"}},
+        "$defs": {"const": {"$ref": "c.json"}},
+        "default": {"$ref": "skipped.json"},
+        "examples": [{"$ref": "skipped.json"}],
+    }
+    assert sorted(golden._ref_values(doc)) == ["a.json", "b.json", "c.json"]
+
+
 def test_a_reference_to_a_missing_file_is_a_clear_problem(tree: tuple[Path, Path]) -> None:
     schemas, _ = tree
     write(
