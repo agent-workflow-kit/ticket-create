@@ -1,0 +1,24 @@
+{
+  "valid": false,
+  "probe": false,
+  "checks": [
+    {
+      "name": "config",
+      "ok": false,
+      "code": "invalid_config"
+    }
+  ],
+  "profile_denies": [],
+  "warnings": [],
+  "error": {
+    "code": "invalid_config",
+    "message": "mode: must be one of interactive, headless",
+    "reason": "invalid_config",
+    "retryable": false,
+    "outcome_unknown": false,
+    "draft_id": null,
+    "details": {
+      "config_key": "mode"
+    }
+  }
+}

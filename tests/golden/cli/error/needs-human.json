@@ -1,0 +1,11 @@
+{
+  "error": {
+    "code": "needs_human",
+    "message": "create needs a human at a terminal",
+    "reason": null,
+    "retryable": false,
+    "outcome_unknown": false,
+    "draft_id": null,
+    "details": {}
+  }
+}

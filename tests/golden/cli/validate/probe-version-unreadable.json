@@ -1,0 +1,54 @@
+{
+  "valid": true,
+  "probe": true,
+  "checks": [
+    {
+      "name": "config",
+      "ok": true,
+      "code": null
+    },
+    {
+      "name": "siblings",
+      "ok": true,
+      "code": null
+    },
+    {
+      "name": "skill",
+      "ok": true,
+      "code": null
+    },
+    {
+      "name": "templates",
+      "ok": true,
+      "code": null
+    },
+    {
+      "name": "ticketctl",
+      "ok": true,
+      "code": null,
+      "skipped": true
+    },
+    {
+      "name": "versions",
+      "ok": true,
+      "code": null
+    },
+    {
+      "name": "kind_check",
+      "ok": true,
+      "code": null,
+      "skipped": true
+    }
+  ],
+  "profile_denies": [],
+  "warnings": [
+    {
+      "code": "credential_env_empty",
+      "message": "credential_env is empty: hooks and the editor inherit the ticket system's token variable; list its name in credential_env"
+    },
+    {
+      "code": "version_unreadable",
+      "message": "the version of agent-spawn reads 0.0.0, so it was not compared with the minimum"
+    }
+  ]
+}

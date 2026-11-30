@@ -1,0 +1,19 @@
+{
+  "tool": "ticket-create",
+  "hook": "post-create",
+  "object_type": "draft",
+  "object_id": "0123456789abcdef0123456789abcdef",
+  "result": "failed",
+  "site": "site-a",
+  "project": "PROJ",
+  "key": null,
+  "sprint_step": "none",
+  "attempt": {
+    "n": 2,
+    "plan_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "event_id": "ev-abcdefghijklmnop",
+  "dedupe_key": "ticket-create:0123456789abcdef0123456789abcdef",
+  "reads_third_party": false,
+  "tainted": false
+}

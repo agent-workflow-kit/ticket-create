@@ -1,0 +1,33 @@
+{
+  "valid": true,
+  "probe": false,
+  "checks": [
+    {
+      "name": "config",
+      "ok": true,
+      "code": null
+    },
+    {
+      "name": "siblings",
+      "ok": true,
+      "code": null
+    },
+    {
+      "name": "skill",
+      "ok": true,
+      "code": null
+    },
+    {
+      "name": "templates",
+      "ok": true,
+      "code": null
+    }
+  ],
+  "profile_denies": [
+    "Bash(ticketctl:*)",
+    "Bash(agent-spawn *)",
+    "Bash(ticket-create)",
+    "mcp__*"
+  ],
+  "warnings": []
+}

@@ -13,10 +13,11 @@ import argparse
 import json
 import os
 import stat
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
-from . import siblings
+from . import resolve, siblings
+from .config import Config
 from .errors import CliError
 from .runtime import Context, Outcome
 from .sanitize import sanitize
@@ -165,7 +166,12 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
     any_missing = any(c.status == "missing" for c in found)
     checks.append(_check("siblings", not any_missing, "tool_missing" if any_missing else None))
 
-    # TODO(#20): the skill preflight and template checks ("skill", "templates") join here.
+    # The base config and every ``repos.<id>`` override, merged as the Prepare chain merges them.
+    scopes: list[tuple[str | None, Config]] = [(None, config)]
+    scopes += [(rid, ctx.config(rid)) for rid in ctx.loaded.repo_ids] if ctx.loaded else []
+    notes: list[str] = []
+    checks.append(_skill_check(scopes, warnings, notes))
+    checks.append(_templates_check(scopes, notes))
     if probe:
         if any_missing:
             checks.append(_skipped("versions"))
@@ -173,7 +179,7 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
             checks.append(_check("versions", error is None, error.code if error else None))
         # TODO(#21): ``ticketctl validate --probe --json``; TODO(#25): the kind check and the
         # ``mcp_inherited`` warning. Both are listed as skipped until those issues wire them.
-        checks.insert(2, _skipped("ticketctl"))
+        checks.insert(4, _skipped("ticketctl"))
         checks.append(_skipped("kind_check"))
         if any(c.status == "unverified" for c in found):
             tools = ", ".join(c.tool for c in found if c.status == "unverified")
@@ -186,7 +192,7 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
             )
 
     result = _document(
-        valid=error is None,
+        valid=error is None and all(c["ok"] for c in checks),
         probe=probe,
         checks=checks,
         denies=[sanitize(d)[:MAX_DENY] for d in denies[:MAX_DENIES]],
@@ -194,13 +200,57 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
     )
     if error is not None:
         raise CliError(error.code, error.message, details=error.details, result=result)
-    return Outcome(result, _text(result))
+    return Outcome(result, _text(result, notes))
 
 
-def _text(result: Mapping[str, Any]) -> str:
+def _scope(repo_id: str | None, text: str) -> str:
+    """``text`` for the base config, ``repos.<id>: text`` for an override (sanitized)."""
+    return text if repo_id is None else sanitize(f"repos.{repo_id}: {text}")
+
+
+def _skill_check(
+    scopes: list[tuple[str | None, Config]], warnings: list[dict[str, str]], notes: list[str]
+) -> dict[str, Any]:
+    """The skill preflight as data, for the base config and each repo override: a missing skill
+    fails the check, never the exit code. The text output names the directories searched."""
+    code: str | None = None
+    for repo_id, config in scopes:
+        try:
+            got = resolve.preflight_skill(config.skill, resolve.plugin_dirs(config))
+        except CliError as err:
+            code = code or err.code
+            dirs = ", ".join((err.details or {}).get("candidates", [])) or "(no plugin directories)"
+            line = _scope(repo_id, f"skill {config.skill}: searched {dirs}")
+            if line not in notes:
+                notes.append(line)
+            continue
+        for w in got.warnings:
+            warning = {"code": w["code"], "message": w["message"]}
+            if warning not in warnings:
+                warnings.append(warning)
+    return _check("skill", code is None, code)
+
+
+def _templates_check(scopes: list[tuple[str | None, Config]], notes: list[str]) -> dict[str, Any]:
+    """Every configured template (base and repo overrides) exists as a regular file with an
+    allowed base name; the text output names each template with a problem."""
+    failed = False
+    for repo_id, config in scopes:
+        for c in resolve.check_all_templates(config):
+            if c.problem is None:
+                continue
+            failed = True
+            line = _scope(repo_id, f"templates.{c.name}: {c.problem}")
+            if line not in notes:
+                notes.append(line)
+    return _check("templates", not failed, "template_invalid" if failed else None)
+
+
+def _text(result: Mapping[str, Any], notes: Sequence[str] = ()) -> str:
     lines = [
         f"{c['name']}: {'ok' if c['ok'] else 'failed'}" + (" (skipped)" if c.get("skipped") else "")
         for c in result["checks"]
     ]
+    lines += [f"  {sanitize(n)}" for n in notes]
     lines += [f"warning {w['code']}: {w['message']}" for w in result["warnings"]]
     return "\n".join(lines) + "\n"

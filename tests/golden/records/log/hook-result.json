@@ -1,0 +1,16 @@
+{
+  "ts": "2026-01-02T03:04:05.123456Z",
+  "seq": 2,
+  "level": "warn",
+  "event": "hook_result",
+  "hook": "pre-draft",
+  "object_id": "0123456789abcdef0123456789abcdef",
+  "exit_code": 11,
+  "duration_ms": 30,
+  "timed_out": false,
+  "async": false,
+  "vetoed": true,
+  "decision_ids": [
+    "decision-1"
+  ]
+}

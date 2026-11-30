@@ -1,0 +1,9 @@
+{
+  "ts": "2026-01-02T03:04:05.123456Z",
+  "seq": 7,
+  "level": "warn",
+  "event": "warning",
+  "code": "sprint_add_failed",
+  "draft_id": "0123456789abcdef0123456789abcdef",
+  "key": "PROJ-12"
+}

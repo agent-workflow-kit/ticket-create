@@ -1,0 +1,35 @@
+{
+  "valid": true,
+  "probe": false,
+  "checks": [
+    {
+      "name": "config",
+      "ok": true,
+      "code": null
+    },
+    {
+      "name": "siblings",
+      "ok": true,
+      "code": null
+    },
+    {
+      "name": "skill",
+      "ok": true,
+      "code": null
+    },
+    {
+      "name": "templates",
+      "ok": true,
+      "code": null
+    }
+  ],
+  "profile_denies": [
+    "Bash(ticketctl:*)"
+  ],
+  "warnings": [
+    {
+      "code": "profile_missing_deny",
+      "message": "permission_profile has no deny rule for: agent-spawn, ticket-create, mcp__*"
+    }
+  ]
+}
