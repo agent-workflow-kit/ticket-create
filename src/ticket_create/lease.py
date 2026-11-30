@@ -241,6 +241,16 @@ def _write(conn: sqlite3.Connection, sql: str, params: tuple[object, ...]) -> in
     return changed
 
 
+def _rollback(conn: sqlite3.Connection) -> None:
+    """Roll back an open transaction; a database failure is a StateError. No-op outside one."""
+    if not conn.in_transaction:
+        return
+    try:
+        conn.execute("ROLLBACK")
+    except sqlite3.Error as exc:
+        raise _db_error(exc) from None
+
+
 def _emit(on_event: Callable[[str, str], None] | None, action: str, draft_id: str) -> None:
     if on_event is None:
         return
@@ -285,6 +295,7 @@ def _row_is_valid(found: tuple[object, ...]) -> bool:
     pid, start, token, expires_at = found
     return (
         isinstance(pid, int)
+        and pid > 0
         and isinstance(start, str)
         and isinstance(token, str)
         and isinstance(expires_at, (int, float))
@@ -416,18 +427,26 @@ class Lease:
             return self._renewals
 
     def wait_renewals(self, count: int, *, timeout: float) -> bool:
-        """Wait until at least ``count`` renewals succeeded; False on timeout."""
+        """Wait until at least ``count`` renewals succeeded; False on timeout.
+
+        A lease that is lost or released will never renew again, so the wait ends at once
+        and the answer is whether the count was reached.
+        """
         if self._foreign():
             return self._renewals >= count
         with self._cond:
-            return self._cond.wait_for(lambda: self._renewals >= count, timeout)
+            self._cond.wait_for(
+                lambda: self._renewals >= count or self._state in ("lost", "released"), timeout
+            )
+            return self._renewals >= count
 
     def wait_lost(self, *, timeout: float) -> bool:
-        """Wait until the lease is lost; False on timeout."""
+        """Wait until the lease is lost; False on timeout or when it was released instead."""
         if self._foreign():
             return True
         with self._cond:
-            return self._cond.wait_for(lambda: self._state == "lost", timeout)
+            self._cond.wait_for(lambda: self._state in ("lost", "released"), timeout)
+            return self._state == "lost"
 
     def _mark_lost(self) -> None:
         with self._cond:
@@ -485,10 +504,9 @@ class Lease:
                     raise _db_error(exc) from None
             else:
                 mismatch = True
-                conn.execute("ROLLBACK")
+                _rollback(conn)
         except BaseException:
-            if conn.in_transaction:
-                conn.execute("ROLLBACK")
+            _rollback(conn)
             raise
         if mismatch:  # outside the transaction, so the event never fires inside one
             self._mark_lost()
@@ -498,11 +516,13 @@ class Lease:
 
     def renew(self, conn: sqlite3.Connection) -> None:
         """Extend the expiry; :class:`LeaseLost` when the token is no longer in the row."""
-        if not self._foreign():
-            with self._cond:
-                if self._state == "releasing":
-                    return  # the release decides; a tick in its window is skipped
-        self._require_usable()
+        if self._foreign():
+            raise LeaseLost("the lease belongs to another process")
+        with self._cond:  # one locked section: the check and the decision cannot be split
+            if self._state == "releasing":
+                return  # the release decides; a tick in its window is skipped
+            if self._state != "held":
+                raise LeaseLost("the draft's lease is no longer held")
         mono, wall = self._clock.monotonic(), self._clock.time()
         changed = _write(
             conn,
@@ -538,6 +558,7 @@ class Lease:
             raise
         with self._cond:
             self._state = "released"
+            self._cond.notify_all()
         if changed == 1:
             _emit(self._on_event, "released", self.draft_id)
         return changed == 1

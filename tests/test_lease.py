@@ -8,7 +8,7 @@ import sqlite3
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -1017,6 +1017,8 @@ def test_a_holder_with_a_non_positive_pid_is_refused(setup: Setup, pid: int) -> 
         "1, 'x', 'tok', NULL",  # no expiry
         "1, 'x', 'tok', 'soon'",  # expiry as text
         "1, NULL, 'tok', 1.0",  # no start time
+        "0, 'x', 'tok', 1.0",  # pid zero
+        "-5, 'x', 'tok', 1.0",  # negative pid
     ],
 )
 def test_a_malformed_lease_row_is_an_internal_error_with_a_constant_message(
@@ -1115,3 +1117,109 @@ def test_the_state_readers_do_not_block_in_a_forked_child(
 def test_wait_lost_returns_false_on_timeout_while_the_lease_is_held(setup: Setup) -> None:
     got = setup.acquire(setup.store())
     assert got.wait_lost(timeout=0.01) is False
+
+
+# --- review round 2 ---------------------------------------------------------------
+
+
+class FlipAfterFirstExit:
+    """The state lock; after its first release a release starts (the check-to-use window)."""
+
+    def __init__(self, real: threading.Condition, flip: Callable[[], None]) -> None:
+        self._real = real
+        self._flip = flip
+        self._done = False
+
+    def __enter__(self) -> bool:
+        return self._real.__enter__()
+
+    def __exit__(self, *exc: Any) -> None:
+        self._real.__exit__(*exc)
+        if not self._done:
+            self._done = True
+            self._flip()
+
+    def notify_all(self) -> None:
+        self._real.notify_all()
+
+    def wait_for(self, predicate: Callable[[], bool], timeout: float | None = None) -> bool:
+        return self._real.wait_for(predicate, timeout)
+
+
+def test_a_release_starting_right_after_the_renewal_check_does_not_kill_the_thread(
+    setup: Setup,
+) -> None:
+    a = setup.store()
+    got = setup.acquire(a)
+
+    def start_release() -> None:
+        got._state = "releasing"
+
+    got._cond = FlipAfterFirstExit(got._cond, start_release)  # type: ignore[assignment]
+    got.renew(a.conn)  # must neither raise LeaseLost nor leave the lease unusable
+    got._state = "held"  # the release failed busy and put the state back
+    got.renew(a.conn)
+    assert got.lost is False
+
+
+def test_a_failed_rollback_in_the_mismatch_path_is_a_state_error_not_a_raw_one(
+    setup: Setup,
+) -> None:
+    a, b = setup.store(), setup.store()
+    old = setup.acquire(a)
+    setup.procs.table[HOLDER_A[0]] = None
+    setup.acquire(b, holder=HOLDER_B)
+    conn = FlakyConn(a.conn, "ROLLBACK", "database is locked")
+    with pytest.raises(StateError) as info, old.transaction(conn):  # type: ignore[arg-type]
+        pytest.fail("the body must not run")
+    assert info.value.code == "unavailable"
+    a.conn.execute("ROLLBACK")
+
+
+def test_a_rollback_that_ended_the_transaction_but_raised_is_not_repeated(setup: Setup) -> None:
+    a, b = setup.store(), setup.store()
+    old = setup.acquire(a)
+    setup.procs.table[HOLDER_A[0]] = None
+    setup.acquire(b, holder=HOLDER_B)
+    rollbacks: list[str] = []
+
+    class RollsBackThenFails(FlakyConn):
+        def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:
+            if "ROLLBACK" in sql:
+                rollbacks.append(sql)
+                self._real.execute(sql)
+                raise sqlite3.OperationalError("disk I/O error")
+            return self._real.execute(sql, *args)
+
+    conn = RollsBackThenFails(a.conn, "", "")
+    with pytest.raises(StateError) as info, old.transaction(conn):  # type: ignore[arg-type]
+        pytest.fail("the body must not run")
+    assert info.value.code == "internal"
+    assert len(rollbacks) == 1
+    assert not a.conn.in_transaction
+
+
+def test_release_wakes_the_waiters_and_they_answer_false(setup: Setup) -> None:
+    a = setup.store()
+    got = setup.acquire(a)
+    answers: dict[str, bool] = {}
+
+    def waiter(name: str, call: Callable[[], bool]) -> None:
+        answers[name] = call()
+
+    threads = [
+        threading.Thread(
+            target=waiter, args=("renewals", lambda: got.wait_renewals(1, timeout=60))
+        ),
+        threading.Thread(target=waiter, args=("lost", lambda: got.wait_lost(timeout=60))),
+    ]
+    for t in threads:
+        t.start()
+    time.sleep(0.1)
+    started = time.monotonic()
+    assert got.release(a.conn) is True
+    for t in threads:
+        t.join(timeout=10)
+    assert not any(t.is_alive() for t in threads)
+    assert time.monotonic() - started < 10
+    assert answers == {"renewals": False, "lost": False}
