@@ -103,6 +103,22 @@ LABEL_RE: Final = r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}"
 SPRINT_SELECTOR_RE: Final = r"(?:open|next|[0-9]{1,18})"
 SPRINT_ID_RE: Final = r"[0-9]{1,18}"
 PROJECT_RE: Final = r"[A-Z][A-Z0-9_]*"
+SITE_RE: Final = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
+REPO_RE: Final = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?(?:/(?![.][.]?(?:/|$))[A-Za-z0-9._-]+)+"  # noqa: E501
+ASSIGNEE_RE: Final = r"(?:me|none|[A-Za-z0-9][A-Za-z0-9:_.-]{0,127})"
+AGENT_ID_RE: Final = r"ag-[a-z2-7]{8}"
+# Python's \s also matches \x1c-\x1f and \x85, which ECMA's does not: such a url is refused.
+URL_RE: Final = r"https?://[^\s]+"
+TITLE_RE: Final = r"[^\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f-\u1160\u17b4-\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffc\u0009\u000a]+"  # noqa: E501
+BODY_MD_RE: Final = r"[^\u0000-\u0008\u000b-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f-\u1160\u17b4-\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u2800\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffc]*"  # noqa: E501
+NOTES_RE: Final = BODY_MD_RE
+# type_name uses \p{L}\p{N}, which Python's re cannot compile. A letter or digit is
+# [^\W_] (word characters without the underscore: str.isalnum), and a class that adds
+# other characters to it becomes an alternation. A test derives this from the schema.
+TYPE_NAME_RE: Final = r"[^\W_](?:[^\W_]|[ _.()&/+-]){0,62}(?:[^\W_]|[_.()&/+-])|[^\W_]"
+URL_MAX: Final = 2048
+BODY_MD_MAX: Final = 29000
+NOTES_MAX: Final = 4096
 TICKET_KEY_MAX: Final = 160
 PROJECT_MAX: Final = 128
 TITLE_MAX: Final = 255
@@ -706,11 +722,11 @@ def insert_draft(
         raise ValueError("origin is interactive or headless")
     if status not in STATUSES:
         raise ValueError("unknown status")
-    _check_text(site, "site", nullable=False)
+    _check_text_column("site", site, nullable=False)
     _check_pattern(project, PROJECT_RE, "project", nullable=False, max_len=PROJECT_MAX)
-    _check_text(repo, "repo")
-    _check_text(type, "type")
-    _check_text(run_token, "run_token")
+    _check_text_column("repo", repo)
+    _check_text_column("type", type)
+    _check_text_column("run_token", run_token)
     the_seed = Seed() if seed is None else seed
     _check_seed(the_seed)
     stamp = utc_now() if now is None else now
@@ -738,9 +754,35 @@ def insert_draft(
     return made
 
 
+_TEXT_GRAMMARS: Final = {
+    "site": (SITE_RE, None),
+    "repo": (REPO_RE, None),
+    "type": (TYPE_NAME_RE, None),
+    "assignee": (ASSIGNEE_RE, None),
+    "agent_id": (AGENT_ID_RE, None),
+    "created_url": (URL_RE, URL_MAX),
+    "title": (TITLE_RE, TITLE_MAX),
+    "body_md": (BODY_MD_RE, BODY_MD_MAX),
+    "notes": (NOTES_RE, NOTES_MAX),
+}
+
+
+def _check_text_column(column: str, value: object, *, nullable: bool = True) -> str | None:
+    """Text for a pattern-typed column, or ``None`` where the schema allows null."""
+    if column == "run_token":  # never in the draft json: only has to be a usable token
+        text = _check_text(value, column, nullable=nullable)
+        if text == "":
+            raise ValueError("run_token is not empty")
+        return text
+    regex, max_len = _TEXT_GRAMMARS[column]
+    return _check_pattern(value, regex, column, nullable=nullable, max_len=max_len)
+
+
 def _column_value(column: str, value: object) -> object:
     """The parameter to bind for ``column``, validated; JSON columns become JSON text."""
     if column in _TEXT_COLUMNS:
+        if column in _TEXT_GRAMMARS or column == "run_token":
+            return _check_text_column(column, value, nullable=column not in _NOT_NULL_TEXT)
         text = _check_text(value, column, nullable=column not in _NOT_NULL_TEXT)
         if column == "status" and text not in STATUSES:
             raise ValueError("unknown status")
@@ -752,8 +794,6 @@ def _column_value(column: str, value: object) -> object:
             return _check_ticket_key(text, column)
         if column == "parent":
             return _check_pattern(text, PARENT_KEY_RE, column)
-        if column == "title" and text is not None and not 1 <= len(text) <= TITLE_MAX:
-            raise ValueError(f"a title is 1 to {TITLE_MAX} characters")
         return text
     if column == "generation":
         return _check_generation(value)

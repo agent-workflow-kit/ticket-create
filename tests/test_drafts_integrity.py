@@ -261,11 +261,33 @@ def test_the_grammars_copied_into_drafts_equal_the_schema() -> None:
         drafts.SPRINT_SELECTOR_RE: DEFS["sprint_selector"]["pattern"],
         drafts.SPRINT_ID_RE: DEFS["sprint_id"]["pattern"],
         drafts.PROJECT_RE: DEFS["project"]["pattern"],
+        drafts.SITE_RE: DEFS["site"]["pattern"],
+        drafts.REPO_RE: DEFS["repo_id"]["pattern"],
+        drafts.ASSIGNEE_RE: DEFS["assignee"]["pattern"],
+        drafts.AGENT_ID_RE: DEFS["agent_id"]["pattern"],
+        drafts.URL_RE: DEFS["url"]["pattern"],
+        drafts.TITLE_RE: DEFS["title"]["pattern"],
+        drafts.BODY_MD_RE: DEFS["body_md"]["pattern"],
+        drafts.NOTES_RE: DEFS["notes"]["pattern"],
     }
     for copied, pattern in expected.items():
         assert f"^{copied}$" == pattern, copied
+    # Python's re has no \p{L}/\p{N}. The copy spells a letter or digit as [^\W_], and
+    # the equality below is the schema with its two spellings rewritten the same way.
+    type_pattern = DEFS["type_name"]["pattern"]
+    in_class = "[\\p{L}\\p{N}"
+    rewritten = type_pattern.replace("[\\p{L}\\p{N}]", "[^\\W_]")
+    rewritten = re.sub(
+        r"\[\\p\{L\}\\p\{N\}([^\]]+)\]", lambda m: f"(?:[^\\W_]|[{m.group(1)}])", rewritten
+    )
+    assert in_class not in rewritten
+    # (the schema's two anchored alternatives become the copy's unanchored ones)
+    assert drafts.TYPE_NAME_RE == rewritten.removeprefix("^").removesuffix("$").replace("$|^", "|")
     assert drafts.TICKET_KEY_MAX == DEFS["ticket_key"]["maxLength"]
     assert drafts.TITLE_MAX == DEFS["title"]["maxLength"]
+    assert drafts.BODY_MD_MAX == DEFS["body_md"]["maxLength"]
+    assert drafts.NOTES_MAX == DEFS["notes"]["maxLength"]
+    assert drafts.URL_MAX == DEFS["url"]["maxLength"]
     assert drafts.LABELS_MAX == DEFS["ticket_labels"]["maxItems"]
     assert drafts.WARNINGS_MAX == DEFS["draft"]["properties"]["warnings"]["maxItems"]
     assert drafts.WARNING_VALUE_MAX == 1400
@@ -304,6 +326,49 @@ REFUSED_CHANGES: list[tuple[str, dict[str, object]]] = [
     ("project", {"project": "lower"}),
     ("title too long", {"title": "t" * 256}),
     ("title empty", {"title": ""}),
+    ("title tab", {"title": "a\tb"}),
+    ("title newline", {"title": "a\nb"}),
+    ("title nul", {"title": "a\u0000b"}),
+    ("title zero width space", {"title": "a\u200bb"}),
+    ("title bidi override", {"title": "a\u202eb"}),
+    ("body nul", {"body_md": "a\u0000b"}),
+    ("body too long", {"body_md": "b" * 29001}),
+    ("notes escape", {"notes": "a\x1bb"}),
+    ("notes too long", {"notes": "n" * 4097}),
+    ("site empty", {"site": ""}),
+    ("site leading dash", {"site": "-x"}),
+    ("site space", {"site": "a b"}),
+    ("site too long", {"site": "s" * 65}),
+    ("site newline", {"site": "main\n"}),
+    ("repo empty", {"repo": ""}),
+    ("repo no path", {"repo": "github.com"}),
+    ("repo uppercase host", {"repo": "GitHub.com/o/r"}),
+    ("repo dotdot", {"repo": "github.com/o/.."}),
+    ("repo space", {"repo": "github.com/o/a b"}),
+    ("repo newline", {"repo": "github.com/o/r\n"}),
+    ("type empty", {"type": ""}),
+    ("type leading space", {"type": " Story"}),
+    ("type trailing space", {"type": "Story "}),
+    ("type too long", {"type": "t" * 65}),
+    ("type underscore first", {"type": "_Story"}),
+    ("type newline", {"type": "Story\n"}),
+    ("assignee empty", {"assignee": ""}),
+    ("assignee leading dot", {"assignee": ".x"}),
+    ("assignee space", {"assignee": "a b"}),
+    ("assignee too long", {"assignee": "a" * 129}),
+    ("assignee newline", {"assignee": "me\n"}),
+    ("agent_id empty", {"agent_id": ""}),
+    ("agent_id uppercase", {"agent_id": "ag-ABCDEFGH"}),
+    ("agent_id digit 1", {"agent_id": "ag-abcdefg1"}),
+    ("agent_id short", {"agent_id": "ag-abcdefg"}),
+    ("agent_id newline", {"agent_id": "ag-abcdefgh\n"}),
+    ("created_url empty", {"created_url": ""}),
+    ("created_url scheme", {"created_url": "ftp://x/y"}),
+    ("created_url space", {"created_url": "https://x/y z"}),
+    ("created_url bare scheme", {"created_url": "https://"}),
+    ("created_url too long", {"created_url": "https://" + "u" * 2041}),
+    ("created_url newline", {"created_url": "https://x/y\n"}),
+    ("run_token empty", {"run_token": ""}),
     (
         "warnings too many",
         {"warnings": tuple(DraftWarning("fixed_field_changed", "type", "x") for _ in range(21))},
@@ -411,6 +476,27 @@ def test_a_resolved_ticketctl_attempt_id_must_match_the_grammar(store: Store) ->
         )
 
 
+BAD_INSERTS = [
+    {"site": ""},
+    {"site": "-x"},
+    {"site": "s" * 65},
+    {"repo": ""},
+    {"repo": "github.com"},
+    {"type": ""},
+    {"type": "Story "},
+    {"run_token": ""},
+]
+
+
+@pytest.mark.parametrize("kwargs", BAD_INSERTS, ids=[str(k) for k in BAD_INSERTS])
+def test_an_insert_the_schema_would_refuse_is_not_stored(
+    store: Store, kwargs: dict[str, Any]
+) -> None:
+    with pytest.raises(ValueError):
+        make(store, **kwargs)
+    assert get_draft(store.conn, D0) is None
+
+
 def test_every_accepted_boundary_value_yields_a_draft_that_validates(store: Store) -> None:
     make(store, project="P" * 128, seed=Seed("Story", "PROJ-1", ("a",) * 20, True, 2**40))
     update_draft(
@@ -418,6 +504,14 @@ def test_every_accepted_boundary_value_yields_a_draft_that_validates(store: Stor
         D0,
         {
             "title": "t" * 255,
+            "body_md": "line\n\tindented " + "b" * 28000,
+            "notes": "n" * 4096,
+            "site": "s" * 64,
+            "repo": "git-lab.example.com:8443/group/sub.group/repo_1",
+            "type": "Ünï Story (v2) & co/1+",
+            "assignee": "a" + "b" * 127,
+            "agent_id": "ag-a2z7a2z7",
+            "created_url": "https://" + "u" * 2040,
             "ticket_labels": tuple("a" * 64 for _ in range(20)),
             "overrides": tuple(DEFS["overrides"]["items"]["enum"]),
             "created_key": "P" + "A" * 150 + "-" + "9" * 5,
