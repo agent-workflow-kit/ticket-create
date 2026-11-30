@@ -97,6 +97,7 @@ class DocRow:
     attempts: str
     outcomes: frozenset[str]
     generation: str
+    resolves_others: bool = False
 
 
 _T2_FROM = "the `drafting` row T1 just wrote, untouched since"
@@ -216,6 +217,7 @@ def parse_table(text: str = INTERFACE) -> dict[str, DocRow]:
             attempts,
             outcomes,
             _doc_generation(notes, tid),
+            re.search(_ATTEMPT_OTHERS, notes) is not None,
         )
     return rows
 
@@ -232,6 +234,7 @@ def check_drift(doc: dict[str, DocRow], table: dict[str, Spec]) -> None:
         assert spec.attempts == row.attempts, tid
         assert spec.outcomes == row.outcomes, tid
         assert spec.generation == row.generation, tid
+        assert spec.resolves_others == row.resolves_others, tid
 
 
 DOC = parse_table()
@@ -278,6 +281,12 @@ def _mutated(old: str, new: str) -> str:
             id="t15-outcome",
         ),
         pytest.param("with the same key", "with the same key and `--again`", id="t11-again"),
+        pytest.param(
+            "every other `unknown` attempt of the same generation becomes `reused` "
+            "with the same key, ",
+            "",
+            id="t11-drops-the-others-clause",
+        ),
     ],
 )
 def test_a_changed_interface_table_fails_the_drift_test(old: str, new: str) -> None:
@@ -2250,6 +2259,30 @@ def test_t9_a_sprint_edit_is_a_selector_only(store: Store, sprint: Any) -> None:
     with pytest.raises(ValueError):
         apply(store.conn, D0, "T9", edits={"sprint": sprint})
     unchanged(store, before)
+
+
+@pytest.mark.parametrize("step", ["pending", "failed"])
+def test_t9_refuses_a_sprint_edit_once_the_sprint_step_has_started(store: Store, step: str) -> None:
+    build(store, "created")
+    apply(store.conn, D0, "T10", plan_sha256=SHA, again=True, sprint_selector="open")
+    apply(store.conn, D0, "T11", attempt_n=2, outcome="created", ticket_key="PROJ-8")
+    if step == "failed":
+        apply(store.conn, D0, "T16", step="failed")
+    before = _get(store)
+    assert before.status == "sprint_failed"
+    with pytest.raises(Refused):
+        apply(store.conn, D0, "T9", edits={"sprint": Sprint(selector="next", board="B")})
+    assert _get(store) == before
+
+
+def test_t9_a_sprint_edit_keeps_the_stored_board_when_the_call_gives_none(
+    store: Store,
+) -> None:
+    build(store, "ready")
+    apply(store.conn, D0, "T9", edits={"sprint": Sprint(selector="next", board="B")})
+    row = apply(store.conn, D0, "T9", edits={"sprint": Sprint(selector="open")}).draft
+    assert row is not None
+    assert row.sprint == Sprint(selector="open", board="B")
 
 
 def test_t9_a_selector_with_a_board_is_a_valid_sprint_edit(store: Store) -> None:

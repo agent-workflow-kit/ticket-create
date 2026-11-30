@@ -206,6 +206,7 @@ class Spec:
     generation: str  # same | plus_one_under_again
     run: Callable[..., Applied]
     outcomes: frozenset[str] = frozenset()
+    resolves_others: bool = False  # also resolves the generation's other unknown attempts
 
 
 # --- input checks -----------------------------------------------------------------------
@@ -560,6 +561,14 @@ def _t9(ctx: _Ctx, *, edits: Mapping[str, object], again: bool = False) -> Appli
             raise ValueError(f"{column!r} is not an editable field")
     if "sprint" in edits:
         _check_sprint_edit(edits["sprint"])
+        if row.sprint.step != "none":
+            # The stored sprint holds the resolved id, name and step that `rest_status` reads.
+            raise Refused(
+                "refused", "attempt_recorded", "the sprint is frozen once its step has started"
+            )
+        edited = edits["sprint"]
+        if isinstance(edited, Sprint) and edited.board is None and row.sprint.board is not None:
+            edits = {**edits, "sprint": replace(edited, board=row.sprint.board)}
     if not edits:
         return Applied(ctx.tid, row.status, row, False)
     # `--again` lifts the freeze: the new generation gets its own site and project.
@@ -796,6 +805,7 @@ def _spec(
     generation: str,
     run: Callable[..., Applied],
     outcomes: set[str] | None = None,
+    resolves_others: bool = False,
 ) -> Spec:
     return Spec(
         tid,
@@ -805,6 +815,7 @@ def _spec(
         generation,
         run,
         frozenset(outcomes or ()),
+        resolves_others,
     )
 
 
@@ -847,6 +858,7 @@ TABLE: Final[dict[str, Spec]] = {
             _SAME,
             _t11,
             {"created", "reused"},
+            True,
         ),
         _spec("T12", {"unknown"}, {"rest_status"}, "resolve_one", _SAME, _fail_attempt, {"failed"}),
         _spec("T13", {"unknown"}, {"rest_status"}, "resolve_one", _SAME, _fail_attempt, {"failed"}),
