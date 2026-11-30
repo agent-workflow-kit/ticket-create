@@ -1,8 +1,41 @@
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 
 import pytest
+
+from .pty_session import DEFAULT_TIMEOUT, PtySession, launch
+
+
+@pytest.fixture
+def pty(tmp_path: Path) -> Iterator[Callable[..., PtySession]]:
+    """``pty(argv, rows=24, cols=80, ...)`` starts a program on a pseudo-terminal.
+
+    Every session started through it is closed at teardown (its process group killed,
+    the leader reaped, the master end closed), whether the test passed, failed or timed out.
+    """
+    sessions: list[PtySession] = []
+
+    def start(
+        argv: list[str],
+        *,
+        rows: int = 24,
+        cols: int = 80,
+        env: Mapping[str, str] | None = None,
+        timeout: float = DEFAULT_TIMEOUT,
+    ) -> PtySession:
+        session = launch(
+            argv, home=tmp_path / "home", rows=rows, cols=cols, env=env, timeout=timeout
+        )
+        sessions.append(session)
+        return session
+
+    try:
+        yield start
+    finally:
+        for session in reversed(sessions):
+            session.close()
 
 
 @pytest.fixture(autouse=True)

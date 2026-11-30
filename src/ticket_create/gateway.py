@@ -22,13 +22,18 @@ Untrusted or agent-generated text must travel in files or ``stdin``, never in
 
 from __future__ import annotations
 
+import errno
+import fcntl
 import json
 import math
 import os
 import re
+import select
 import shutil
 import signal
+import struct
 import subprocess
+import termios
 import threading
 import time
 from collections.abc import Mapping, Sequence
@@ -85,10 +90,11 @@ class SiblingOutputError(ValueError):
     """A sibling tool's output was not the JSON object the caller needs."""
 
 
-# todo(#17): the interactive editor and the review screen (#30) need a program that
-# talks to the human's terminal. Add that entry point here, in the gateway (an
-# inherited-tty call with no pipes), so the no-subprocess-outside-gateway test keeps
-# holding. ``run`` below never gives a child the caller's terminal.
+# todo(#30): the interactive editor and the review screen need a program that talks to
+# the human's own terminal (an inherited-tty call with no pipes). Add that entry point
+# here, in the gateway, so the no-subprocess-outside-gateway test keeps holding.
+# ``run`` below never gives a child the caller's terminal; ``spawn_pty`` (further down)
+# gives a child a pseudo-terminal the caller owns, which is what the test harness uses.
 def run(
     argv: Sequence[str],
     *,
@@ -374,7 +380,187 @@ def _wait_unreaped(pid: int, timeout: float | None) -> bool:
 
 def _kill_group(pid: int) -> None:
     """Kill the process group this module created for ``pid`` (its session leader)."""
+    _signal_group(pid, signal.SIGKILL)
+
+
+def _signal_group(pid: int, sig: int) -> None:
+    """Signal the process group this module created for ``pid`` (its session leader)."""
     try:
-        os.killpg(pid, signal.SIGKILL)
+        os.killpg(pid, sig)
     except (ProcessLookupError, PermissionError):
         pass
+
+
+class PtyStartError(OSError):
+    """:func:`spawn_pty` could not start the program (the message says why)."""
+
+
+class PtyProcess:
+    """A child whose stdin, stdout, stderr and controlling terminal are one pseudo-terminal.
+
+    Made by :func:`spawn_pty`. The child leads its own session and process group, so
+    ``/dev/tty`` in the child is this pseudo-terminal. Every wait is bounded: there is
+    no call that blocks without a timeout. Signals go only to the process group this
+    object created, and only while its leader is unreaped (so the group id cannot have
+    been recycled). :meth:`close` is idempotent, kills that group, reaps the leader and
+    closes the master end; use the object as a context manager so a failing caller
+    cannot leak either.
+    """
+
+    def __init__(self, proc: subprocess.Popen[bytes], master_fd: int) -> None:
+        self._proc = proc
+        self._fd: int | None = master_fd
+        self.pid = proc.pid
+        self.returncode: int | None = None
+
+    def __enter__(self) -> PtyProcess:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    @property
+    def closed(self) -> bool:
+        return self._fd is None
+
+    def _master(self) -> int:
+        if self._fd is None:
+            raise ValueError("the pseudo-terminal is closed")
+        return self._fd
+
+    def read(self, timeout: float) -> bytes:
+        """Up to 64 KiB the child wrote; ``b""`` at the end of output; ``TimeoutError`` if none."""
+        fd = self._master()
+        ready, _, _ = select.select([fd], [], [], max(timeout, 0.0))
+        if not ready:
+            raise TimeoutError(f"no output within {timeout} seconds")
+        try:
+            return os.read(fd, 65536)
+        except BlockingIOError:
+            raise TimeoutError(f"no output within {timeout} seconds") from None
+        except OSError as exc:
+            if exc.errno == errno.EIO:  # Linux: every slave end is closed
+                return b""
+            raise
+
+    def write(self, data: bytes, timeout: float = 5.0) -> None:
+        """Send ``data`` as typed input; ``TimeoutError`` when the line stays full."""
+        fd = self._master()
+        deadline = time.monotonic() + timeout
+        view = memoryview(data)
+        while view:
+            remaining = deadline - time.monotonic()
+            _, writable, _ = select.select([], [fd], [], max(remaining, 0.0))
+            if not writable:
+                raise TimeoutError("the terminal did not accept input in time")
+            try:
+                view = view[os.write(fd, view) :]
+            except BlockingIOError:
+                continue
+
+    def resize(self, rows: int, cols: int) -> None:
+        """Set the window size; the kernel sends SIGWINCH to the child's foreground group."""
+        _set_window_size(self._master(), rows, cols)
+
+    def send_signal(self, sig: int) -> bool:
+        """Signal the child's process group; False when the leader is already reaped."""
+        if self.returncode is not None:
+            return False
+        _signal_group(self.pid, sig)
+        return True
+
+    def wait(self, timeout: float) -> bool:
+        """True once the child has exited (its group is then killed and the leader reaped)."""
+        if self.returncode is not None:
+            return True
+        if _HAS_WAITID:
+            if not _wait_unreaped(self.pid, timeout):
+                return False
+            _kill_group(self.pid)
+            self.returncode = self._proc.wait()
+            return True
+        try:
+            self.returncode = self._proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return False
+        _kill_group(self.pid)
+        return True
+
+    def close(self) -> None:
+        """Kill the group, reap the leader, close the master end; safe to call twice."""
+        if self.returncode is None:
+            _kill_group(self.pid)
+            try:
+                self.returncode = self._proc.wait(timeout=_JOIN_GRACE)
+            except subprocess.TimeoutExpired:
+                pass  # uninterruptible; the caller's test run reports a leaked process
+        if self._fd is not None:
+            fd, self._fd = self._fd, None
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def spawn_pty(
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    rows: int = 24,
+    cols: int = 80,
+    cwd: str | os.PathLike[str] | None = None,
+) -> PtyProcess:
+    """Start ``argv`` (no shell) with a pseudo-terminal of ``rows`` by ``cols`` as its terminal.
+
+    The program lookup, the explicit ``env`` and the ``cwd`` check are those of
+    :func:`run`. The child gets a new session whose controlling terminal is the
+    pseudo-terminal, so its ``/dev/tty`` opens; the caller reads and writes the master
+    end through the returned :class:`PtyProcess`. Raises :class:`PtyStartError` when the
+    program cannot be started.
+    """
+    args = tuple(argv)
+    if not args:
+        raise ValueError("argv must not be empty")
+    if not all(isinstance(a, str) for a in args):
+        raise TypeError("argv must contain only strings")
+    if env is None:
+        raise TypeError("env is required: build an explicit environment (None is not accepted)")
+    early = _start_failure(args, dict(env), cwd)
+    if isinstance(early, GatewayResult):
+        raise PtyStartError(early.stderr)
+    master, slave = os.openpty()
+    try:
+        _set_window_size(master, rows, cols)
+        flags = fcntl.fcntl(master, fcntl.F_GETFL)
+        fcntl.fcntl(master, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+        try:
+            proc = subprocess.Popen(
+                args,
+                executable=early,
+                stdin=slave,
+                stdout=slave,
+                stderr=slave,
+                env=dict(env),
+                cwd=None if cwd is None else Path(cwd),
+                start_new_session=True,
+                preexec_fn=_take_controlling_terminal,  # noqa: PLW1509 (runs after setsid)
+            )
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise PtyStartError(f"{args[0]}: cannot start: {exc}") from exc
+    except BaseException:
+        os.close(master)
+        raise
+    finally:
+        os.close(slave)
+    return PtyProcess(proc, master)
+
+
+def _take_controlling_terminal() -> None:
+    """In the child, after ``setsid``: make descriptor 0 (the pseudo-terminal) its terminal."""
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+
+def _set_window_size(fd: int, rows: int, cols: int) -> None:
+    if not (0 < rows < 65536 and 0 < cols < 65536):
+        raise ValueError("rows and cols must be between 1 and 65535")
+    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
