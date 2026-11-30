@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from ticket_create import gateway, lease
+from ticket_create import drafts, gateway, lease
 from ticket_create.lease import (
     RENEW_INTERVAL_SECONDS,
     TTL_SECONDS,
@@ -26,7 +26,7 @@ from ticket_create.lease import (
 from ticket_create.state import MIGRATIONS, StateError, Store, ensure_state_dir, open_store
 
 V1_FIXTURE = Path(__file__).parent / "fixtures" / "state-v1.sql"
-V2_FIXTURE = Path(__file__).parent / "fixtures" / "state-v2.sql"
+V3_FIXTURE = Path(__file__).parent / "fixtures" / "state-v3.sql"
 T0_WALL = 1_800_000_000.0
 
 
@@ -163,13 +163,13 @@ def normalized_schema(path: Path) -> dict[str, str]:
         conn.close()
 
 
-def test_frozen_v2_fixture_has_the_same_schema_as_the_migrations_and_opens(
+def test_frozen_v3_fixture_has_the_same_schema_as_the_migrations_and_opens(
     tmp_path: Path,
 ) -> None:
     env = env_for(tmp_path)
     paths = ensure_state_dir(env)
     conn = sqlite3.connect(paths.db, isolation_level=None)
-    conn.executescript(V2_FIXTURE.read_text())
+    conn.executescript(V3_FIXTURE.read_text())
     conn.close()
     fixture_schema = normalized_schema(paths.db)
     fresh_env = env_for(tmp_path / "fresh")
@@ -182,7 +182,7 @@ def test_frozen_v2_fixture_has_the_same_schema_as_the_migrations_and_opens(
         assert rows == [("old-1", 4242)]
 
 
-def test_a_v1_database_with_rows_is_upgraded_through_migration_2(tmp_path: Path) -> None:
+def test_a_v1_database_with_rows_is_upgraded_through_migrations_2_and_3(tmp_path: Path) -> None:
     env = env_for(tmp_path)
     paths = ensure_state_dir(env)
     conn = sqlite3.connect(paths.db, isolation_level=None)
@@ -201,6 +201,22 @@ def test_a_v1_database_with_rows_is_upgraded_through_migration_2(tmp_path: Path)
     with open_store(fresh_env) as fresh:
         fresh_schema = normalized_schema(fresh.paths.db)
     assert normalized_schema(paths.db) == fresh_schema
+
+
+def test_a_v2_database_with_rows_gains_the_lease_table_in_migration_3(tmp_path: Path) -> None:
+    env = env_for(tmp_path)
+    with open_store(env, migrations=MIGRATIONS[:2]) as old:
+        assert old.version == 2
+        insert_draft(old.conn, "kept")
+        assert not old.conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'lease'").fetchone()
+    with open_store(env) as store:
+        assert store.version == 3 == len(MIGRATIONS)
+        assert store.conn.execute("SELECT draft_id FROM drafts").fetchall() == [("kept",)]
+        assert store.conn.execute("SELECT count(*) FROM lease").fetchone()[0] == 0
+        paths = store.paths
+        upgraded = normalized_schema(paths.db)
+    with open_store(env_for(tmp_path / "fresh")) as fresh:
+        assert upgraded == normalized_schema(fresh.paths.db)
 
 
 # --- contention -------------------------------------------------------------------
@@ -1223,3 +1239,41 @@ def test_release_wakes_the_waiters_and_they_answer_false(setup: Setup) -> None:
     assert not any(t.is_alive() for t in threads)
     assert time.monotonic() - started < 10
     assert answers == {"renewals": False, "lost": False}
+
+
+# --- drafts under the lease transaction ---------------------------------------------------
+
+DRAFT_ID = "a" * 32
+
+
+def test_update_draft_commits_inside_a_lease_transaction(setup: Setup) -> None:
+    store = setup.store()
+    insert_draft(store.conn, DRAFT_ID)
+    got = setup.acquire(store)
+    with got.transaction(store.conn):
+        assert drafts.update_draft(
+            store.conn, DRAFT_ID, {"title": "New"}, expect={"status": "ready"}, now="later"
+        )
+    assert store.conn.execute("SELECT title, updated_at FROM drafts").fetchone() == ("New", "later")
+    assert not store.conn.in_transaction
+
+
+def test_update_draft_is_not_applied_when_the_lease_was_taken_over(setup: Setup) -> None:
+    a, b = setup.store(), setup.store()
+    insert_draft(a.conn, DRAFT_ID)
+    old = setup.acquire(a)
+    setup.procs.table[HOLDER_A[0]] = None
+    setup.acquire(b, holder=HOLDER_B)
+    with pytest.raises(LeaseLost), old.transaction(a.conn):
+        drafts.update_draft(a.conn, DRAFT_ID, {"title": "Stale"})
+    assert a.conn.execute("SELECT title FROM drafts").fetchone() == (None,)
+
+
+def test_update_draft_rolls_back_with_the_lease_transaction_on_an_error(setup: Setup) -> None:
+    store = setup.store()
+    insert_draft(store.conn, DRAFT_ID)
+    got = setup.acquire(store)
+    with pytest.raises(ZeroDivisionError), got.transaction(store.conn):
+        drafts.update_draft(store.conn, DRAFT_ID, {"title": "Half"})
+        raise ZeroDivisionError
+    assert store.conn.execute("SELECT title FROM drafts").fetchone() == (None,)
