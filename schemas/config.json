@@ -436,8 +436,8 @@
     },
     "type_name": {
       "type": "string",
-      "pattern": "^[\\p{L}\\p{N}][\\p{L}\\p{N} _.()&/+-]{0,62}[\\p{L}\\p{N}_.()&/+-]$|^[\\p{L}\\p{N}]$",
-      "description": "Full match."
+      "pattern": "^(?:[^\\W_]|[^\\W_](?:[^\\W_]|[ _.()&/+-]){0,62}(?:[^\\W_]|[_.()&/+-]))$",
+      "description": "Full match. The pattern is exact only under Python's re; it is ASCII only in ECMA and other engines, so the code (slot.valid_type_name) is authoritative."
     },
     "skill_name": {
       "type": "string",

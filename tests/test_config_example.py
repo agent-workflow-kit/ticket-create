@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 import yaml
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import Draft202012Validator
 
 from ticket_create.config import VALIDATORS, ConfigError, load_config
 
@@ -46,9 +46,7 @@ def _schema() -> dict[str, Any]:
 
 
 def test_config_schema_is_a_valid_draft_2020_12_schema() -> None:
-    # The default format checker would compile every pattern with Python's re, which cannot
-    # read the \p{L} classes (ECMA 262), so check the structure only.
-    Draft202012Validator.check_schema(_schema(), format_checker=FormatChecker(formats=()))
+    Draft202012Validator.check_schema(_schema())
 
 
 def _def_validator(name: str) -> Draft202012Validator:

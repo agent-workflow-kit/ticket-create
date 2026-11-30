@@ -414,3 +414,13 @@ def test_many_short_lines_are_bounded() -> None:
     t0 = time.monotonic()
     assert sanitize(text, cut_lines=True) == text
     assert time.monotonic() - t0 < 5
+
+
+def test_mark_run_too_long_matches_the_cap() -> None:
+    from ticket_create.sanitize import mark_run_too_long
+
+    assert not mark_run_too_long("a" + "́" * COMBINING_RUN_CAP)
+    assert mark_run_too_long("a" + "́" * (COMBINING_RUN_CAP + 1))
+    assert not mark_run_too_long(("a" + "́" * COMBINING_RUN_CAP) * 3)
+    assert not mark_run_too_long("́" * COMBINING_RUN_CAP + "\t" + "́" * COMBINING_RUN_CAP)
+    assert sanitize("a" + "́" * (COMBINING_RUN_CAP + 1)) != "a" + "́" * (COMBINING_RUN_CAP + 1)
