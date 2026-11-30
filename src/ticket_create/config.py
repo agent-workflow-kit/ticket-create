@@ -728,6 +728,11 @@ class LoadedConfig:
     _env: Mapping[str, Any] = field(repr=False)
     _flags: Mapping[str, Any] = field(repr=False)
 
+    @property
+    def repo_ids(self) -> tuple[str, ...]:
+        """The ids of the ``repos.<id>`` overrides, in file order."""
+        return tuple(self._repos)
+
     def resolve(self, repo: str | None = None) -> Config:
         """Defaults < global config < environment < ``repos.<repo>`` < flags."""
         v: dict[str, Any] = dict(DEFAULTS)

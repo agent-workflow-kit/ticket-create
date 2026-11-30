@@ -137,7 +137,7 @@ def test_offline_validate_with_both_tools_is_valid(s: Setup) -> None:
     assert code == 0 and err == ""
     assert_valid(doc)
     assert doc["valid"] is True and doc["probe"] is False
-    assert names(doc) == ["config", "siblings"]
+    assert names(doc) == ["config", "siblings", "skill", "templates"]
     assert all(c["ok"] and c["code"] is None for c in doc["checks"])
     assert doc["profile_denies"] == []
 
@@ -421,7 +421,9 @@ def test_probe_runs_ticketctl_validate_and_lists_only_the_kind_check_as_skipped(
     s.tools()
     code, doc, _, _ = s.run("--probe")
     assert code == 0 and doc["valid"] is True
-    assert names(doc) == ["config", "siblings", "ticketctl", "versions", "kind_check"]
+    assert names(doc) == [
+        "config", "siblings", "skill", "templates", "ticketctl", "versions", "kind_check",
+    ]  # fmt: skip
     by = {c["name"]: c for c in doc["checks"]}
     assert by["ticketctl"] == {"name": "ticketctl", "ok": True, "code": None}
     assert by["kind_check"] == {"name": "kind_check", "ok": True, "code": None, "skipped": True}
@@ -449,7 +451,7 @@ def check_of(doc: dict[str, Any], name: str) -> dict[str, Any]:
 def test_probe_problems_are_data_with_exit_0(s: Setup) -> None:
     s.tools(probe=load_sample("ticketctl", "validate-probe"))
     code, doc, _, _ = s.run("--probe")
-    assert code == 0 and doc["valid"] is True
+    assert code == 0 and doc["valid"] is False  # a failed check makes valid false
     assert check_of(doc, "ticketctl") == {
         "name": "ticketctl",
         "ok": False,
@@ -474,7 +476,7 @@ def test_a_failed_probe_call_is_data_with_the_lower_code(s: Setup) -> None:
     }
     s.tools(probe=error, probe_exit=12)
     code, doc, text, _ = s.run("--probe")
-    assert code == 0 and doc["valid"] is True
+    assert code == 0 and doc["valid"] is False
     assert check_of(doc, "ticketctl") == {"name": "ticketctl", "ok": False, "code": "auth_required"}
     assert "token variable unset" not in text
     assert_valid(doc)
@@ -502,6 +504,142 @@ def test_a_missing_sibling_skips_the_ticketctl_probe(s: Setup) -> None:
     assert code == 12
     assert check_of(doc, "ticketctl").get("skipped") is True
     assert probe_calls(s) == []
+
+
+# --- skill and templates (#20) ----------------------------------------------------------
+
+
+def make_plugin(root: Path, name: str, skill: str) -> Path:
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": name}))
+    (root / "skills" / skill).mkdir(parents=True)
+    (root / "skills" / skill / "SKILL.md").write_text("x")
+    return root
+
+
+def checks_of(doc: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {c["name"]: c for c in doc["checks"]}
+
+
+def test_the_default_skill_is_found_in_the_bundled_plugin(s: Setup) -> None:
+    s.tools()
+    code, doc, _, _ = s.run()
+    assert code == 0 and doc["valid"] is True
+    assert checks_of(doc)["skill"] == {"name": "skill", "ok": True, "code": None}
+    assert checks_of(doc)["templates"] == {"name": "templates", "ok": True, "code": None}
+    assert_valid(doc)
+
+
+def test_a_skill_in_a_configured_plugin_dir_is_found(s: Setup) -> None:
+    s.tools()
+    plugin = make_plugin(s.tmp / "acme-dir", "acme", "draft")
+    code, doc, _, _ = s.run(
+        config=f"skill: acme:draft\nplugin_dirs: [{plugin}]\ncredential_env: [T]\n"
+    )
+    assert code == 0 and doc["valid"] is True
+    assert checks_of(doc)["skill"]["ok"] is True
+
+
+def test_a_missing_skill_is_data_with_exit_0_and_the_code(s: Setup) -> None:
+    s.tools()
+    code, doc, _, _ = s.run(config="skill: acme:nope\ncredential_env: [T]\n")
+    assert code == 0 and doc["valid"] is False
+    assert checks_of(doc)["skill"] == {"name": "skill", "ok": False, "code": "skill_not_found"}
+    assert_valid(doc)
+
+
+def test_a_bare_skill_name_warns_and_passes(s: Setup) -> None:
+    s.tools()
+    code, doc, _, _ = s.run(config="skill: draft\ncredential_env: [T]\n")
+    assert code == 0 and doc["valid"] is True
+    assert checks_of(doc)["skill"]["ok"] is True
+    assert "skill_unchecked" in codes(doc)
+    assert_valid(doc)
+
+
+def test_a_bad_template_is_data_with_the_code(s: Setup) -> None:
+    s.tools()
+    good = s.tmp / "good.md"
+    good.write_text("x")
+    bad = s.tmp / "bad name.md"
+    bad.write_text("x")
+    code, doc, _, _ = s.run(
+        config=f"templates:\n  Bug: {good}\n  Task: {json.dumps(str(bad))}\ncredential_env: [T]\n"
+    )
+    assert code == 0 and doc["valid"] is False
+    assert checks_of(doc)["templates"] == {
+        "name": "templates", "ok": False, "code": "template_invalid",
+    }  # fmt: skip
+    assert checks_of(doc)["skill"]["ok"] is True
+    assert_valid(doc)
+
+
+def test_a_missing_template_file_fails_the_templates_check(s: Setup) -> None:
+    s.tools()
+    code, doc, _, _ = s.run(
+        config=f"templates:\n  default: {s.tmp / 'gone.md'}\ncredential_env: [T]\n"
+    )
+    assert code == 0 and checks_of(doc)["templates"]["ok"] is False
+
+
+def test_skill_and_template_checks_read_no_template_content(s: Setup) -> None:
+    s.tools()
+    big = s.tmp / "big.md"
+    big.write_bytes(b"\xff" * 600_000)
+    code, doc, _, _ = s.run(config=f"templates:\n  default: {big}\ncredential_env: [T]\n")
+    assert code == 0 and checks_of(doc)["templates"]["ok"] is True
+
+
+def test_a_repo_override_with_a_missing_skill_fails_the_skill_check(s: Setup) -> None:
+    s.tools()
+    code, doc, _, _ = s.run(
+        config="credential_env: [T]\nrepos:\n  example.com/a/b:\n    skill: acme:nope\n"
+    )
+    assert code == 0 and doc["valid"] is False
+    assert checks_of(doc)["skill"] == {"name": "skill", "ok": False, "code": "skill_not_found"}
+    assert_valid(doc)
+
+
+def test_a_repo_override_plugin_dir_can_supply_the_skill(s: Setup) -> None:
+    s.tools()
+    plugin = make_plugin(s.tmp / "acme-dir", "acme", "draft")
+    code, doc, _, _ = s.run(
+        config=f"credential_env: [T]\nrepos:\n  example.com/a/b:\n    skill: acme:draft\n"
+        f"    plugin_dirs: [{plugin}]\n"
+    )
+    assert code == 0 and doc["valid"] is True
+
+
+def test_a_repo_override_with_a_missing_template_fails_the_templates_check(s: Setup) -> None:
+    s.tools()
+    gone = s.tmp / "gone.md"
+    code, doc, _, _ = s.run(
+        config=f"credential_env: [T]\nrepos:\n  example.com/a/b:\n    templates:\n"
+        f"      Bug: {gone}\n"
+    )
+    assert code == 0 and doc["valid"] is False
+    assert checks_of(doc)["templates"] == {
+        "name": "templates", "ok": False, "code": "template_invalid",
+    }  # fmt: skip
+
+
+def test_text_output_names_the_bad_templates_and_the_searched_directories(
+    s: Setup, capsys: pytest.CaptureFixture[str]
+) -> None:
+    s.tools()
+    bad = s.tmp / "bad name.md"
+    bad.write_text("x")
+    gone = s.tmp / "gone.md"
+    cfg = s.config(
+        f"skill: acme:nope\ncredential_env: [T]\ntemplates:\n  Bug: {gone}\n"
+        f"  Task: {json.dumps(str(bad))}\n"
+    )
+    env = {"PATH": str(s.bin), "HOME": str(s.tmp), "XDG_CONFIG_HOME": str(s.config_home)}
+    code = main(["validate", "--config", str(cfg)], env=env, human_present=lambda: True)
+    out = capsys.readouterr().out
+    assert code == 0
+    assert "templates.Bug: missing" in out and "templates.Task: bad_base_name" in out
+    assert "skill: failed" in out and "searched" in out
 
 
 # --- config: exit 2 ----------------------------------------------------------------
