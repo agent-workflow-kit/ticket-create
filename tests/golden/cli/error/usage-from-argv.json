@@ -1,0 +1,11 @@
+{
+  "error": {
+    "code": "usage",
+    "message": "argument --limit: must be a number from 1 to 500",
+    "reason": "invalid_argument",
+    "retryable": false,
+    "outcome_unknown": false,
+    "draft_id": null,
+    "details": {}
+  }
+}

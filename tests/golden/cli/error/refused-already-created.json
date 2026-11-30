@@ -1,0 +1,13 @@
+{
+  "error": {
+    "code": "refused",
+    "message": "the draft is already created",
+    "reason": "already_created",
+    "retryable": false,
+    "outcome_unknown": false,
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "details": {
+      "existing_key": "PROJ-12"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "tool": "ticket-create",
+  "hook": "post-draft",
+  "object_type": "draft",
+  "object_id": "0123456789abcdef0123456789abcdef",
+  "origin": "headless",
+  "status": "ready",
+  "failure": null,
+  "outcome": "done",
+  "site": "site-a",
+  "project": "PROJ",
+  "type": "Bug",
+  "sizes": {
+    "title": 31,
+    "body": 1204
+  },
+  "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "event_id": "ev-abcdefghijklmnop",
+  "reads_third_party": false,
+  "tainted": false
+}

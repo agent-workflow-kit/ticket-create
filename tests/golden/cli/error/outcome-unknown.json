@@ -1,0 +1,14 @@
+{
+  "error": {
+    "code": "outcome_unknown",
+    "message": "the connection dropped after the request was sent",
+    "reason": null,
+    "retryable": true,
+    "outcome_unknown": true,
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "details": {
+      "key": "PROJ-13",
+      "step": "create"
+    }
+  }
+}

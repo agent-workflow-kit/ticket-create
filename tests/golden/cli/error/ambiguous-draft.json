@@ -1,0 +1,16 @@
+{
+  "error": {
+    "code": "ambiguous_draft",
+    "message": "the draft id prefix matches several drafts",
+    "reason": null,
+    "retryable": false,
+    "outcome_unknown": false,
+    "draft_id": null,
+    "details": {
+      "candidates": [
+        "0123456789abcdef0123456789abcdef",
+        "0123456789abcdefffffffffffffffff"
+      ]
+    }
+  }
+}

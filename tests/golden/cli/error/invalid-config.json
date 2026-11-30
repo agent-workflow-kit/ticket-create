@@ -1,0 +1,13 @@
+{
+  "error": {
+    "code": "invalid_config",
+    "message": "timeout: not a duration",
+    "reason": "invalid_config",
+    "retryable": false,
+    "outcome_unknown": false,
+    "draft_id": null,
+    "details": {
+      "config_key": "timeout"
+    }
+  }
+}
