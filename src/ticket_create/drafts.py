@@ -752,8 +752,8 @@ def _column_value(column: str, value: object) -> object:
             return _check_ticket_key(text, column)
         if column == "parent":
             return _check_pattern(text, PARENT_KEY_RE, column)
-        if column == "title" and text is not None and len(text) > TITLE_MAX:
-            raise ValueError(f"a title is at most {TITLE_MAX} characters")
+        if column == "title" and text is not None and not 1 <= len(text) <= TITLE_MAX:
+            raise ValueError(f"a title is 1 to {TITLE_MAX} characters")
         return text
     if column == "generation":
         return _check_generation(value)

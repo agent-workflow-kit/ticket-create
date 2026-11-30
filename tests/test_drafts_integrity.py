@@ -303,6 +303,7 @@ REFUSED_CHANGES: list[tuple[str, dict[str, object]]] = [
     ("sprint id", {"sprint": Sprint("open", "x1", None, None, "none")}),
     ("project", {"project": "lower"}),
     ("title too long", {"title": "t" * 256}),
+    ("title empty", {"title": ""}),
     (
         "warnings too many",
         {"warnings": tuple(DraftWarning("fixed_field_changed", "type", "x") for _ in range(21))},

@@ -302,7 +302,7 @@ HOSTILE_TEXTS = [
 @pytest.mark.parametrize("text", HOSTILE_TEXTS)
 def test_text_fields_round_trip_exactly(store: Store, text: str) -> None:
     make(store)
-    title = text[:255]  # the schema caps a title at 255 characters
+    title = text[:255] or "t"  # the schema takes a title of 1 to 255 characters
     changes = {"title": title, "body_md": text, "notes": text, "assignee": text}
     assert update_draft(store.conn, D0, changes, now=LATER)
     got = get_draft(store.conn, D0)
@@ -312,9 +312,9 @@ def test_text_fields_round_trip_exactly(store: Store, text: str) -> None:
 
 def test_an_empty_string_is_not_null(store: Store) -> None:
     make(store)
-    update_draft(store.conn, D0, {"title": "", "body_md": ""}, now=LATER)
+    update_draft(store.conn, D0, {"notes": "", "body_md": ""}, now=LATER)
     got = get_draft(store.conn, D0)
-    assert got is not None and (got.title, got.body_md) == ("", "")
+    assert got is not None and (got.notes, got.body_md) == ("", "")
 
 
 def test_text_that_is_not_valid_unicode_is_refused_not_stored(store: Store) -> None:
