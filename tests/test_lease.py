@@ -10,6 +10,7 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -109,10 +110,14 @@ def setup(tmp_path: Path) -> Iterator[Setup]:
         store.close()
 
 
-def row(store: Store, draft_id: str = "d1") -> tuple[object, ...] | None:
-    return store.conn.execute(
-        "SELECT pid, start_time, token, expires_at FROM lease WHERE draft_id = ?", (draft_id,)
-    ).fetchone()
+def row(store: Store, draft_id: str = "d1") -> tuple[Any, ...]:
+    """The lease row, or an empty tuple."""
+    return (
+        store.conn.execute(
+            "SELECT pid, start_time, token, expires_at FROM lease WHERE draft_id = ?", (draft_id,)
+        ).fetchone()
+        or ()
+    )
 
 
 def insert_draft(conn: sqlite3.Connection, draft_id: str) -> None:
@@ -166,7 +171,7 @@ def test_frozen_v2_fixture_has_the_same_lease_schema_and_opens(tmp_path: Path) -
 def test_acquire_writes_holder_token_and_expiry(setup: Setup) -> None:
     store = setup.store()
     got = setup.acquire(store)
-    pid, start, token, expires = row(store)  # type: ignore[misc]
+    pid, start, token, expires = row(store)
     assert (pid, start) == HOLDER_A
     assert re.fullmatch(r"[0-9a-f]{32}", token)
     assert token == got.token
@@ -182,7 +187,7 @@ def test_a_second_holder_is_refused_with_exit_12_locked(setup: Setup) -> None:
         setup.acquire(b, holder=HOLDER_B)
     err = info.value
     assert (err.code, err.exit_code, err.reason) == ("unavailable", 12, "locked")
-    assert row(b)[2] != ""  # type: ignore[index]
+    assert row(b)[2] != ""
     assert ("acquired", "d1") in setup.events and len(setup.events) == 1
 
 
@@ -199,14 +204,14 @@ def test_different_drafts_do_not_interact(setup: Setup) -> None:
     second = setup.acquire(b, "d2", holder=HOLDER_B)
     assert first.token != second.token
     first.release(a.conn)
-    assert row(b, "d2") is not None
+    assert row(b, "d2") != ()
 
 
 def test_each_acquisition_has_a_new_token(setup: Setup) -> None:
     store = setup.store()
     first = setup.acquire(store)
     assert first.release(store.conn) is True
-    assert row(store) is None
+    assert row(store) == ()
     second = setup.acquire(store)
     assert first.token != second.token
 
@@ -215,7 +220,7 @@ def test_hostile_draft_ids_are_data_not_sql(setup: Setup) -> None:
     store = setup.store()
     hostile = "x'); DROP TABLE lease; --\u0000\U0001f600"
     got = setup.acquire(store, hostile)
-    assert row(store, hostile) is not None
+    assert row(store, hostile) != ()
     got.release(store.conn)
 
 
@@ -230,7 +235,7 @@ def test_release_removes_only_its_own_row(setup: Setup) -> None:
     setup.clock.advance(TTL_SECONDS * 3)
     new = setup.acquire(b, holder=HOLDER_B)
     assert old.release(a.conn) is False
-    assert row(b)[2] == new.token  # type: ignore[index]
+    assert row(b)[2] == new.token
     assert ("released", "d1") not in setup.events
 
 
@@ -251,7 +256,7 @@ def test_a_dead_holder_is_taken_over_at_once(setup: Setup) -> None:
     setup.procs.table[HOLDER_A[0]] = None
     new = setup.acquire(b, holder=HOLDER_B)
     assert new.token != old.token
-    assert (row(b)[0], row(b)[1]) == HOLDER_B  # type: ignore[index]
+    assert (row(b)[0], row(b)[1]) == HOLDER_B
     assert new.took_over is True and old.took_over is False
     assert setup.events == [("acquired", "d1"), ("taken_over", "d1")]
 
@@ -335,7 +340,7 @@ def test_losing_a_takeover_race_is_contention_not_a_double_holder(
     monkeypatch.setattr(setup.procs, "start_time", probe)
     with pytest.raises(LeaseHeld):
         setup.acquire(b, holder=HOLDER_B)
-    assert row(b)[2] == winner[0].token  # type: ignore[index]
+    assert row(b)[2] == winner[0].token
 
 
 # --- the token check --------------------------------------------------------------
@@ -370,7 +375,11 @@ def test_transaction_refuses_and_changes_nothing_after_a_takeover(setup: Setup) 
         entered = True
         insert_draft(a.conn, "d1")
     assert not entered
-    assert (info.value.code, info.value.exit_code, info.value.reason) == ("unavailable", 12, "locked")
+    assert (info.value.code, info.value.exit_code, info.value.reason) == (
+        "unavailable",
+        12,
+        "locked",
+    )
     assert a.conn.execute("SELECT count(*) FROM drafts").fetchone()[0] == 0
     assert not a.conn.in_transaction
     assert old.lost is True
@@ -436,7 +445,7 @@ def test_fresh_transaction_refuses_when_the_last_renewal_is_too_old(setup: Setup
     setup.clock.advance(TTL_SECONDS + 1)
     with pytest.raises(LeaseLost), got.transaction(store.conn, fresh=True):
         pytest.fail("the body must not run")
-    assert row(store) is not None  # the row is still ours; only the caller stops
+    assert row(store) != ()  # the row is still ours; only the caller stops
 
 
 def test_a_renewal_makes_the_lease_fresh_again(setup: Setup) -> None:
@@ -446,7 +455,7 @@ def test_a_renewal_makes_the_lease_fresh_again(setup: Setup) -> None:
     got.renew(store.conn)
     setup.clock.advance(TTL_SECONDS - 1)
     got.check_fresh()
-    assert row(store)[3] == T0_WALL + (TTL_SECONDS - 1) + TTL_SECONDS  # type: ignore[index]
+    assert row(store)[3] == T0_WALL + (TTL_SECONDS - 1) + TTL_SECONDS
 
 
 def test_a_suspend_is_seen_through_the_wall_clock(setup: Setup) -> None:
@@ -484,7 +493,7 @@ def test_takeover_after_a_suspend_leaves_the_old_holder_unable_to_write(setup: S
     with new.transaction(b.conn):
         b.conn.execute("UPDATE drafts SET title = 'new' WHERE draft_id = 'd1'")
     assert b.conn.execute("SELECT title FROM drafts").fetchone()[0] == "new"
-    assert row(b)[2] == new.token  # type: ignore[index]
+    assert row(b)[2] == new.token
 
 
 def test_the_old_token_cannot_be_replayed_by_a_fresh_lease_object(setup: Setup) -> None:
@@ -511,7 +520,9 @@ def test_renewal_extends_the_expiry_and_keeps_the_lease_over_a_long_wait(setup: 
             got.check_fresh()
         with pytest.raises(LeaseHeld):
             setup.acquire(b, holder=HOLDER_B)
-        assert row(a)[3] == pytest.approx(setup.clock.wall + TTL_SECONDS, abs=RENEW_INTERVAL_SECONDS + 1)  # type: ignore[index]
+        assert row(a)[3] == pytest.approx(
+            setup.clock.wall + TTL_SECONDS, abs=RENEW_INTERVAL_SECONDS + 1
+        )
     assert got.lost is False
 
 

@@ -61,7 +61,7 @@ from pathlib import Path
 from typing import Protocol
 
 from . import gateway
-from .state import Store, StateError, _busy, _internal, _is_busy
+from .state import StateError, Store, _busy, _internal, _is_busy
 
 __all__ = [
     "RENEW_INTERVAL_SECONDS",
@@ -272,13 +272,8 @@ def acquire(
         ).fetchone()
         token = secrets.token_hex(16)
         took_over = found is not None
-        if found is not None:
-            pid, start, old_token, expires_at = found
-            expired = clock.time() > expires_at + TTL_SECONDS
-            if not (expired or _holder_dead(pid, start, processes)):
-                raise LeaseHeld("the draft's lease is held by another process")
-        mono, wall = clock.monotonic(), clock.time()
         if found is None:
+            mono, wall = clock.monotonic(), clock.time()
             changed = _write(
                 conn,
                 "INSERT INTO lease (draft_id, pid, start_time, token, expires_at) "
@@ -286,6 +281,11 @@ def acquire(
                 (draft_id, me.pid, me.start_time, token, wall + TTL_SECONDS),
             )
         else:
+            pid, start, old_token, expires_at = found
+            expired = clock.time() > expires_at + TTL_SECONDS
+            if not (expired or _holder_dead(pid, start, processes)):
+                raise LeaseHeld("the draft's lease is held by another process")
+            mono, wall = clock.monotonic(), clock.time()
             changed = _write(
                 conn,
                 "UPDATE lease SET pid = ?, start_time = ?, token = ?, expires_at = ? "
