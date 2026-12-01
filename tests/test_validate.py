@@ -139,7 +139,7 @@ def test_offline_validate_with_both_tools_is_valid(s: Setup) -> None:
     assert doc["valid"] is True and doc["probe"] is False
     assert names(doc) == ["config", "siblings", "skill", "templates"]
     assert all(c["ok"] and c["code"] is None for c in doc["checks"])
-    assert doc["profile_denies"] == []
+    assert validate.missing_denies(doc["profile_denies"]) == []
 
 
 def test_offline_validate_runs_no_version_comparison(s: Setup) -> None:
@@ -268,6 +268,27 @@ def test_no_profile_warning_when_the_bundled_profile_is_used(s: Setup) -> None:
     s.tools()
     _, doc, _, _ = s.run()
     assert "profile_missing_deny" not in codes(doc)
+
+
+def test_the_bundled_profile_denies_are_listed_when_none_is_replaced(s: Setup) -> None:
+    s.tools()
+    _, doc, _, _ = s.run()
+    assert_valid(doc)
+    assert validate.missing_denies(doc["profile_denies"]) == []
+    assert "mcp__*" in doc["profile_denies"]
+    assert "Bash(ticketctl:*)" in doc["profile_denies"]
+
+
+def test_a_missing_bundled_profile_warns_instead_of_listing(
+    s: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ticket_create import resolve
+
+    s.tools()
+    monkeypatch.setattr(resolve, "bundled_plugin_dir", lambda: None)
+    _, doc, _, _ = s.run()
+    assert doc["profile_denies"] == []
+    assert "profile_missing_deny" in codes(doc)
 
 
 @pytest.mark.parametrize(

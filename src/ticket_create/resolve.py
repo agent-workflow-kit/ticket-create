@@ -237,6 +237,26 @@ def bundled_plugin_dir() -> Path | None:
     return None
 
 
+PROFILE_NAME = "permission-profile.json"
+
+
+def bundled_profile_path() -> Path | None:
+    """The permission profile shipped inside the bundled plugin directory, or ``None`` when
+    there is no bundled plugin or the profile file is missing."""
+    bundled = bundled_plugin_dir()
+    if bundled is None:
+        return None
+    path = bundled / PROFILE_NAME
+    return path if path.is_file() else None
+
+
+def permission_profile(config: Config) -> Path | None:
+    """The profile a draft session uses: the configured file, else the bundled one."""
+    if config.permission_profile is not None:
+        return config.permission_profile
+    return bundled_profile_path()
+
+
 def plugin_dirs(config: Config) -> list[Path]:
     """The directories the preflight searches and the launch passes: bundled first, then config."""
     bundled = bundled_plugin_dir()

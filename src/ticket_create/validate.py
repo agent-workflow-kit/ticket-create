@@ -146,20 +146,21 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
         warnings.append({"code": "credential_env_empty", "message": CREDENTIAL_ENV_EMPTY})
 
     denies: list[str] = []
-    if config.permission_profile is not None:
-        # TODO(#24): list the bundled profile's denies when no profile is replaced.
-        denies, problem = read_denies(str(config.permission_profile))
-        missing = missing_denies(denies)
-        if missing:
-            why = f" ({problem})" if problem else ""
-            warnings.append(
-                {
-                    "code": "profile_missing_deny",
-                    "message": "permission_profile has no deny rule for: "
-                    + ", ".join(missing)
-                    + why,
-                }
-            )
+    # The replaced profile, else the bundled one (a missing bundled file reads as no denies).
+    profile_path = resolve.permission_profile(config)
+    if profile_path is None:
+        denies, problem = [], "the bundled profile is missing"
+    else:
+        denies, problem = read_denies(str(profile_path))
+    missing = missing_denies(denies)
+    if missing:
+        why = f" ({problem})" if problem else ""
+        warnings.append(
+            {
+                "code": "profile_missing_deny",
+                "message": "permission_profile has no deny rule for: " + ", ".join(missing) + why,
+            }
+        )
 
     found = siblings.check_siblings(ctx.env, versions=probe)
     error = siblings.first_error(found)
