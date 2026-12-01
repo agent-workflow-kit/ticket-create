@@ -11,7 +11,7 @@ Public API:
     MAX_OUTPUT, MAX_REASON                                     the bounds on hook output
 
 ``HookRunner`` is the seam of every command that fires a hook: ``draft`` (``pre-draft`` and
-``post-draft``, issue #28) and ``create`` (``post-create``, ``TODO(#36)``: the finish step calls
+``post-draft``, issue #28) and ``create`` (``post-create``: ``CreateCall.finish`` calls
 ``runner.post("post-create", draft_id, fields)`` exactly once). ``create`` has no ``pre-`` hook of
 its own (D-12).
 

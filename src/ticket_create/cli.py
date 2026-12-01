@@ -350,9 +350,12 @@ def main(
     except SignalExit as sig:  # Ctrl-C at a prompt, SIGHUP, SIGTERM: nothing is printed
         return sig.code  # 130, 129 or 143 after the command's own cleanup
     except KeyboardInterrupt:
-        return EXIT_SIGINT  # TODO(#36): signal handling and the exit-code rule of create
+        return EXIT_SIGINT  # a Ctrl-C where no command handler was installed yet
     except Exception as exc:
         return _report_error(internal_error(exc), ctx, ctx.json if ctx else wants_json, result_file)
+    finally:
+        if ctx is not None:
+            ctx.finalize()  # create: the signal deferral ends only after the output is written
 
 
 if __name__ == "__main__":  # pragma: no cover

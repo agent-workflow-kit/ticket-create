@@ -759,14 +759,14 @@ def test_a_signal_during_the_cleanup_is_deferred_until_the_cleanup_is_done(
     env.seed()
     env.plan()
     monkeypatch.setattr("ticket_create.create.open_tty", _devnull_tty)
-    close = Review.close
+    close = Review.delete_workdir
 
     def interrupted(self: Review) -> None:
         signal.raise_signal(signal.SIGTERM)  # arrives while the work directory is still there
         assert self.workdir is not None and self.workdir.path.exists()
         close(self)
 
-    monkeypatch.setattr(Review, "close", interrupted)
+    monkeypatch.setattr(Review, "delete_workdir", interrupted)
 
     def interactive(self: Review, tty: Tty) -> Cancelled:
         return Cancelled(self.plan())
