@@ -581,6 +581,7 @@ def test_an_editor_abort_keeps_the_draft_and_returns_to_the_screen(
     s.expect_unhandled = True  # the "die" editor leaves odd terminal modes behind
     s.line("e")
     s.wait_for("edit abandoned")
+    assert "<U+" not in s.screen  # no control character is shown as a marker
     s.send(ENTER)
     back_on_screen(s, "edit abandoned")
     s.line("n")

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -87,9 +88,9 @@ def test_a_changed_value_is_an_edit_and_lands_in_the_copy(
     got = applied(stored, **{flag: value})
     assert got.edits == {column: value}
     assert got.names == (name,)
-    assert getattr(got.draft, column) == value
+    assert asdict(got.draft)[column] == value
     assert got.draft.overrides == (name,)
-    assert getattr(stored, column) != value  # the stored draft is untouched
+    assert asdict(stored)[column] != value  # the stored draft is untouched
 
 
 @pytest.mark.parametrize(

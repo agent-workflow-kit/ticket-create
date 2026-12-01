@@ -142,7 +142,8 @@ def _suggestions(draft: Draft) -> list[tuple[str, str]]:
         if w.code != "fixed_field_changed":
             continue
         if w.field in ("type", "parent"):
-            if getattr(draft, w.field) == w.value:
+            current = draft.type if w.field == "type" else draft.parent
+            if current == w.value:
                 continue  # adopted with `create --type` or `--parent`
             stored: object = w.value
         else:
@@ -564,7 +565,7 @@ class Review:
     @staticmethod
     def _note(tty: Tty, message: str) -> None:
         """One line the human reads before the screen is drawn again."""
-        read_answer(tty, f"\r\n{sanitize(message)}\r\nPress Enter to go back: ")
+        read_answer(tty, f"\n{sanitize(message)}\nPress Enter to go back: ")
 
     # -- every exit
 

@@ -15,6 +15,7 @@ from referencing import Registry, Resource
 
 from ticket_create import __version__
 from ticket_create.cli import main
+from ticket_create.terminal import Tty
 
 SCHEMAS = Path(__file__).parent.parent / "schemas"
 ID_A = "a" * 32
@@ -182,6 +183,18 @@ def test_invalid_arguments_exit_2(run: Run, argv: tuple[str, ...]) -> None:
     [
         ("draft", "--project", "ABC", "--type", "Bug", "--parent", "AB-1", "--repo", "h/a/b"),
         ("draft", "--ticket-label", "", "--ticket-label", "x"),
+        ("discard", ID_A[:6], ID_B),
+        ("list", "--status", "orphan", "--status", "ready", "--limit", "500"),
+    ],
+)
+def test_valid_arguments_reach_the_handler(run: Run, argv: tuple[str, ...]) -> None:
+    code, _, err = run(*argv)
+    assert code == 1 and "not implemented" in err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
         (
             "create",
             ID_A[:6],
@@ -195,13 +208,19 @@ def test_invalid_arguments_exit_2(run: Run, argv: tuple[str, ...]) -> None:
             "G=",
         ),
         ("create", ID_A, "--board", "My Board", "--site", "s1", "--again", "--dry-run"),
-        ("discard", ID_A[:6], ID_B),
-        ("list", "--status", "orphan", "--status", "ready", "--limit", "500"),
     ],
 )
-def test_valid_arguments_reach_the_handler(run: Run, argv: tuple[str, ...]) -> None:
+def test_valid_create_arguments_reach_the_handler(
+    run: Run, argv: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The handler looks the draft up (there is none: exit 10); a terminal that opens is stubbed."""
+    monkeypatch.setattr("ticket_create.create.open_tty", _devnull_tty)
     code, _, err = run(*argv)
-    assert code == 1 and "not implemented" in err
+    assert code == 10 and "no such draft" in err
+
+
+def _devnull_tty() -> Tty:
+    return Tty(os.open(os.devnull, os.O_RDWR))
 
 
 # --- global flags --------------------------------------------------------------
@@ -383,11 +402,14 @@ def test_create_with_default_actor_and_no_human_is_needs_human(run: Run) -> None
 
 def test_create_dry_run_skips_the_human_and_actor_checks(run: Run) -> None:
     code, _, err = run("create", ID_A, "--dry-run", "--actor", "auto:bot", human=False)
-    assert code == 1 and "not implemented" in err
+    assert code == 10 and "no such draft" in err
 
 
-def test_create_with_a_human_actor_passes_the_checks(run: Run) -> None:
-    assert run("create", ID_A, "--actor", "human:alex")[0] == 1
+def test_create_with_a_human_actor_passes_the_checks(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("ticket_create.create.open_tty", _devnull_tty)
+    assert run("create", ID_A, "--actor", "human:alex")[0] == 10
 
 
 @pytest.mark.parametrize("argv", [("export",), ("export", "--audit", "--log")])

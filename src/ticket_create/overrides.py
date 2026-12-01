@@ -148,14 +148,14 @@ def _labels(given: tuple[str, ...]) -> tuple[str, ...]:
 def apply(stored: Draft, flags: Flags, *, artifact_bytes: int) -> Overridden:
     """The draft with the flags applied (in memory), the T9 edits and the names they add."""
     edits: dict[str, object] = {}
-    for column, given in (
-        ("type", flags.type),
-        ("project", flags.project),
-        ("site", flags.site),
-        ("parent", flags.parent),
-        ("assignee", flags.assign),
+    for column, given, kept in (
+        ("type", flags.type, stored.type),
+        ("project", flags.project, stored.project),
+        ("site", flags.site, stored.site),
+        ("parent", flags.parent, stored.parent),
+        ("assignee", flags.assign, stored.assignee),
     ):
-        if given is not None and given != getattr(stored, column):
+        if given is not None and given != kept:
             edits[column] = given
     if flags.labels is not None:
         labels = _labels(flags.labels)
