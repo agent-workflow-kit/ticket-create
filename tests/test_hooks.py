@@ -337,6 +337,18 @@ def test_the_reason_is_sanitized_and_bounded(out: Path, writer: log.LogWriter) -
     assert "\x1b" not in caught.value.message
 
 
+def test_a_timed_out_reason_with_its_prefix_stays_within_the_cut(
+    out: Path, writer: log.LogWriter
+) -> None:
+    noisy = "B" * 3000
+    with make(writer, pre=(probe(out, "sleep=30", f"stderr={noisy}", timeout=1),)) as runner:
+        with pytest.raises(CliError) as caught:
+            runner.pre("pre-draft", DRAFT, PRE)
+    reason = caught.value.details["hook_stderr"]
+    assert reason.startswith("timed out after 1 seconds")
+    assert len(reason) <= hooks.MAX_REASON
+
+
 def test_a_flood_of_output_is_bounded_and_does_not_hang(out: Path, writer: log.LogWriter) -> None:
     started = time.monotonic()
     with make(writer, pre=(probe(out, "flood=400", "exit=1"),)) as runner:

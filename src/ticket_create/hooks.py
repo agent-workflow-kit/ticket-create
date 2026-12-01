@@ -328,7 +328,7 @@ class HookRunner:
                 if cancel is not None and cancel.is_set()
                 else f"timed out after {hook.timeout_s:g} seconds"
             )
-            reason = what + (f": {reason}" if reason else "")
+            reason = clip(what + (f": {reason}" if reason else ""), MAX_REASON)
         return _Result(
             exit_code=res.returncode,
             timed_out=res.timed_out,
