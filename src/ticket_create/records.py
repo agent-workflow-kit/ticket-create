@@ -7,9 +7,9 @@ Writing (``RecordFile.append``)
     ``flock`` for the whole step "find the last ``seq``, append the next record", so a line is
     never interleaved with another and ``seq`` is monotonic per file across threads and
     processes. A record is validated before the file is touched and may not exceed
-    ``MAX_RECORD_BYTES``. A short write is cut off again (the lock is still held), so a failed
-    append leaves no half line behind; a crash that does leave one is repaired by starting the
-    next record on a new line. ``fsync`` is a per-file policy (audit: yes, log: no).
+    ``MAX_RECORD_BYTES``. A short write or a failed ``fsync`` is cut off again (the lock is still
+    held), so a failed append leaves nothing behind; a crash that does leave one is repaired by
+    starting the next record on a new line. ``fsync`` is a per-file policy (audit: yes, log: no).
 
 Reading (``read_records``)
     A streaming reader with a per-line cap and a record limit; a line that is not valid JSON, is
@@ -17,8 +17,10 @@ Reading (``read_records``)
     the validator is skipped and counted, never repeated. A last line without a newline is a
     write in progress and is ignored.
 
-Nothing here knows what a field means; ``audit.py`` and ``log.py`` hold the closed shapes. Error
-messages name the leaf file only and never a value.
+Nothing here knows what a field means; ``audit.py`` and ``log.py`` hold the closed shapes. They
+limit values to the closed character sets and lengths of the schemas, not to a closed list of
+words, so callers must pass only fixed codes, never free text. Error messages name the leaf file
+only and never a value.
 
 Shapes (``DEF_PATTERNS``, ``DEF_ENUMS``) repeat ``schemas/defs.json``; the tests compare them.
 ``re.fullmatch`` is used everywhere: a trailing newline never matches.
@@ -31,6 +33,7 @@ import fcntl
 import json
 import os
 import re
+import stat
 import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
@@ -321,10 +324,13 @@ class RecordFile:
     def _fail(self, message: str) -> RecordWriteError:
         return self._error(self.name, message)
 
-    def append(self, fields: Mapping[str, Any]) -> dict[str, Any]:
+    def append(
+        self, fields: Mapping[str, Any], *, lock_wait: float | None = None
+    ) -> dict[str, Any]:
         """Validate and append one record; return it with its ``ts`` and ``seq``.
 
-        ``fields`` must not hold ``ts`` or ``seq``. Raises ``RecordInvalid`` (nothing touched)
+        ``fields`` must not hold ``ts`` or ``seq``. ``lock_wait`` replaces the file's wait for
+        the lock for this call. Raises ``RecordInvalid`` (nothing touched)
         or the file's ``RecordWriteError`` type (nothing left behind except, after a crash, a
         half line the next append steps over).
         """
@@ -339,7 +345,7 @@ class RecordFile:
         except OSError as exc:
             raise self._fail(f"cannot open: {os.strerror(exc.errno or errno.EIO)}") from None
         try:
-            self._lock(fd)
+            self._lock(fd, self._lock_wait if lock_wait is None else lock_wait)
             return self._append_locked(fd, ts, fields)
         except OSError as exc:
             raise self._fail(f"cannot write: {os.strerror(exc.errno or errno.EIO)}") from None
@@ -351,8 +357,8 @@ class RecordFile:
         if len(render_line(record)) > MAX_RECORD_BYTES:
             raise RecordInvalid("record: too large")
 
-    def _lock(self, fd: int) -> None:
-        deadline = time.monotonic() + self._lock_wait
+    def _lock(self, fd: int, wait: float) -> None:
+        deadline = time.monotonic() + wait
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -364,7 +370,7 @@ class RecordFile:
 
     def _append_locked(self, fd: int, ts: str, fields: Mapping[str, Any]) -> dict[str, Any]:
         size = os.fstat(fd).st_size
-        last = _last_seq(fd, size, self._fail)
+        last = _last_seq(fd, size, self._fail, self._validate)
         if last >= MAX_SEQ:
             raise self._fail("the sequence number is exhausted")
         record = {"ts": ts, "seq": last + 1, **fields}
@@ -372,17 +378,31 @@ class RecordFile:
         data = render_line(record)
         if size > 0 and os.pread(fd, 1, size - 1) != b"\n":
             data = b"\n" + data  # step over a half line a crash left behind
-        written = os.write(fd, data)
-        if written != len(data):
-            os.ftruncate(fd, size)  # the lock is still held: no other record follows the cut
-            raise self._fail("cannot write: short write")
-        if self._fsync:
-            os.fsync(fd)
+        try:
+            written = os.write(fd, data)
+            if written != len(data):
+                raise self._fail("cannot write: short write")
+            if self._fsync:
+                os.fsync(fd)
+        except (OSError, RecordWriteError):
+            # The lock is still held, so no other record follows the cut. A record that is not
+            # complete or not durable must not stay: the caller is told the write failed.
+            try:
+                os.ftruncate(fd, size)
+            except OSError:
+                pass
+            raise
         return record
 
 
-def _last_seq(fd: int, size: int, fail: Callable[[str], RecordWriteError]) -> int:
-    """The ``seq`` of the last line that has one (0 for none), reading backwards from the end."""
+def _last_seq(
+    fd: int, size: int, fail: Callable[[str], RecordWriteError], validate: Validator
+) -> int:
+    """The ``seq`` of the last valid record (0 for none), reading backwards from the end.
+
+    A line counts only if it parses and passes the file's validator: a foreign line never
+    sets the next ``seq``.
+    """
     window = TAIL_WINDOW
     while True:
         window = min(window, TAIL_LIMIT)
@@ -393,13 +413,21 @@ def _last_seq(fd: int, size: int, fail: Callable[[str], RecordWriteError]) -> in
             parts = parts[1:]  # the first part may start mid-line
         for part in reversed(parts):
             doc = parse_line(part) if part else None
-            if doc is not None:
+            if doc is not None and _valid(validate, doc):
                 return int(doc["seq"])
         if start == 0:
             return 0
         if window >= TAIL_LIMIT:
             raise fail("cannot find the last sequence number")
         window *= 4
+
+
+def _valid(validate: Validator, doc: Mapping[str, Any]) -> bool:
+    try:
+        validate(doc)
+    except RecordInvalid:
+        return False
+    return True
 
 
 # --- reading ------------------------------------------------------------------------------------
@@ -439,6 +467,39 @@ def _lines(fd: int) -> Iterator[bytes | None]:
             start = end + 1
 
 
+def _open_read_only(path: Path, leaf: str) -> int | None:
+    """Open ``path`` for reading only: no create, no chmod, no repair. ``None`` if missing."""
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+    try:
+        fd = os.open(path, flags)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise RecordWriteError(leaf, "cannot open (a symlink is refused)") from None
+        raise RecordWriteError(
+            leaf, f"cannot open: {os.strerror(exc.errno or errno.EIO)}"
+        ) from None
+    try:
+        st = os.fstat(fd)
+    except OSError as exc:
+        os.close(fd)
+        raise RecordWriteError(
+            leaf, f"cannot open: {os.strerror(exc.errno or errno.EIO)}"
+        ) from None
+    problem = None
+    if st.st_uid != os.geteuid():
+        problem = "is not owned by the current user"
+    elif not stat.S_ISREG(st.st_mode):
+        problem = "is not a regular file"
+    elif st.st_nlink != 1:
+        problem = "has more than one hard link"
+    if problem:
+        os.close(fd)
+        raise RecordWriteError(leaf, problem)
+    return fd
+
+
 def read_records(
     path: Path,
     validate: Validator,
@@ -449,22 +510,14 @@ def read_records(
 ) -> ReadResult:
     """The valid records of ``path`` with ``seq > after_seq``, in file order, at most ``limit``.
 
-    A missing file is empty (and is not created). The file is opened like a state file: a symlink
-    or a foreign owner raises ``RecordWriteError``.
+    A missing file is empty. The reader never creates, repairs or changes the file: it opens it
+    read-only and refuses, with ``RecordWriteError``, a symlink, anything but a regular file, an
+    extra hard link or a foreign owner.
     """
     leaf = name or path.name
-    try:
-        os.lstat(path)
-    except FileNotFoundError:
+    fd = _open_read_only(path, leaf)
+    if fd is None:
         return ReadResult([], 0, False)
-    except OSError as exc:
-        raise RecordWriteError(
-            leaf, f"cannot open: {os.strerror(exc.errno or errno.EIO)}"
-        ) from None
-    try:
-        fd = open_state_file(path)
-    except StateError as exc:
-        raise RecordWriteError(leaf, exc.message) from None
     found: list[dict[str, Any]] = []
     skipped = 0
     try:

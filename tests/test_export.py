@@ -138,6 +138,47 @@ def test_a_symlinked_file_is_exit_1_without_the_path(run: Run, state: Path, tmp_
     assert str(tmp_path) not in out
 
 
+@pytest.mark.parametrize("flag", ["--audit", "--log"])
+def test_export_on_a_fresh_state_home_creates_nothing(
+    run: Run, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: str
+) -> None:
+    fresh = tmp_path / "fresh-state"
+    monkeypatch.setenv("XDG_STATE_HOME", str(fresh))
+    assert run("export", flag) == (0, "", "")
+    assert not fresh.exists()
+
+
+def test_export_keeps_the_mode_of_a_loose_file(run: Run, state: Path) -> None:
+    put_audit(state, 1)
+    (state / "audit.jsonl").chmod(0o644)
+    assert len(lines(run("export", "--audit")[1])) == 1
+    assert (state / "audit.jsonl").stat().st_mode & 0o777 == 0o644
+
+
+def test_a_symlinked_prompts_directory_does_not_block_export(
+    run: Run, state: Path, tmp_path: Path
+) -> None:
+    put_audit(state, 1)
+    (state / "prompts").rmdir()
+    (state / "prompts").symlink_to(tmp_path)
+    assert len(lines(run("export", "--audit")[1])) == 1
+
+
+@pytest.mark.parametrize("kind", ["fifo", "directory", "hardlink"])
+def test_an_unsafe_file_is_exit_1(run: Run, state: Path, tmp_path: Path, kind: str) -> None:
+    path = state / "audit.jsonl"
+    if kind == "fifo":
+        os.mkfifo(path)
+    elif kind == "directory":
+        path.mkdir()
+    else:
+        real = tmp_path / "real"
+        real.write_text("{}\n")
+        os.link(real, path)
+    code, out, _ = run("export", "--audit", "--json")
+    assert code == 1 and json.loads(out)["error"]["code"] == "internal"
+
+
 def test_export_takes_no_lease_and_does_not_block_on_a_writer(run: Run, state: Path) -> None:
     put_audit(state, 1)
     assert run("export", "--audit")[0] == 0

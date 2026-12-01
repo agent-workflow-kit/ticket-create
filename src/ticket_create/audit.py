@@ -9,7 +9,9 @@ with a null ``attempt_id``. This module is the writer API; the callers are the `
 The file holds only closed codes, ids, hashes, counts and timestamps: every member is checked
 against a closed shape (``schemas/audit.json``, repeated here because the schemas are not shipped
 with the package and ``jsonschema`` is a test-only dependency; ``tests/test_audit.py`` proves the
-two agree), so a title, a body, a note, model text or an error message cannot be written.
+two agree). The shapes limit each value to the closed character sets and lengths of the schema
+(ids, hashes, closed codes), not to a closed list of words, so callers must pass only fixed codes
+and never a title, a body, a note, an error message or model text.
 
 A failed write raises ``AuditWriteError``, which the step 6 of ``create`` maps to exit 1 before any
 state change and before any ticketctl call. A record the shapes refuse raises ``RecordInvalid``
@@ -165,13 +167,16 @@ class AuditEntry:
 def _check_pairing(entry: AuditEntry) -> None:
     outcome = entry.result.get("outcome") if isinstance(entry.result, Mapping) else None
     if entry.phase == "attempted":
-        if (
-            entry.attempt_id is None
-            or entry.action not in WRITE_ACTIONS
-            or outcome != "attempted"
-            or set(entry.result or {}) != {"outcome"}
-        ):
+        if entry.attempt_id is None:
             raise RecordInvalid("audit record: an attempted record needs an attempt id")
+        if entry.action not in WRITE_ACTIONS:
+            raise RecordInvalid(
+                "audit record: an attempted record needs the action create or sprint_add"
+            )
+        if outcome != "attempted" or set(entry.result or {}) != {"outcome"}:
+            raise RecordInvalid(
+                "audit record: an attempted record needs the result outcome attempted only"
+            )
     elif outcome == "attempted":
         raise RecordInvalid("audit record: an outcome record cannot say attempted")
 

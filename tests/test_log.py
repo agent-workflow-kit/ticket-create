@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import copy
+import fcntl
 import json
+import os
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +15,7 @@ import pytest
 
 from tests import golden
 from tests.records_support import DRAFT_ID, SHA_A, fixed_clock
-from ticket_create import lease, log
+from ticket_create import lease, log, records
 from ticket_create.records import RecordInvalid
 from ticket_create.state import ensure_state_dir, open_store
 
@@ -153,9 +158,25 @@ def test_the_log_is_not_synced_and_is_best_effort_on_request(
         w.try_append("warning", level="warn", code=CANARY)
 
 
-def test_the_worst_case_record_fits_the_size_cap(state: Path) -> None:
-    from ticket_create import records
+def test_try_append_is_false_for_a_naive_or_a_raising_clock(state: Path) -> None:
+    def raising() -> datetime:
+        raise RuntimeError("clock broke")
 
+    for clock in (lambda: datetime(2026, 1, 1), raising):
+        w = log.open_log(state, clock=clock)
+        assert w.try_append("warning", level="warn", code="x") is False
+    assert not (state / "log.jsonl").exists()
+
+
+def test_try_append_still_raises_for_a_record_the_shapes_refuse_even_with_a_bad_clock(
+    state: Path,
+) -> None:
+    w = log.open_log(state, clock=fixed_clock())
+    with pytest.raises(RecordInvalid):
+        w.try_append("warning", level="warn", code=CANARY)
+
+
+def test_the_worst_case_record_fits_the_size_cap(state: Path) -> None:
     fields = {**EVENTS["command"], "counts": {f"{'k' * 60}{i:03d}": 10**15 for i in range(32)}}
     record = writer(state).append("command", level="info", **fields)
     assert len(json.dumps(record)) < records.MAX_RECORD_BYTES
@@ -203,3 +224,83 @@ def test_a_failing_log_never_changes_the_lease(state: Path, tmp_path: Path) -> N
         got = lease.acquire(store, DRAFT_ID, opener=lambda: open_store(env), on_event=callback)
         got.release(store.conn)
     assert not (tmp_path / "elsewhere").exists()
+
+
+def test_the_lease_callback_does_not_wait_long_on_a_held_log_lock(state: Path) -> None:
+    held = os.open(state / "log.jsonl", os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        callback = log.lease_callback(writer(state))
+        began = time.monotonic()
+        callback("acquired", DRAFT_ID)  # must not raise
+        assert time.monotonic() - began < 2.0
+    finally:
+        os.close(held)
+    assert (state / "log.jsonl").read_bytes() == b""
+
+
+# --- the validator and the schema agree ---------------------------------------------------------
+
+BAD_VALUES: list[Any] = [
+    None,
+    True,
+    1.0,
+    -1,
+    "",
+    "x" * 129,
+    [],
+    {},
+    {f"k{i}": 1 for i in range(33)},
+]
+EXIT_EDGES = [2**63 - 1, -(2**63), 2**63, -(2**63) - 1]
+
+
+def _stricter(doc: dict[str, Any]) -> bool:
+    """The documented runtime strictness beyond the schema (interface: Audit and log)."""
+    if any(isinstance(v, float) and v.is_integer() for v in doc.values()):
+        return True  # integer-valued floats are not integers here
+    code = doc.get("exit_code")
+    return (
+        isinstance(code, int) and not isinstance(code, bool) and not -(2**63) <= code <= 2**63 - 1
+    )
+
+
+def _variants(event: str) -> list[dict[str, Any]]:
+    head = {"ts": "2026-01-02T03:04:05.123456Z", "seq": 3, "level": "info", "event": event}
+    full = {**head, **EVENTS[event]}
+    required = {
+        **head,
+        **{k: v for k, v in EVENTS[event].items() if k in log.EVENTS[event].required},
+    }
+    return [full, required]
+
+
+def _mutations(base: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    out: list[tuple[str, dict[str, Any]]] = [("unchanged", base)]
+    out.append(("unknown member", {**base, "extra": 1}))
+    for key in base:
+        out.append((f"delete {key}", {k: v for k, v in base.items() if k != key}))
+        values = BAD_VALUES + (EXIT_EDGES if key == "exit_code" else [])
+        for value in values:
+            out.append((f"{key}={value!r:.20}", {**copy.deepcopy(base), key: value}))
+    return out
+
+
+@pytest.mark.parametrize("event", sorted(EVENTS))
+def test_validate_record_accepts_exactly_what_the_schema_accepts(event: str) -> None:
+    validator = golden.validator("log.json")
+    checked = 0
+    for base in _variants(event):
+        for label, doc in _mutations(base):
+            schema_ok = validator.is_valid(doc)
+            try:
+                log.validate_record(doc)
+                ours = True
+            except RecordInvalid:
+                ours = False
+            if schema_ok and not ours:
+                assert _stricter(doc), f"{event}: {label}: schema accepts, we refuse"
+            else:
+                assert ours == schema_ok, f"{event}: {label}: ours={ours}, schema={schema_ok}"
+            checked += 1
+    assert checked > 50

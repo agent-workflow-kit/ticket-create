@@ -110,13 +110,17 @@ def test_an_attempted_record_carries_an_attempt_id_and_the_attempted_outcome(sta
     w = writer(state)
     ok = replace(AUDIT_ENTRY, phase="attempted", result={"outcome": "attempted"})
     assert w.append(ok)["phase"] == "attempted"
-    for bad in (
-        replace(ok, attempt_id=None),
-        replace(ok, result=None),
-        replace(ok, result={"outcome": "created"}),
-        replace(ok, action="draft"),
+    for bad, message in (
+        (replace(ok, attempt_id=None), "needs an attempt id"),
+        (replace(ok, action="draft"), "needs the action create or sprint_add"),
+        (replace(ok, result=None), "needs the result outcome attempted"),
+        (replace(ok, result={"outcome": "created"}), "needs the result outcome attempted"),
+        (
+            replace(ok, result={"outcome": "attempted", "code": None}),
+            "needs the result outcome attempted",
+        ),
     ):
-        with pytest.raises(RecordInvalid):
+        with pytest.raises(RecordInvalid, match=message):
             w.append(bad)
     assert len((state / "audit.jsonl").read_text().splitlines()) == 1
 
@@ -206,10 +210,13 @@ def test_a_value_outside_the_closed_shapes_is_refused_and_nothing_is_written(
 
 
 def test_every_string_field_refuses_free_text_and_the_file_never_holds_it(state: Path) -> None:
-    """The grep-style test: replace each string of a full record with text; nothing lands."""
+    """Replace each string of a full record with text: the writer refuses it, nothing lands."""
     w = writer(state)
-    w.append(full_entry())
-    base = json.loads((state / "audit.jsonl").read_text())
+    entry = full_entry()
+    w.append(entry)
+    path = state / "audit.jsonl"
+    before = path.read_bytes()
+    base = json.loads(before)
 
     def paths(node: Any, prefix: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
         if isinstance(node, str):
@@ -221,17 +228,27 @@ def test_every_string_field_refuses_free_text_and_the_file_never_holds_it(state:
         return []
 
     refused = 0
-    for path in paths({k: v for k, v in base.items() if k not in ("ts", "seq")}):
+    for path_to in paths({k: v for k, v in base.items() if k not in ("ts", "seq")}):
         doc = copy.deepcopy(base)
         node = doc
-        for step in path[:-1]:
+        for step in path_to[:-1]:
             node = node[step]
-        node[path[-1]] = CANARY
+        node[path_to[-1]] = CANARY
         with pytest.raises(RecordInvalid):
             audit.validate_record(doc)
+        mutated = replace(
+            entry,
+            **{
+                k: doc[k if k != "decision_ids" else "decision_id"]
+                for k in ("phase", "attempt_id", "actor", "action", "target", "inputs", "result")
+            },
+            decision_ids=doc["decision_id"],
+        )
+        with pytest.raises(RecordInvalid):
+            w.append(mutated)
+        assert path.read_bytes() == before
         refused += 1
     assert refused >= 15
-    assert CANARY.encode() not in (state / "audit.jsonl").read_bytes()
 
 
 def test_a_missing_or_extra_top_level_key_is_invalid() -> None:
@@ -283,6 +300,7 @@ def corpus() -> list[dict[str, Any]]:
         ("seq", "1"),
         ("seq", True),
         ("seq", 1.5),
+        ("seq", 2**53 - 1),
         ("ts", "2026-01-02"),
         ("ts", "2026-01-02T03:04:05+00:00"),
         ("phase", "x"),
@@ -319,6 +337,17 @@ def test_validate_record_accepts_exactly_what_the_schema_accepts(doc: dict[str, 
     except RecordInvalid:
         ours = False
     assert ours == schema_ok
+
+
+def test_the_reader_is_stricter_than_the_schema_about_a_seq_beyond_2_53(state: Path) -> None:
+    base = {**corpus()[0]}
+    doc = {**base, "seq": 2**53 + 1}
+    assert golden.validator("audit.json").is_valid(doc)
+    (state / "audit.jsonl").write_text(
+        json.dumps({**base, "seq": 2**53}) + "\n" + json.dumps(doc) + "\n"
+    )
+    result = audit.read(state)
+    assert [r["seq"] for r in result.records] == [2**53] and result.skipped == 1
 
 
 def test_a_float_that_the_schema_calls_an_integer_is_refused_by_the_stricter_reader() -> None:

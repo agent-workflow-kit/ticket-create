@@ -1,15 +1,21 @@
 """``log.jsonl``: the public event log (command ends, hooks, lower calls, sessions, lease events).
 
 Every event has a closed set of members (``EVENTS``, repeating ``schemas/log.json``): ids, codes,
-counts, hashes and timestamps only, never a title, body, note, model text or error message. A
-record the shapes refuse raises ``RecordInvalid`` and nothing is written.
+counts, hashes and timestamps. The shapes limit each value to the closed character sets and
+lengths of the schema, not to a closed list of words, so callers must pass only fixed codes and
+never a title, body, note, model text or error message. A record the shapes refuse raises
+``RecordInvalid`` and nothing is written.
 
 Unlike the audit, a lost log record is not an error the command reports: ``LogWriter.append``
-raises ``LogWriteError`` for a caller that wants to know, ``try_append`` returns False instead.
-The file is not fsynced.
+raises ``LogWriteError`` for a caller that wants to know, ``try_append`` returns False for any
+failure of the write path (an unwritable file, a busy lock, a clock that raises or returns a naive
+time) and raises only ``RecordInvalid``, a bug in the caller. The file is not fsynced.
 
-``lease_callback`` is the ``on_event`` argument of ``lease.acquire``: it writes the ``lease``
-event. A lease that was lost, stalled or taken over is a ``warn``, the rest ``info``.
+``lease_callback`` is the ``on_event`` callback of ``lease.acquire``: it writes the ``lease``
+event. A lease that was lost, stalled or taken over is a ``warn``, the rest ``info``. The caller
+of ``gate.enter`` passes it as ``on_event`` (``gate.enter`` only forwards the argument; nothing
+in this package wires it yet). It waits at most ``LEASE_LOCK_WAIT_SECONDS`` for the log lock, so
+a held lock never stalls the lease renewer, and it never raises for a failing log.
 """
 
 from __future__ import annotations
@@ -40,6 +46,7 @@ from .state import LOG_NAME
 LEVELS = ("debug", "info", "warn", "error")
 LEASE_ACTIONS = ("acquired", "released", "taken_over", "lost", "stalled")
 COUNTS_MAX = 32
+LEASE_LOCK_WAIT_SECONDS = 0.25
 
 
 class LogWriteError(RecordWriteError):
@@ -89,11 +96,7 @@ EVENTS: Mapping[str, Event] = {
             "duration_ms": whole(0),
             "async": boolean,
             "vetoed": boolean,
-            "decision_ids": lambda v: (
-                isinstance(v, list)
-                and len(v) <= records.DECISION_IDS_MAX
-                and all(text("decision_id")(i) for i in v)
-            ),
+            "decision_ids": records.array(text("decision_id"), max_items=records.DECISION_IDS_MAX),
         },
         (
             "hook",
@@ -158,6 +161,11 @@ class LogWriter:
 
     def append(self, event: str, *, level: str, **fields: Any) -> dict[str, Any]:
         """Write one event and return the record. Raises ``LogWriteError`` or ``RecordInvalid``."""
+        return self._append(event, level, fields, None)
+
+    def _append(
+        self, event: str, level: str, fields: Mapping[str, Any], lock_wait: float | None
+    ) -> dict[str, Any]:
         spec = EVENTS.get(event)
         if spec is None:
             raise RecordInvalid("log record: unknown event")
@@ -165,17 +173,26 @@ class LogWriter:
             raise RecordInvalid("log record: event and level are not fields")
         ordered = {k: fields[k] for k in spec.order if k in fields}
         rest = {k: v for k, v in fields.items() if k not in ordered}
-        return self._file.append({"level": level, "event": event, **ordered, **rest})
+        return self._file.append(
+            {"level": level, "event": event, **ordered, **rest}, lock_wait=lock_wait
+        )
 
     def try_append(self, event: str, *, level: str, **fields: Any) -> bool:
-        """``append`` for a caller that does not care: False when the file cannot be written.
+        """``append`` for a caller that does not care: False when the write fails for any reason.
 
-        A record the shapes refuse still raises ``RecordInvalid``: that is a bug, not an
-        environment failure.
+        That includes a clock that raises or returns a naive time. A record the shapes refuse
+        still raises ``RecordInvalid``: that is a bug in the caller, not an environment failure.
         """
+        return self._try(event, level, fields, None)
+
+    def _try(
+        self, event: str, level: str, fields: Mapping[str, Any], lock_wait: float | None
+    ) -> bool:
         try:
-            self.append(event, level=level, **fields)
-        except LogWriteError:
+            self._append(event, level, fields, lock_wait)
+        except RecordInvalid:
+            raise
+        except Exception:
             return False
         return True
 
@@ -205,6 +222,11 @@ def lease_callback(writer: LogWriter) -> Callable[[str, str], None]:
 
     def on_event(action: str, draft_id: str) -> None:
         level = "info" if action in ("acquired", "released") else "warn"
-        writer.append("lease", level=level, draft_id=draft_id, action=action)
+        writer._try(
+            "lease",
+            level,
+            {"draft_id": draft_id, "action": action},
+            LEASE_LOCK_WAIT_SECONDS,
+        )
 
     return on_event

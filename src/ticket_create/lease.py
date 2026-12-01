@@ -48,7 +48,7 @@ Events (``acquired``, ``released``, ``taken_over``, ``lost``, ``stalled``) go to
 failing callback never changes the lease.
 
 ``log.lease_callback(writer)`` is the callback that writes the ``lease`` event to ``log.jsonl``;
-the gate (``gate.enter``) passes it to ``acquire``.
+the caller of ``gate.enter`` passes it as ``on_event`` (``gate.enter`` only forwards that argument).
 """
 
 from __future__ import annotations

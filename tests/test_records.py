@@ -8,14 +8,14 @@ import json
 import os
 import sys
 import threading
-from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
+from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests.records_support import AUDIT_ENTRY, DRAFT_ID, FIXED_NOW, fixed_clock
+from tests.records_support import AUDIT_ENTRY, FIXED_NOW, fixed_clock
 from ticket_create import audit, gateway, log, records
 from ticket_create.records import RecordFile, RecordInvalid, RecordWriteError, read_records
 from ticket_create.state import ensure_state_dir
@@ -112,6 +112,49 @@ def test_a_tail_that_cannot_be_scanned_is_a_write_error(
     assert (state / "audit.jsonl").read_bytes() == b"x" * 10_000
 
 
+def test_a_foreign_last_line_with_a_huge_seq_does_not_block_appends(state: Path) -> None:
+    (state / "audit.jsonl").write_bytes(b'{"seq":9007199254740992}\n')
+    assert audit.open_audit(state, clock=fixed_clock()).append(AUDIT_ENTRY)["seq"] == 1
+
+
+def test_a_foreign_line_at_the_largest_seq_does_not_produce_an_exhausted_sequence(
+    state: Path,
+) -> None:
+    (state / "audit.jsonl").write_bytes(b'{"seq":9007199254740991}\n')
+    assert audit.open_audit(state, clock=fixed_clock()).append(AUDIT_ENTRY)["seq"] == 1
+
+
+def test_the_last_valid_record_wins_over_a_later_foreign_line(state: Path) -> None:
+    w = audit.open_audit(state, clock=fixed_clock())
+    w.append(AUDIT_ENTRY)
+    w.append(AUDIT_ENTRY)
+    with (state / "audit.jsonl").open("ab") as f:
+        f.write(b'{"seq":500,"title":"foreign"}\n')
+    assert w.append(AUDIT_ENTRY)["seq"] == 3
+
+
+# --- the record size cap, exactly -----------------------------------------------------------------
+
+
+def _padded(total: int) -> dict[str, Any]:
+    """A plain record whose rendered line (newline included) is exactly ``total`` bytes."""
+    base = {"ts": records.format_ts(FIXED_NOW), "seq": 1, "n": 1, "pad": ""}
+    fill = total - len(records.render_line(base))
+    return {"n": 1, "pad": "y" * fill}
+
+
+def test_the_writer_accepts_a_line_of_exactly_the_cap_and_refuses_one_byte_more(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "x.jsonl"
+    file = plain(path, clock=fixed_clock())
+    file.append(_padded(records.MAX_RECORD_BYTES))
+    assert len(path.read_bytes()) == records.MAX_RECORD_BYTES
+    with pytest.raises(RecordInvalid, match="too large"):
+        file.append(_padded(records.MAX_RECORD_BYTES + 1))
+    assert len(path.read_bytes()) == records.MAX_RECORD_BYTES
+
+
 # --- atomic appends -----------------------------------------------------------------------------
 
 
@@ -175,13 +218,23 @@ def test_audit_is_synced_to_disk_for_every_record_and_log_is_not(
     assert len(synced) == 1
 
 
-def test_a_failed_fsync_is_a_write_error(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_failed_fsync_is_rolled_back_and_reported(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = state / "audit.jsonl"
+    writer = audit.open_audit(state, clock=fixed_clock())
+    writer.append(AUDIT_ENTRY)
+    before = path.read_bytes()
+
     def fail(fd: int) -> None:
         raise OSError(errno.EIO, "I/O error")
 
     monkeypatch.setattr(records.os, "fsync", fail)
     with pytest.raises(audit.AuditWriteError):
-        audit.open_audit(state, clock=fixed_clock()).append(AUDIT_ENTRY)
+        writer.append(AUDIT_ENTRY)
+    monkeypatch.undo()
+    assert path.read_bytes() == before  # a record that is not durable is not left behind
+    assert writer.append(AUDIT_ENTRY)["seq"] == 2
 
 
 def test_a_record_over_the_size_cap_is_refused_before_anything_is_written(tmp_path: Path) -> None:
@@ -442,13 +495,49 @@ def test_a_file_the_reader_reads_is_not_created_or_changed(tmp_path: Path) -> No
     assert not (tmp_path / "none.jsonl").exists()
 
 
+def _line_of(length: int, seq: int) -> bytes:
+    """A valid record line of exactly ``length`` bytes (newline not counted)."""
+    base = json.dumps({"n": 1, "seq": seq, "pad": ""}, separators=(",", ":")).encode()
+    return json.dumps(
+        {"n": 1, "seq": seq, "pad": "y" * (length - len(base))}, separators=(",", ":")
+    ).encode()
+
+
+def test_the_reader_accepts_a_line_of_exactly_the_cap_and_skips_one_byte_more(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "x.jsonl"
+    cap = records.MAX_RECORD_BYTES
+    write_lines(path, _line_of(cap, 1), _line_of(cap + 1, 2), good(3))
+    result = read_records(path, accept_all)
+    assert [r["seq"] for r in result.records] == [1, 3]
+    assert result.skipped == 1
+
+
+def test_the_reader_leaves_a_loose_mode_alone(tmp_path: Path) -> None:
+    path = tmp_path / "x.jsonl"
+    write_lines(path, good(1))
+    path.chmod(0o644)
+    assert len(read_records(path, accept_all).records) == 1
+    assert path.stat().st_mode & 0o777 == 0o644
+
+
+def test_the_reader_refuses_a_fifo_a_directory_and_a_hard_link(tmp_path: Path) -> None:
+    fifo = tmp_path / "fifo.jsonl"
+    os.mkfifo(fifo)
+    directory = tmp_path / "dir.jsonl"
+    directory.mkdir()
+    real = tmp_path / "real"
+    write_lines(real, good(1))
+    linked = tmp_path / "linked.jsonl"
+    os.link(real, linked)
+    for path in (fifo, directory, linked):
+        with pytest.raises(RecordWriteError):
+            read_records(path, accept_all)
+
+
 def test_a_reader_does_not_block_a_writer(state: Path) -> None:
     writer = audit.open_audit(state, clock=fixed_clock())
     writer.append(AUDIT_ENTRY)
     assert len(audit.read(state).records) == 1
     assert writer.append(AUDIT_ENTRY)["seq"] == 2
-
-
-def test_the_helpers_agree_on_the_fixed_values() -> None:
-    assert FIXED_NOW.tzinfo is UTC and DRAFT_ID == "0123456789abcdef0123456789abcdef"
-    assert callable(Callable)
