@@ -28,7 +28,8 @@ This plan implements [interface.md](interface.md) and [design.md](design.md). Ea
 | `ticketctl_client` | 3 | reads, plans, result mapping |
 | `prefetch` | 3 | create-form facts, duplicates, parent |
 | `prompt` | 3 | prompt file, fencing |
-| `session` | 4 | agent-spawn calls, kind check, outcomes, orphan recovery |
+| `session` | 4 | agent-spawn calls, kind check, launch result, orphan recovery |
+| `outcomes` | 4 | the Session outcomes table: classify a run, read the artifact, apply T2 to T6, tear down |
 | `hooks` | 4 | hook execution and payloads |
 | `review` | 5 | screen, prompt, editor, terminal snapshot and restore |
 
