@@ -900,7 +900,8 @@ class Client:
         reply = self._call(args, required)
         if reply.status == "ok" and reply.data is not None:
             return reply.data
-        if none_on_10 and reply.status == "error" and reply.exit == 10:
+        if none_on_10 and reply.status in ("error", "broken") and reply.exit == 10:
+            # Exit 10 is "does not exist" whatever the body (an empty or unreadable one too).
             return None
         raise _read_failure(reply, what)
 
