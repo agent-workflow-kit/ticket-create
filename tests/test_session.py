@@ -1325,3 +1325,71 @@ def test_sigterm_during_an_interactive_launch_is_forwarded_and_the_run_is_mapped
     assert "launch-error lower_failed no_run=False" in s.screen
     assert "restored=True fg-after=True" in s.screen
     s.wait_exit()
+
+
+# --- resume (the Continue order) ----
+
+
+def test_the_resume_argv_passes_every_safety_flag_and_nothing_a_resume_refuses() -> None:
+    spec = make_launch(
+        input_file=Path("/state/tmp/template.md"), repo="host.example/g/p", model="m1",
+        timeout_s=90.0, decision_ids=("dec-1",), actor="auto:bot",
+    )  # fmt: skip
+    argv = session.build_resume_argv(spec, AGENT, result_file=Path("/state/results/r.json"))
+    assert argv[:2] == ["resume", AGENT]
+    assert argv[argv.index("--mode") + 1] == "headless"
+    for flag in ("--no-implicit-done", "--wait", "--no-promote", "--json", "--decision-id"):
+        assert flag in argv
+    assert "--placement" not in argv
+    assert argv[argv.index("--result-file") + 1] == "/state/results/r.json"
+    assert argv.count("--plugin-dir") == 2
+    assert argv[argv.index("--model") + 1] == "m1" and argv[argv.index("--timeout") + 1] == "90s"
+    for flag in (
+        "--repo", "--worktree", "--cwd", "--kind", "--skill", "--label", "--ephemeral",
+        "--input-file", "--dry-run", "--wait-timeout", "--yes", "--force",
+    ):  # fmt: skip
+        assert flag not in argv
+
+
+def test_the_interactive_resume_argv_places_here_and_has_no_wait_flags() -> None:
+    spec = make_launch(mode="interactive", actor="human:me")
+    argv = session.build_resume_argv(spec, AGENT, result_file=Path("/state/results/r.json"))
+    assert argv[argv.index("--mode") + 1] == "interactive"
+    assert argv[argv.index("--placement") + 1] == "here"
+    assert "--wait" not in argv and "--no-implicit-done" not in argv
+
+
+def test_the_resume_check_argv_has_dry_run_and_no_result_file() -> None:
+    argv = session.build_resume_argv(make_launch(), AGENT, dry_run=True)
+    assert "--dry-run" in argv and "--result-file" not in argv
+    with pytest.raises(ValueError):
+        session.build_resume_argv(make_launch(), AGENT)
+    with pytest.raises(ValueError):
+        session.build_resume_argv(make_launch(), "not-an-agent", dry_run=True)
+
+
+def test_the_resume_check_needs_a_resume_document_and_no_refusal(sc: Scenario) -> None:
+    sc.add("agent-spawn", match=["resume", "--dry-run"], stdout_json=dry_plan(resume=True),
+           schema=DRY_SCHEMA)  # fmt: skip
+    assert session.kind_check_resume(make_launch(), AGENT, spawn_for(sc)).warnings == ()
+    sc.add("agent-spawn", match=["resume", "--dry-run"], stdout_json=dry_plan(),
+           schema=DRY_SCHEMA)  # fmt: skip
+    with pytest.raises(LaunchError) as info:  # a document that is not a resume
+        session.kind_check_resume(make_launch(), AGENT, spawn_for(sc))
+    assert info.value.no_run
+    refused = dry_plan(resume=True, would_refuse="tainted")
+    sc.add("agent-spawn", match=["resume", "--dry-run"], stdout_json=refused, schema=DRY_SCHEMA)
+    with pytest.raises(LaunchError):
+        session.kind_check_resume(make_launch(), AGENT, spawn_for(sc))
+
+
+def test_show_last_run_carries_the_mode_and_number_and_refuses_a_run_that_is_not_newer(
+    sc: Scenario,
+) -> None:
+    add_show(sc, done_result()["run"])
+    got = session.show_last_run(spawn_for(sc), AGENT)
+    assert (got.mode, got.number) == ("headless", 1)
+    assert session.show_last_run(spawn_for(sc), AGENT, after_run=0).number == 1
+    with pytest.raises(LaunchError) as info:
+        session.show_last_run(spawn_for(sc), AGENT, after_run=1)
+    assert not info.value.no_run  # a run that may exist: never read as this call's result

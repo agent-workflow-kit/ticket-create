@@ -1,0 +1,17 @@
+{
+  "draft": {
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "status": "failed",
+    "origin": "interactive",
+    "site": "main",
+    "project": "DEMO",
+    "type": null,
+    "created_key": null,
+    "created_url": null,
+    "attempts": []
+  },
+  "session": null,
+  "dry_run": true,
+  "plan": null,
+  "warnings": []
+}

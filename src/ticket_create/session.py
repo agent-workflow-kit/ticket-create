@@ -38,7 +38,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import FrameType
 from typing import Any, Final, Literal
@@ -62,8 +62,10 @@ __all__ = [
     "ReportArtifact",
     "Run",
     "build_argv",
+    "build_resume_argv",
     "default_actor",
     "kind_check",
+    "kind_check_resume",
     "launch",
     "result_path",
     "session_env",
@@ -327,6 +329,58 @@ def build_argv(
     return argv
 
 
+def build_resume_argv(
+    launch: Launch, agent_id: str, *, result_file: Path | None = None, dry_run: bool = False
+) -> list[str]:
+    """The argument vector after the program name of ``agent-spawn resume AGENT_ID`` (the Resume
+    flags of the Continue order). Every safety flag is passed every time, so it never depends on
+    what the agent carried over. Never passed: ``--repo``, a worktree flag, ``--kind``,
+    ``--skill``, ``--label``, ``--input-file`` (a resume passes no input) and ``--ephemeral``.
+    """
+    if dry_run and result_file is not None:
+        raise ValueError("the resume check passes no --result-file")
+    if not dry_run and result_file is None:
+        raise ValueError("a resume needs a --result-file")
+    if not re.fullmatch(drafts.AGENT_ID_RE, agent_id):
+        raise ValueError("the agent id is not valid")
+    if launch.mode not in ("interactive", "headless"):
+        raise ValueError("the mode is interactive or headless")
+    headless = launch.mode == "headless"
+    argv = ["resume", agent_id, "--mode", launch.mode]
+    argv += ["--no-implicit-done", "--wait"] if headless else ["--placement", "here"]
+    argv += ["--prompt-file", _abs_path(launch.prompt_file, "prompt_file")]
+    if result_file is not None:
+        argv += ["--result-file", _abs_path(result_file, "result_file")]
+    argv += ["--permission-profile", _abs_path(launch.profile, "permission_profile")]
+    argv += ["--sandbox", _word(launch.sandbox, "sandbox", _SANDBOX)]
+    sources = [_word(s, "setting_sources", _SETTING_SOURCES) for s in launch.setting_sources]
+    argv += ["--setting-sources", ",".join(sources)]
+    for name in env_names(launch):
+        argv += ["--env-allowlist-only", name]
+    for directory in launch.plugin_dirs:
+        argv += ["--plugin-dir", _abs_path(directory, "plugin_dirs")]
+    argv += ["--no-promote"]
+    if not re.fullmatch(grammars.ACTOR, launch.actor):
+        raise ValueError("the actor is not valid")
+    argv += ["--actor", launch.actor]
+    if len(launch.decision_ids) > grammars.MAX_DECISION_IDS:
+        raise ValueError("too many decision ids")
+    for decision in launch.decision_ids:
+        if not isinstance(decision, str) or not re.fullmatch(grammars.DECISION_ID, decision):
+            raise ValueError("a decision id is not valid")
+        argv += ["--decision-id", decision]
+    if launch.model is not None:
+        if not re.fullmatch(_MODEL, launch.model):
+            raise _config_error("model", "is not a valid model name")
+        argv += ["--model", launch.model]
+    if launch.timeout_s is not None:
+        argv += ["--timeout", _duration(launch.timeout_s)]
+    if dry_run:
+        argv += ["--dry-run"]
+    argv += ["--json"]
+    return argv
+
+
 def _cwd_value(launch: Launch, headless: bool) -> str | None:
     """``--cwd``: config ``cwd`` wins; else nothing (interactive) or ``session-dir`` (headless)."""
     choice = launch.cwd
@@ -390,6 +444,11 @@ class Run:
     first_working_at: str | None
     report: AgentReport | None
     message: str | None = None
+    mode: str | None = None
+    """``interactive`` or ``headless``, from the run's record in ``agent-spawn show`` (a run
+    read from a launch result carries ``None``)."""
+    number: int | None = None
+    """The run's number in ``agent-spawn show`` (``None`` for a run read from a result)."""
 
 
 @dataclass(frozen=True)
@@ -650,6 +709,33 @@ def kind_check(
     return _judge_plan(doc)
 
 
+def kind_check_resume(
+    launch: Launch, agent_id: str, spawn: AgentSpawn, *, timeout: float = KIND_CHECK_TIMEOUT
+) -> KindCheck:
+    """``resume AGENT_ID --dry-run --json`` with the resume flags and no result file: the same
+    judgment as :func:`kind_check` (exit 0, ``would_refuse`` null, no warnings) and the document
+    must say it is a resume. Any other result raises :class:`LaunchError` with ``no_run`` true."""
+    argv = [spawn.program, *build_resume_argv(launch, agent_id, dry_run=True)]
+    done = spawn.run(argv, env=spawn.env, timeout=timeout, max_output=KIND_CHECK_OUTPUT)
+    if done.not_found:
+        raise _missing_tool()
+    if done.timed_out or done.returncode is None or done.truncated or done.incomplete:
+        raise LaunchError(
+            "lower_failed",
+            "the resume check did not run to the end",
+            no_run=True,
+            details={"tool": "agent-spawn"},
+        )
+    doc = _parse_stdout(done.stdout)
+    if done.returncode != 0:
+        envelope = doc.get("error") if doc is not None else None
+        envelope = envelope if isinstance(envelope, dict) else None
+        raise _pre_run_error(done.returncode, envelope, None, no_run=True)  # pyright: ignore[reportUnknownArgumentType]
+    if doc is None or doc.get("resume") is not True:
+        raise _signal_failure("unreadable_output")
+    return _judge_plan(doc)
+
+
 def _judge_plan(doc: Mapping[str, Any]) -> KindCheck:
     settings, plan = doc.get("agent_settings"), doc.get("session_plan")
     if (
@@ -753,8 +839,15 @@ def launch(
     before_spawn: Callable[[], None] | None = None,
     start: Callable[..., Any] = gateway.start_interactive,
     grace: float = FORWARD_GRACE,
+    resume_agent: str | None = None,
+    after_run: int | None = None,
 ) -> Launched:
     """Run ``agent-spawn launch`` and map the result (Draft order steps 6 and 7).
+
+    With ``resume_agent`` it runs ``agent-spawn resume AGENT_ID`` instead (the Continue order);
+    the result is mapped the same way, and ``resume_agent`` is the agent when the result does not
+    name one; ``after_run`` is the agent's last run number before the call (see
+    :func:`show_last_run`).
 
     An interactive launch needs ``tty`` (exit 2 ``no_terminal`` without one): agent-spawn runs on
     the human's terminal, the terminal is snapshotted first and restored in a ``finally``, SIGINT
@@ -771,7 +864,12 @@ def launch(
     if interactive and tty is None:
         raise usage_error("no_terminal", "an interactive draft needs a terminal")
     with result_path(paths, launch.draft_id) as rpath:
-        argv = [spawn.program, *build_argv(launch, result_file=rpath)]
+        built = (
+            build_argv(launch, result_file=rpath)
+            if resume_agent is None
+            else build_resume_argv(launch, resume_agent, result_file=rpath)
+        )
+        argv = [spawn.program, *built]
         stdout = ""
         forwarded: int | None = None
         if interactive:
@@ -802,7 +900,7 @@ def launch(
             code, stdout, timed_out = done.returncode, done.stdout, done.timed_out
             forwarded = done.forwarded_signal
         doc = _read_result_file(rpath)
-    return _map(launch, spawn, code, doc, stdout, timed_out, forwarded)
+    return _map(launch, spawn, code, doc, stdout, timed_out, forwarded, resume_agent, after_run)
 
 
 def _run_interactive(
@@ -884,10 +982,12 @@ def _map(
     stdout: str,
     timed_out: bool,
     forwarded: int | None,
+    agent_hint: str | None = None,
+    after_run: int | None = None,
 ) -> Launched:
     """Turn the exit code and the result document into a :class:`Launched` or a failure."""
     envelope: Mapping[str, Any] | None = None
-    known_agent: str | None = None
+    known_agent: str | None = agent_hint
     if doc is not None:
         inner = doc.get("error")
         if isinstance(inner, dict):
@@ -933,7 +1033,7 @@ def _map(
             return Launched(known_agent, run, code, "result_file", forwarded)
     if envelope is not None and code in _OUTCOME_EXITS:
         raise _pre_run_error(code, envelope, known_agent)
-    return _from_show(spec, spawn, code, known_agent, forwarded)
+    return _from_show(spec, spawn, code, known_agent, forwarded, after_run)
 
 
 def _has_run(doc: Mapping[str, Any] | None) -> bool:
@@ -947,7 +1047,12 @@ def _has_run(doc: Mapping[str, Any] | None) -> bool:
 
 
 def _from_show(
-    spec: Launch, spawn: AgentSpawn, code: int | None, agent_id: str | None, forwarded: int | None
+    spec: Launch,
+    spawn: AgentSpawn,
+    code: int | None,
+    agent_id: str | None,
+    forwarded: int | None,
+    after_run: int | None = None,
 ) -> Launched:
     """The result file was unusable: find the agent and read its last final run."""
     if agent_id is None:
@@ -960,14 +1065,23 @@ def _from_show(
                 details={"tool": "agent-spawn"},
             )
         agent_id = agent.agent_id
-    run = show_last_run(spawn, agent_id, draft_id=spec.draft_id)
+    run = show_last_run(spawn, agent_id, draft_id=spec.draft_id, after_run=after_run)
     if run.phase == "launch":
         raise _phase_error(run, code, agent_id)
     return Launched(agent_id, run, code, "show", forwarded)
 
 
-def show_last_run(spawn: AgentSpawn, agent_id: str, *, draft_id: str | None = None) -> Run:
+def show_last_run(
+    spawn: AgentSpawn,
+    agent_id: str,
+    *,
+    draft_id: str | None = None,
+    after_run: int | None = None,
+) -> Run:
     """The last final run of ``agent-spawn show AGENT_ID --json``.
+
+    ``after_run`` (a resume) is the number of the run the agent had before the call: a last run
+    that is not newer is an earlier run, never the result of this call.
 
     Raises :class:`gate.AgentLookupError` (exit 12 ``lower_failed``) when the call fails, and
     :class:`LaunchError` (``no_run`` false) when the agent has no run that has ended.
@@ -988,6 +1102,26 @@ def show_last_run(spawn: AgentSpawn, agent_id: str, *, draft_id: str | None = No
     last: object = runs[-1]  # pyright: ignore[reportUnknownVariableType]
     outcome = last.get("outcome") if isinstance(last, dict) else None  # pyright: ignore[reportUnknownMemberType]
     run = _run(outcome, last.get("first_working_at") if isinstance(last, dict) else None)  # pyright: ignore[reportUnknownMemberType]
+    mode = last.get("mode") if isinstance(last, dict) else None  # pyright: ignore[reportUnknownMemberType]
+    number = last.get("run") if isinstance(last, dict) else None  # pyright: ignore[reportUnknownMemberType]
+    if run is not None:
+        run = replace(
+            run,
+            mode=mode if mode in ("interactive", "headless") else None,
+            number=number if type(number) is int and number > 0 else None,
+        )
+    if (
+        run is not None
+        and after_run is not None
+        and (run.number is None or run.number <= after_run)
+    ):
+        raise LaunchError(
+            "lower_failed",
+            "agent-spawn show lists no run newer than the one before the resume",
+            no_run=False,
+            agent_id=agent_id,
+            details={"tool": "agent-spawn"},
+        )
     if run is None:
         raise LaunchError(
             "lower_failed",

@@ -420,9 +420,10 @@ def _t2(ctx: _Ctx, *, run_token: str, agent_id: str | None = None) -> Applied:
 # --- T3, T4, T7, T8 ---------------------------------------------------------------------
 
 
-def _t3(ctx: _Ctx, *, run_token: str, headless: bool = False) -> Applied:
+def _t3(ctx: _Ctx, *, run_token: str, headless: bool = False, clear_agent: bool = False) -> Applied:
     token = _token(run_token)
     _flag(headless, "headless")
+    _flag(clear_agent, "clear_agent")
     row = _row(ctx)
     if token == row.run_token:
         raise ValueError("a continuation needs a new run token")
@@ -431,6 +432,8 @@ def _t3(ctx: _Ctx, *, run_token: str, headless: bool = False) -> Applied:
         changes["status"] = "drafting"
     if headless and row.origin != "headless":  # sticky: interactive never replaces headless
         changes["origin"] = "headless"
+    if clear_agent:  # the parked agent was torn down; a new session finds its own by label
+        changes["agent_id"] = None
     _write(ctx, changes)
     return _done(ctx)
 
