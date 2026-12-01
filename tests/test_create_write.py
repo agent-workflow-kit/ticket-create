@@ -12,16 +12,18 @@ from __future__ import annotations
 import json
 import os
 import signal
+import sqlite3
 import sys
 import time
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tests import golden
-from ticket_create import audit, create, lease, transitions
+from ticket_create import audit, create, drafts, lease, transitions
 from ticket_create import ticketctl_client as tc
 from ticket_create.create import Approved, Review
 from ticket_create.errors import CliError
@@ -472,6 +474,73 @@ def test_a_lost_lease_after_the_call_reports_the_key_and_keeps_the_audit(
     assert attempts(env) == [("unknown", 0)]  # the transaction did not commit
 
 
+def refuse_transition(monkeypatch: pytest.MonkeyPatch, wanted: set[str], exc: Exception) -> None:
+    real = transitions.apply
+
+    def refuse(conn: Any, draft_id: str, tid: str, **kw: Any) -> Any:
+        if tid in wanted:
+            raise exc
+        return real(conn, draft_id, tid, **kw)
+
+    monkeypatch.setattr(transitions, "apply", refuse)
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [lease.LeaseLost("taken over"), sqlite3.OperationalError("database is locked")],
+    ids=["lost", "busy"],
+)
+def test_a_refused_t11_shows_the_key_in_text_mode(
+    env: Env, monkeypatch: pytest.MonkeyPatch, exc: Exception
+) -> None:
+    refuse_transition(monkeypatch, {"T11"}, exc)
+    answer_ok(env)
+    code, out, err = go(env)  # no --json: the human reads the text
+    assert code == 12
+    assert KEY in out + err
+
+
+def test_a_busy_database_after_the_call_still_reports_the_key(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    refuse_transition(monkeypatch, {"T11"}, sqlite3.OperationalError("database is locked"))
+    answer_ok(env)
+    code, out, err = go(env, "--json")
+    assert code == 12
+    error = json.loads(out)["error"]
+    assert (error["code"], error["reason"]) == ("unavailable", None)  # not a lost lease
+    assert error["details"]["key"] == KEY and error["outcome_unknown"] is not True
+    assert KEY in error["message"]
+    assert audit_records(env)[-1]["result"]["outcome"] == "created"
+    assert attempts(env) == [("unknown", 0)]  # the transaction did not commit
+
+
+@pytest.mark.parametrize("kind", ["rejected", "already_exists"])
+@pytest.mark.parametrize(
+    "exc",
+    [sqlite3.OperationalError("database is locked"), lease.LeaseLost("taken over")],
+    ids=["busy", "lost"],
+)
+def test_a_refused_t12_or_t13_leaves_the_attempt_unknown_with_a_warning(
+    env: Env, monkeypatch: pytest.MonkeyPatch, kind: str, exc: Exception
+) -> None:
+    refuse_transition(monkeypatch, {"T12", "T13"}, exc)
+    if kind == "already_exists":
+        answer_fail(env, 20, "already_exists", doc=load_sample("ticketctl", "error-already-exists"))
+        want = 20
+    else:
+        answer_fail(env, 12, "rejected")
+        want = 12
+    code, out, _ = go(env, "--json")
+    assert code == want
+    assert attempts(env) == [("unknown", 0)] and env.row().status == "unknown"
+    assert audit_records(env)[-1]["result"]["outcome"] == "failed"  # what ticketctl said
+    warned = [w for w in log_events(env, "warning") if w["code"] == "attempt_not_resolved"]
+    assert len(warned) == 1 and warned[0]["draft_id"] == D0
+    assert len(writes(env)) == 1
+    assert_clean(env)
+
+
 def signal_during_the_call(monkeypatch: pytest.MonkeyPatch, signum: int) -> None:
     """The signal arrives after the write call was marked sent, while ticketctl runs."""
     real = tc.Client.create_write
@@ -515,25 +584,68 @@ def test_a_signal_during_a_definite_failure_is_raised_once_nothing_was_written(
     assert_clean(env)
 
 
+class RenewalDepth:
+    """Counts the ``Lease.renewing`` blocks that are open right now."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.depth = 0
+        real = lease.Lease.renewing
+        depth = self
+
+        @contextmanager
+        def spy(this: lease.Lease) -> Iterator[None]:
+            depth.depth += 1
+            try:
+                with real(this):
+                    yield
+            finally:
+                depth.depth -= 1
+
+        monkeypatch.setattr(lease.Lease, "renewing", spy)
+
+
 def test_the_write_budget_does_not_outlive_the_lease(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The lease is renewed while the write call runs (a 300 s call outlasts a 60 s lease)."""
-    seen: list[bool] = []
-    real = lease.Lease.renewing
+    """The lease is renewed while the write call runs (a 300 s call outlasts a 60 s lease).
 
-    from contextlib import contextmanager
+    The interactive loop is patched away, so the only renewal that can be open when the call
+    starts is the write step's own.
+    """
+    renewal = RenewalDepth(monkeypatch)
+    during: list[int] = []
+    real = tc.Client.create_write
 
-    @contextmanager
-    def spy(self: lease.Lease) -> Iterator[None]:
-        seen.append(True)
-        with real(self):
-            yield
+    def write(self: tc.Client, *args: Any, **kw: Any) -> tc.CreateWrite:
+        during.append(renewal.depth)  # the fake ticketctl runs inside this call
+        return real(self, *args, **kw)
 
+    monkeypatch.setattr(tc.Client, "create_write", write)
     answer_ok(env)
-    monkeypatch.setattr(lease.Lease, "renewing", spy)
     assert go(env)[0] == 0
-    assert seen  # entered for the write (the interactive loop is patched away)
+    assert during == [1]
+    assert renewal.depth == 0
+
+
+def test_the_lease_is_renewed_while_the_override_question_is_open(
+    tmp_path: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A human who takes over a minute on the second question must not lose the lease."""
+    e = escalated_env(tmp_path)
+    monkeypatch.setattr("ticket_create.create.open_tty", lambda: pty_tty)
+    approve(monkeypatch)
+    renewal = RenewalDepth(monkeypatch)
+    asked: list[tuple[str, int]] = []
+
+    def answer(tty: Tty, question: str) -> str:
+        asked.append((question, renewal.depth))
+        return "y"
+
+    monkeypatch.setattr(create, "read_answer", answer)
+    assert go(e)[0] == 0
+    [(question, depth)] = asked
+    assert question.startswith("A hook asked for review") and depth == 1
+    assert len(writes(e)) == 2 and renewal.depth == 0
 
 
 # --- --again ---------------------------------------------------------------------------------
@@ -590,17 +702,48 @@ def test_a_second_create_after_an_unknown_one_uses_the_same_key(env: Env) -> Non
 # --- provider text is hostile ----------------------------------------------------------------
 
 
-def test_provider_text_is_sanitized_everywhere_it_goes(env: Env) -> None:
-    hostile = "ok\x1b]0;pwned\x07\x1b[31m red ‮ rtl"
+def state_files(env: Env) -> dict[str, bytes]:
+    state = env.state_home / "ticket-create"
+    return {name: (state / name).read_bytes() for name in ("audit.jsonl", "log.jsonl")}
+
+
+def strings_of(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield from strings_of(k)
+            yield from strings_of(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from strings_of(v)
+
+
+def assert_no_control_text(text: str) -> None:
+    bad = [c for c in text if (ord(c) < 32 and c not in "\n") or ord(c) == 127 or c in "\u202e"]
+    assert not bad, bad
+
+
+@pytest.mark.parametrize("flags", [(), ("--json",)], ids=["text", "json"])
+def test_provider_text_is_sanitized_everywhere_it_goes(env: Env, flags: tuple[str, ...]) -> None:
+    hostile = "ok\x1b]0;pwned\x07\x1b[31m red \u202e rtl"
     answer_fail(env, 12, "rejected", message=hostile)
-    code, out, err = go(env)
+    code, out, err = go(env, *flags)
     assert code == 12
     for text in (out, err):
-        assert "\x1b" not in text and "\x07" not in text and "‮" not in text
-    state = env.state_home / "ticket-create"
-    for name in ("audit.jsonl", "log.jsonl"):
-        raw = (state / name).read_text()
-        assert "pwnedtitle" not in raw and "redtext" not in raw
+        assert_no_control_text(text)
+    shown = "ok<U+001B>]0;pwned<U+0007><U+001B>[31m red <U+202E> rtl"
+    if flags:  # the object carries the provider's message, with the control characters named
+        assert json.loads(out)["error"]["details"]["lower_error"]["message"] == shown
+    else:  # the plain text names the code only
+        assert "ticketctl create failed (rejected)" in err
+    assert "pwned" not in err
+    for name, raw in state_files(env).items():
+        assert b"\x1b" not in raw and b"\\u001b" not in raw.lower(), name
+        assert b"pwned" not in raw and b"rtl" not in raw, name  # provider text is never stored
+        for line in raw.decode().splitlines():
+            for text in strings_of(json.loads(line)):
+                assert_no_control_text(text)
 
 
 def test_a_hostile_key_or_url_is_not_a_created_ticket(env: Env) -> None:
@@ -621,13 +764,45 @@ def test_the_log_records_the_lower_call_without_text(env: Env) -> None:
     assert calls and calls[-1]["tool"] == "ticketctl" and calls[-1]["exit_code"] == 0
 
 
-def test_no_credential_or_run_token_reaches_the_audit_or_the_log(env: Env) -> None:
-    answer_ok(env)
-    assert go(env)[0] == 0
-    row_token = "run_token"
-    state = env.state_home / "ticket-create"
-    for name in ("audit.jsonl", "log.jsonl"):
-        assert row_token not in (state / name).read_text()
+TOKEN = "tok-5f2a9c71e0b84d36"
+
+
+@pytest.mark.parametrize("path", ["created", "unreadable"])
+def test_no_credential_reaches_the_audit_the_log_or_the_output(
+    tmp_path: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    """The client holds the token (``credential_env``); ticketctl's own noise must not travel."""
+    e = Env(
+        tmp_path,
+        extra_config={"credential_env": ["TC_FAKE_SCENARIO", "TC_FAKE_PYTHON", "TC_TEST_TOKEN"]},
+    )
+    e.env["TC_TEST_TOKEN"] = TOKEN
+    e.seed()
+    e.plan(times=None)
+    monkeypatch.setattr("ticket_create.create.open_tty", lambda: pty_tty)
+    approve(monkeypatch)
+    if path == "created":
+        e.scenario.add(
+            "ticketctl",
+            match=["create", "--yes"],
+            stdout_json=OK,
+            schema=CREATE_SCHEMA,
+            stderr=f"debug: using {TOKEN}\n",
+        )
+    else:
+        e.scenario.add(
+            "ticketctl",
+            match=["create", "--yes"],
+            stdout=f"Authorization: Bearer {TOKEN}",
+            stderr=f"debug: using {TOKEN}\n",
+            exit=1,
+        )
+    code, out, err = go(e, "--json")
+    assert code == (0 if path == "created" else 12)
+    assert TOKEN not in out + err
+    for name, raw in state_files(e).items():
+        assert TOKEN.encode() not in raw, name
+    assert TOKEN not in json.dumps(json.loads(out))  # details and every other member
 
 
 # --- the second question (escalation) --------------------------------------------------------
@@ -640,15 +815,27 @@ ESCALATED_DETAILS = {
 OVERRIDE = "A hook asked for review. Override and create? [y/N]"
 
 
-def escalated_env(tmp_path: Path, *, second: str = "ok") -> Env:
+def escalated_env(
+    tmp_path: Path,
+    *,
+    second: str = "ok",
+    details: dict[str, Any] | None = None,
+    again: bool = False,
+    plan: dict[str, object] | None = None,
+) -> Env:
     e = Env(tmp_path)
-    e.seed()
-    e.plan(times=None)
+    if again:
+        e.seed(status="created", created_key="PROJ-1", created_url="https://x.example/PROJ-1")
+        e.plan(plan_doc(key=f"{KEY0}:1"), times=None)
+    else:
+        e.seed()
+        e.plan(plan, times=None)
+    shown = ESCALATED_DETAILS if details is None else details
     e.scenario.add(
         "ticketctl",
         match=["create", "--yes"],
         forbid=["--override-escalation"],
-        stdout=json.dumps(envelope("escalated", details=ESCALATED_DETAILS)),
+        stdout=json.dumps(envelope("escalated", details=shown)),
         exit=13,
         times=1,
     )
@@ -663,15 +850,30 @@ def escalated_env(tmp_path: Path, *, second: str = "ok") -> Env:
         e.scenario.add(
             "ticketctl",
             match=["create", "--yes", "--override-escalation"],
-            stdout=json.dumps(envelope("escalated", details=ESCALATED_DETAILS)),
+            stdout=json.dumps(envelope("escalated", details=shown)),
             exit=13,
         )
     return e
 
 
-def start(pty: Pty, env: Env) -> PtySession:
-    argv = [sys.executable, "-m", "ticket_create", *env.argv(draft=D0[:12])]
-    return pty(argv, rows=24, cols=80, env=env.env, timeout=30.0)
+def start(
+    pty: Pty, env: Env, *extra: str, rows: int = 24, cols: int = 80, draft: str = D0[:12]
+) -> PtySession:
+    argv = [sys.executable, "-m", "ticket_create", *env.argv(*extra, draft=draft)]
+    return pty(argv, rows=rows, cols=cols, env=env.env, timeout=30.0)
+
+
+def tap(s: PtySession) -> bytearray:
+    """Every byte the program wrote, so a test can count how often a question was asked."""
+    fed = bytearray()
+    feed = s.emulator.feed
+
+    def tapped(data: bytes) -> Any:
+        fed.extend(data)
+        return feed(data)
+
+    s.emulator.feed = tapped  # type: ignore[method-assign]
+    return fed
 
 
 def say_yes_to_the_plan(s: PtySession) -> None:
@@ -728,11 +930,103 @@ def test_escalation_declined_exits_13_and_keeps_the_draft(
 def test_escalation_does_not_loop(pty: Pty, tmp_path: Path) -> None:
     e = escalated_env(tmp_path, second="escalated")
     s = start(pty, e)
+    fed = tap(s)
     say_yes_to_the_plan(s)
     s.line("y")
     assert s.wait_exit() == 13
     assert len(writes(e)) == 2  # one override, never a third call
+    assert fed.count(OVERRIDE.encode()) == 1  # and no second question to answer y to
     assert attempts(e) == [("failed", 0), ("failed", 0)]
+
+
+LONG_REASON = "\n".join(f"the hook says line {i} of a long reason" for i in range(120))
+MANY_HOOKS = [f"a-rather-long-hook-name-number-{i:02}" for i in range(20)]
+
+
+def test_y_is_refused_when_the_reason_is_cut(pty: Pty, tmp_path: Path) -> None:
+    e = escalated_env(tmp_path, details={**ESCALATED_DETAILS, "hook_stderr": LONG_REASON})
+    s = start(pty, e)
+    say_yes_to_the_plan(s)
+    assert "more characters; sha256" in s.screen  # the reason did not fit
+    s.line("y")
+    assert s.wait_exit() == 13
+    assert len(writes(e)) == 1  # no second write
+    assert attempts(e) == [("failed", 0)] and e.row().status == "ready"
+
+
+def test_y_is_refused_when_the_layout_is_refused(pty: Pty, tmp_path: Path) -> None:
+    """The plan screen still fits, the second screen (a long reason and long hook list) does not."""
+    e = escalated_env(
+        tmp_path,
+        details={**ESCALATED_DETAILS, "escalated_hooks": MANY_HOOKS, "hook_stderr": LONG_REASON},
+        plan=plan_doc(description="Stored body"),  # one row of body: the plan screen needs less
+    )
+    s = start(pty, e, rows=ROWS_THAT_REFUSE_THE_SECOND_SCREEN)
+    s.wait_for("Create this ticket? [y/N]")
+    s.line("y")
+    s.wait_for("terminal too small")
+    assert OVERRIDE not in s.screen  # the closed refused line offers only e and cancel
+    s.line("y")
+    assert s.wait_exit() == 13
+    assert len(writes(e)) == 1
+    assert attempts(e) == [("failed", 0)] and e.row().status == "ready"
+
+
+ROWS_THAT_REFUSE_THE_SECOND_SCREEN = 15
+
+
+def test_a_resize_between_the_draw_and_the_answer_drops_the_answer(
+    pty: Pty, tmp_path: Path
+) -> None:
+    e = escalated_env(tmp_path)
+    s = start(pty, e)
+    fed = tap(s)
+    say_yes_to_the_plan(s)
+    assert fed.count(OVERRIDE.encode()) == 1
+    s.resize(24, 100)
+    s.line("y")  # typed for the old size: dropped, the screen is drawn again
+    s.wait_for(lambda _em: fed.count(OVERRIDE.encode()) == 2)
+    assert len(writes(e)) == 1
+    s.line("y")  # the answer for the size the human now sees
+    assert s.wait_exit() == 0
+    assert len(writes(e)) == 2 and attempts(e) == [("failed", 0), ("created", 0)]
+
+
+def test_the_calls_decision_ids_come_first_and_only_on_the_override_attempt_extras(
+    pty: Pty, tmp_path: Path
+) -> None:
+    e = escalated_env(tmp_path)
+    own = [f"own-{i:02}" for i in range(1, 16)]
+    s = start(pty, e, *[f"--decision-id={d}" for d in own])
+    say_yes_to_the_plan(s)
+    s.line("y")
+    assert s.wait_exit() == 0
+    attempted = [r for r in audit_records(e) if r["phase"] == "attempted"]
+    outcomes = [r for r in audit_records(e) if r["phase"] == "outcome"]
+    assert len(attempted) == len(outcomes) == 2
+    # the first attempt carries the call's own ids only; ticketctl's ids join the override attempt
+    assert attempted[0]["decision_id"] == outcomes[0]["decision_id"] == own
+    capped = [*own, "dec-1"]  # 15 own + dec-1 = 16; dec-2 does not fit
+    assert attempted[1]["decision_id"] == outcomes[1]["decision_id"] == capped
+    assert len(capped) == 16
+
+
+def test_again_with_an_escalation_raises_the_generation_once_and_keeps_the_key(
+    pty: Pty, tmp_path: Path
+) -> None:
+    e = escalated_env(tmp_path, again=True)
+    s = start(pty, e, "--again")
+    say_yes_to_the_plan(s)
+    s.line("y")
+    assert s.wait_exit() == 0
+    first, second = writes(e)
+    assert f"--dedupe-key={KEY0}:1" in first and f"--dedupe-key={KEY0}:1" in second
+    row = e.row()
+    assert row.generation == 1 and row.status == "created" and row.created_key == KEY
+    assert [(a.generation, a.key, a.outcome) for a in row.attempts] == [
+        (1, f"{KEY0}:1", "failed"),
+        (1, f"{KEY0}:1", "created"),
+    ]
 
 
 def test_a_killed_process_after_t10_leaves_the_attempt_unknown(pty: Pty, tmp_path: Path) -> None:
@@ -744,20 +1038,214 @@ def test_a_killed_process_after_t10_leaves_the_attempt_unknown(pty: Pty, tmp_pat
         match=["create", "--yes"],
         stdout_json=OK,
         schema=CREATE_SCHEMA,
-        delay=8.0,
+        delay=2.0,  # long enough to be killed during the call, short enough to end by itself
     )
     s = start(pty, e)
-    s.wait_for("Create this ticket? [y/N]")
-    s.line("y")
-    deadline = time.monotonic() + 20
-    while not writes(e) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert writes(e)
-    s.send_signal(signal.SIGKILL)  # the exact pid of the child this test started
-    s.wait_exit()
+    try:
+        s.wait_for("Create this ticket? [y/N]")
+        s.line("y")
+        deadline = time.monotonic() + 20
+        while not writes(e) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert writes(e)
+        s.send_signal(signal.SIGKILL)  # the process group of the child this test started
+        s.wait_exit()
+    finally:
+        wait_for_the_fake(e)
     row = e.row()
     assert row.status == "unknown" and attempts(e) == [("unknown", 0)]
     assert pairs(e) == [("attempted", "create", "attempted")]  # no outcome: the call was killed
     # pointers for the leftovers: the lease row is taken over by the next call
     with open_store(e.env) as store:
         assert store.conn.execute("SELECT count(*) FROM lease").fetchone()[0] == 1
+
+
+def wait_for_the_fake(e: Env) -> None:
+    """Wait (bounded) until the fake ticketctl the call started has ended by itself.
+
+    The fake ends after its scripted delay; the recorded pid is checked against /proc first, so
+    a pid that now belongs to another process is never waited for. Nothing is signaled.
+    """
+    for call in e.scenario.calls("ticketctl"):
+        if call["argv"][:2] != ["create", "--yes"]:
+            continue
+        cmdline = Path(f"/proc/{int(call['pid'])}/cmdline")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            try:
+                parts = cmdline.read_bytes().split(b"\0")
+            except OSError:
+                break  # it has ended
+            if not any(p.endswith(b"fakebin/_fake.py") for p in parts) or b"--yes" not in parts:
+                break  # the pid belongs to something else now (or is a zombie: empty)
+            time.sleep(0.05)
+        else:
+            raise AssertionError(f"the fake ticketctl (pid {cmdline.parent.name}) did not end")
+
+
+KILL_BEFORE_T10 = """\
+import os, sys, time
+from pathlib import Path
+from ticket_create import transitions
+from ticket_create.cli import main
+
+marker, real = Path(sys.argv[1]), transitions.apply
+
+
+def apply(conn, draft_id, tid, **kw):
+    if tid == "T10":
+        marker.write_text(str(os.getpid()))
+        time.sleep(30)  # bounded: the test kills this process long before
+    return real(conn, draft_id, tid, **kw)
+
+
+transitions.apply = apply
+raise SystemExit(main(sys.argv[2:]))
+"""
+
+
+def test_a_process_killed_before_t10_sends_nothing_and_the_next_create_goes_on(
+    pty: Pty, tmp_path: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = Env(tmp_path)
+    e.seed()
+    e.plan(times=None)
+    before = e.row()
+    launcher, marker = tmp_path / "launcher.py", tmp_path / "t10.marker"
+    launcher.write_text(KILL_BEFORE_T10)
+    argv = [sys.executable, str(launcher), str(marker), *e.argv()]
+    s = pty(argv, rows=24, cols=80, env=e.env, timeout=30.0)
+    s.wait_for("Create this ticket? [y/N]")
+    s.line("y")
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        if marker.exists() and marker.read_text():
+            break
+        time.sleep(0.05)
+    assert marker.read_text() == str(s.pid)  # stopped at T10, in the process this test started
+    s.send_signal(signal.SIGKILL)  # the process group this test started: the launcher alone
+    s.wait_exit()
+    # the draft is unchanged, the attempted record has no outcome, nothing was sent
+    assert e.row() == before and e.row().attempts == ()
+    assert pairs(e) == [("attempted", "create", "attempted")]
+    assert writes(e) == []
+    [orphan] = audit_records(e)
+    # the next create takes the stale lease over and writes the ticket from the unchanged draft
+    monkeypatch.setattr("ticket_create.create.open_tty", lambda: pty_tty)
+    approve(monkeypatch)
+    answer_ok(e)
+    code, out, _ = go(e)
+    assert code == 0 and KEY in out
+    assert attempts(e) == [("created", 0)] and e.row().status == "created"
+    assert pairs(e) == [
+        ("attempted", "create", "attempted"),  # the killed call's record stays unpaired
+        ("attempted", "create", "attempted"),
+        ("outcome", "create", "created"),
+    ]
+    assert audit_records(e)[1]["attempt_id"] != orphan["attempt_id"]
+    assert lease_count(e) == 0
+
+
+# --- more of the write step's rules ---------------------------------------------------------
+
+
+def test_a_stored_draft_that_differs_from_the_plan_exits_1_before_any_record(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interactive(self: Review, tty: Tty) -> Approved:
+        planned = self.plan()
+        drafts.update_draft(self.store.conn, D0, {"title": "Changed after the plan"})
+        return Approved(planned, HASH1, self.actor, False)
+
+    monkeypatch.setattr(Review, "interactive", interactive)
+    answer_ok(env)
+    code, out, _ = go(env, "--json")
+    assert code == 1 and json.loads(out)["error"]["code"] == "internal"
+    assert audit_records(env) == [] and writes(env) == []
+    row = env.row()
+    assert row.title == "Changed after the plan" and row.status == "ready" and row.attempts == ()
+
+
+def test_again_with_a_definite_failure_keeps_the_new_generation(
+    tmp_path: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = Env(tmp_path)
+    e.seed(status="created", created_key="PROJ-1", created_url="https://x.example/PROJ-1")
+    e.plan(plan_doc(key=f"{KEY0}:1"), times=None)
+    monkeypatch.setattr("ticket_create.create.open_tty", lambda: pty_tty)
+    approve(monkeypatch)
+    answer_fail(e, 12, "rejected")
+    code, _, _ = go(e, "--again")
+    assert code == 12
+    row = e.row()
+    assert (row.generation, row.created_key) == (1, None)  # the old ticket is forgotten (T10)
+    assert row.status == "ready"
+    assert [(a.generation, a.outcome) for a in row.attempts] == [(1, "failed")]
+    assert len(writes(e)) == 1
+
+
+def test_again_without_sprint_resets_the_sprint_of_the_new_generation(
+    tmp_path: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = Env(tmp_path)
+    e.seed(
+        status="created",
+        created_key="PROJ-1",
+        created_url="https://x.example/PROJ-1",
+        sprint=drafts.Sprint(selector="open", step="done"),
+    )
+    e.plan(plan_doc(key=f"{KEY0}:1"), times=None)
+    monkeypatch.setattr("ticket_create.create.open_tty", lambda: pty_tty)
+    approve(monkeypatch)
+    answer_ok(e)
+    code, _, _ = go(e, "--again")
+    assert code == 0
+    assert e.row().sprint == drafts.Sprint()  # no selector, step none: nothing to add to a sprint
+
+
+def test_an_ambiguous_answer_exits_21_with_the_candidates(env: Env) -> None:
+    answer_fail(env, 21, "ambiguous_site", details={"candidates": ["main", "other"]})
+    code, out, _ = go(env, "--json")
+    assert code == 21
+    error = json.loads(out)["error"]
+    assert (error["code"], error["details"]["candidates"]) == ("ambiguous", ["main", "other"])
+    assert attempts(env) == [("failed", 0)]
+    assert audit_records(env)[-1]["result"]["code"] == "ambiguous"
+
+
+def test_an_ambiguous_answer_lists_the_candidates_in_text_mode(env: Env) -> None:
+    answer_fail(env, 21, "ambiguous_site", details={"candidates": ["main", "other"]})
+    code, _, err = go(env)
+    assert code == 21
+    assert "candidate: main" in err and "candidate: other" in err
+
+
+def test_a_rejected_answer_on_labels_names_the_dedupe_label(env: Env) -> None:
+    answer_fail(env, 12, "rejected", details={"field_errors": {"labels": "not allowed"}})
+    code, out, _ = go(env, "--json")
+    assert code == 12
+    error = json.loads(out)["error"]
+    assert error["code"] == "lower_failed"
+    assert "dedupe label" in error["message"] and "ticketctl directly" in error["message"]
+    assert attempts(env) == [("failed", 0)] and env.row().status == "ready"
+
+
+def test_the_log_records_the_state_changes_and_the_call_of_a_create(env: Env) -> None:
+    answer_ok(env)
+    assert go(env)[0] == 0
+    states = [(e["from"], e["to"], e["reason"]) for e in log_events(env, "draft_state")]
+    assert ("ready", "unknown", "create_started") in states
+    assert ("unknown", "created", "created") in states
+    [call] = [e for e in log_events(env, "lower_call") if e.get("call") == "create"]
+    assert call["tool"] == "ticketctl" and call["exit_code"] == 0 and call["draft_id"] == D0
+    assert isinstance(call["duration_ms"], int)
+
+
+def test_the_log_records_a_failed_create_state_change(env: Env) -> None:
+    answer_fail(env, 12, "rejected")
+    assert go(env)[0] == 12
+    states = [(e["from"], e["to"], e["reason"]) for e in log_events(env, "draft_state")]
+    assert ("ready", "unknown", "create_started") in states
+    assert ("unknown", "ready", "create_failed") in states
+    [call] = [e for e in log_events(env, "lower_call") if e.get("call") == "create"]
+    assert call["exit_code"] == 12

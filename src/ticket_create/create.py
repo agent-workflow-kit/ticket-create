@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import signal
+import sqlite3
 import time
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack, nullcontext
@@ -921,8 +922,8 @@ def _resolve_failed(
             attempt_n=n,
             ticketctl_attempt_id=ticketctl_attempt_id,
         )
-    except (StateError, ValueError, TypeError):
-        call.note("attempt_not_resolved")
+    except (StateError, ValueError, TypeError, sqlite3.Error, OSError):
+        call.note("attempt_not_resolved")  # a busy or full database is the same safe side
         return
     if applied.draft is not None:
         _log_state(call, draft_id, "unknown", applied.draft.status, "create_failed")
@@ -1017,12 +1018,13 @@ def _landed(
             ticket_url=url,
             ticketctl_attempt_id=written.ticketctl_attempt_id,
         )
-    except (StateError, ValueError, TypeError) as exc:
-        lost = getattr(exc, "reason", None) == "locked"
+    except (StateError, ValueError, TypeError, sqlite3.Error, OSError) as exc:
+        lost = getattr(exc, "reason", None) == "locked"  # a busy database is not a lost lease
         raise _with(
             CliError(
                 "unavailable",
-                "the ticket was created but the draft could not be updated",
+                # the key is in the text: --json carries it in details, the human reads this line
+                f"the ticket {sanitize(key)} was created but the draft could not be updated",
                 reason="locked" if lost else None,
                 details={"key": key},
             ),
@@ -1076,6 +1078,13 @@ def _override_question(review: Review, planned: Planned, escalation: tc.Escalati
     return answer in ("y", "yes") and not drawn.refused and drawn.cut == 0
 
 
+def _ask_override(review: Review, approved: Approved, asked: _Escalated) -> bool:
+    """The second question, with the lease renewed while the human reads and answers it."""
+    lease = review.entered.lease
+    with lease.renewing() if lease is not None else nullcontext():
+        return _override_question(review, approved.planned, asked.escalation)
+
+
 def write_step(call: CreateCall, review: Review, approved: Approved) -> Outcome:
     """Step 6: the write (issue #37). The step ``run`` takes after the human's yes.
 
@@ -1091,9 +1100,7 @@ def write_step(call: CreateCall, review: Review, approved: Approved) -> Outcome:
         try:
             return _write_once(call, review, approved, escalation, first=round_ == 0)
         except _Escalated as asked:
-            if round_ + 1 == MAX_WRITES or not _override_question(
-                review, approved.planned, asked.escalation
-            ):
+            if round_ + 1 == MAX_WRITES or not _ask_override(review, approved, asked):
                 raise asked.error from None
             escalation = asked.escalation
     raise CliError("internal", "the write ended without a result")  # pragma: no cover

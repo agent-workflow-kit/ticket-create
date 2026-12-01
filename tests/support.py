@@ -232,7 +232,9 @@ class Scenario:
         }
 
     def calls(self, tool: str | None = None) -> list[dict[str, Any]]:
-        """Every call the fakes received, in order: ``tool``, ``argv``, ``stdin``, ``entry``."""
+        """Every call the fakes received, in order (tool, argv, stdin, entry, pid).
+
+        ``pid`` is the fake's own process id, so a test can end exactly that process."""
         log = Path(str(self.path) + ".calls.jsonl")
         if not log.exists():
             return []
