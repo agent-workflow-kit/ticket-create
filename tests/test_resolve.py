@@ -130,7 +130,7 @@ def test_ticketctl_config_path_is_passed_as_config(tc: Ticketctl, tmp_path: Path
     config = make_config(tmp_path, f"ticketctl:\n  config: {cfg_file}\n")
     resolve.resolve_site(config, tc.env, resolve.ProjectChoice("DEMO", None))
     assert tc.sc.calls("ticketctl")[0]["argv"] == [
-        "sites", "resolve", "DEMO-1", "--json", "--config", str(cfg_file),
+        "sites", "resolve", "DEMO-1", "--json", f"--config={cfg_file}",
     ]  # fmt: skip
 
 

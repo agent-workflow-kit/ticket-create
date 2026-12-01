@@ -1,0 +1,1 @@
+{"probe": true, "valid": true, "warnings": [], "sites": [{"account_id": "acct-0001", "problems": [{"logical": "estimate", "problem": "missing"}], "queries": [{"error": null, "name": "mine", "valid": true}], "site": "main"}]}

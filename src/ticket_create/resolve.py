@@ -20,19 +20,13 @@ import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-from . import artifact, gateway, grammars, siblings
+from . import artifact, gateway, grammars, ticketctl_client
 from .config import Config
 from .errors import CliError, usage_error
-from .sanitize import sanitize
 
 MAX_CANDIDATE = 256  # schemas/defs.json: error_details.candidates items maxLength
 MAX_CANDIDATES = 200
-_CODE = r"[a-z][a-z0-9_]{0,63}"  # schemas/defs.json: $defs/code
-CALL_TIMEOUT = 60.0
-MAX_CALL_OUTPUT = 1024 * 1024
-PLACEHOLDER_NUMBER = 1  # ``sites resolve <PROJECT>-1``: the number is a placeholder
 
 # --- project and site --------------------------------------------------------------
 
@@ -77,82 +71,12 @@ def resolve_site(config: Config, env: Mapping[str, str], choice: ProjectChoice) 
     return _ticketctl_sites_resolve(config, env, choice.project)
 
 
-# TODO(#21): the ticketctl client owns every ticketctl read; move this call there and keep the
-# signature (project in, site out, ``CliError`` for exit 21 and lower failures).
 def _ticketctl_sites_resolve(config: Config, env: Mapping[str, str], project: str) -> str:
-    """``ticketctl sites resolve <PROJECT>-1 --json`` (offline: ticketctl's own site rules).
+    """The site ``<PROJECT>-1`` resolves to, asked of ticketctl through the ticketctl client.
 
-    The project must fullmatch the project grammar before it is placed in argv (a value such as
-    ``--config=/x`` is refused, never passed on).
+    ``CliError`` for exit 21 (``ambiguous``), a missing ticketctl and lower failures.
     """
-    if re.fullmatch(grammars.PROJECT, project) is None:
-        raise usage_error("invalid_argument", "--project does not match the project grammar")
-    argv = ["ticketctl", "sites", "resolve", f"{project}-{PLACEHOLDER_NUMBER}", "--json"]
-    if config.ticketctl_config is not None:
-        argv += ["--config", str(config.ticketctl_config)]
-    got = gateway.run(argv, env=dict(env), timeout=CALL_TIMEOUT, max_output=MAX_CALL_OUTPUT)
-    if got.not_found:
-        tool = siblings.SIBLING_BY_TOOL["ticketctl"]
-        raise CliError(
-            "tool_missing",
-            f"ticketctl was not found on PATH. Install with: {tool.install}",
-            details={"tool": tool.tool, "install": tool.install},
-        )
-    body = _json_object(got.stdout) if not (got.truncated or got.incomplete) else None
-    if got.returncode == 21:
-        raise CliError(
-            "ambiguous",
-            "several sites match the project: pass --site",
-            details={"candidates": _candidates(body)},
-        )
-    if got.returncode == 0 and body is not None:
-        site = body.get("site")
-        if isinstance(site, str) and re.fullmatch(grammars.SITE, site):
-            return site
-    details: dict[str, Any] = {"tool": "ticketctl"}
-    lower = _lower_error(body)
-    if lower:
-        details["lower_error"] = lower
-    raise CliError("lower_failed", "ticketctl sites resolve gave no usable site", details=details)
-
-
-def _lower_error(body: Mapping[str, Any] | None) -> dict[str, str]:
-    """ticketctl's error as schemas/defs.json ``lower_error``, or ``{}`` without a valid code.
-
-    ``message`` is sanitized and capped; ``reason`` is kept only when it is itself a valid code.
-    """
-    error = body.get("error") if body else None
-    if not isinstance(error, Mapping):
-        return {}
-    code = error.get("code")
-    if not isinstance(code, str) or not re.fullmatch(_CODE, code):
-        return {}
-    lower = {"code": code}
-    message = error.get("message")
-    if isinstance(message, str):
-        lower["message"] = sanitize(message)[:MAX_CANDIDATE]
-    reason = error.get("reason")
-    if isinstance(reason, str) and re.fullmatch(_CODE, reason):
-        lower["reason"] = reason
-    return lower
-
-
-def _json_object(text: str) -> dict[str, Any] | None:
-    try:
-        return gateway.parse_sibling_json(text)
-    except gateway.SiblingOutputError:
-        return None
-
-
-def _candidates(body: Mapping[str, Any] | None) -> list[str]:
-    """The candidate names of ticketctl's error envelope, tolerantly (none when unreadable)."""
-    error = body.get("error") if body else None
-    details = error.get("details") if isinstance(error, Mapping) else None
-    names = details.get("candidates") if isinstance(details, Mapping) else None
-    if not isinstance(names, list):
-        return []
-    items = [n for n in names if isinstance(n, str) and re.fullmatch(grammars.SITE, n)]
-    return items[:MAX_CANDIDATES]
+    return ticketctl_client.sites_resolve(config, env, project)
 
 
 # --- type and repo ----------------------------------------------------------------------
