@@ -25,7 +25,7 @@ import pytest
 from tests import golden
 from tests.hook_probe import HOOK_VARS
 from tests.test_hooks import PROBE, runs
-from ticket_create import audit, cli, create, hooks, log
+from ticket_create import audit, cli, create, finish, hooks, log
 from ticket_create.create import Approved, Cancelled, Review
 from ticket_create.errors import CliError
 from ticket_create.finish import AttemptFacts, CreateCall, OpenRecord, Parts
@@ -819,6 +819,37 @@ def test_a_signal_while_the_result_is_reported_keeps_the_exit_the_output_and_the
     assert_clean(env)
 
 
+@pytest.mark.parametrize("sig", [s for s, _ in SIGNALS])
+def test_a_signal_while_the_deferral_ends_keeps_the_exit_the_output_and_the_file(
+    env: Env, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sig: signal.Signals
+) -> None:
+    write_with(monkeypatch, created())
+    before = {s: signal.getsignal(s) for s, _ in SIGNALS}
+    put_back = finish.put_back
+
+    def signalled(previous: dict[int, Any]) -> None:
+        put_back(previous)
+        signal.raise_signal(sig)  # whatever handler is installed now must not raise
+
+    monkeypatch.setattr(finish, "put_back", signalled)
+    result = tmp_path / "result.json"
+    code, stdout, _ = env.run("--result-file", str(result), human=True)
+    assert code == 0 and stdout == f"{KEY}\n"
+    assert json.loads(result.read_text()) == {"ok": True}
+    assert {s: signal.getsignal(s) for s, _ in SIGNALS} == before
+    assert_clean(env)
+
+
+def test_the_deferral_ends_without_reinstalling_any_handler() -> None:
+    call = _call()
+    before = {s: signal.getsignal(s) for s, _ in SIGNALS}
+    call.defer_signals()
+    call.forget_deferral()
+    assert {s: signal.getsignal(s) for s, _ in SIGNALS} == {s: call._remember for s, _ in SIGNALS}  # pyright: ignore
+    for s, handler in before.items():
+        signal.signal(s, handler)
+
+
 def test_the_handlers_come_back_after_an_error_exit_too(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -849,6 +880,52 @@ def test_a_signal_between_the_finally_and_the_parts_still_runs_the_finish(
     assert code == 143
     assert pairs(env)[-1] == ("outcome", "create", "failed")
     assert_clean(env)
+
+
+def test_the_signals_are_deferred_before_the_parts_of_the_finish_are_built(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approve(monkeypatch)
+
+    def write(call: CreateCall, review: Review, approved: Approved) -> Outcome:
+        raise CliError("lower_failed", "refused", details={})  # no write is opened
+
+    monkeypatch.setattr(create, "write_step", write)
+    order: list[str] = []
+    defer = CreateCall.defer_signals
+
+    def deferring(self: CreateCall) -> None:
+        order.append("defer")
+        defer(self)
+
+    monkeypatch.setattr(CreateCall, "defer_signals", deferring)
+    parts = Parts
+
+    def building(**kw: Any) -> Parts:
+        order.append("parts")
+        return parts(**kw)
+
+    monkeypatch.setattr(create, "Parts", building)
+    env.run(human=True)
+    assert order[:2] == ["defer", "parts"]
+
+
+def test_an_async_hook_is_cancelled_when_a_signal_is_remembered_during_post_create() -> None:
+    call = _call()
+    call.sprint_ran = True  # post-create runs, no write may have landed
+    call.exit = Outcome(result={})
+    cancels: list[bool] = []
+
+    def post(name: str, object_id: str, fields: Any) -> None:
+        call._remember(signal.SIGTERM, None)  # pyright: ignore
+
+    before = {s: signal.getsignal(s) for s, _ in SIGNALS}
+    try:
+        call.finish(Parts(post=post, wait_hooks=cancels.append))
+    finally:
+        call.restore_signals()
+    assert cancels == [True]
+    assert {s: signal.getsignal(s) for s, _ in SIGNALS} == before
 
 
 # --- async hooks are cancelled on a signal or internal-error exit -------------------------------

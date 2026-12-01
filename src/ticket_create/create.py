@@ -784,7 +784,7 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
     stack.enter_context(raise_on_signals())
 
     def end_deferral() -> None:
-        call.restore_signals()
+        call.forget_deferral()  # no handler is touched: stack.close() puts the originals back
         stack.close()
 
     ctx.finalizers.append(end_deferral)

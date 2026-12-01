@@ -162,6 +162,15 @@ class CreateCall:
             put_back(self._previous)
             self._previous, self._deferred = {}, False
 
+    def forget_deferral(self) -> None:
+        """Clear the deferral state without touching a handler (the caller restores the originals).
+
+        ``restore_signals`` puts back whatever was installed before the deferral, which in
+        ``create`` is the raising handlers; a signal landing before the caller restores the
+        originals would then raise out of the finalizer.
+        """
+        self._previous, self._deferred = {}, False
+
     def _note(self, exc: BaseException) -> None:
         """A signal that reached a part of ``finish`` as an exception is remembered, not raised."""
         if isinstance(exc, SignalExit):
@@ -304,17 +313,18 @@ class CreateCall:
     def finish(self, parts: Parts) -> None:
         """Every part that must run on every exit. Never raises; each part is independent."""
         self.defer_signals()
-        final = self.final_exit()
-        # an async hook is cancelled on a signal or an internal-error exit, not on a returned error
-        cancel = isinstance(final, SignalExit) or (
-            isinstance(final, CliError) and final.code == "internal"
-        )
         self._part("delete_workdir", parts.delete_workdir)
         self._part("close_records", self._close_records)
         if (self.records or self.sprint_ran or self.accepted) and parts.post is not None:
             post = parts.post
             self._part("post_create", lambda: self._post_create(post, parts.hold))
         self._part("release_lease", parts.release_lease)
+        # an async hook is cancelled on a signal or internal-error exit, not on a returned error;
+        # computed here so a signal remembered during post-create or the lease release counts
+        final = self.final_exit()
+        cancel = isinstance(final, SignalExit) or (
+            isinstance(final, CliError) and final.code == "internal"
+        )
         self._part("wait_hooks", lambda: parts.wait_hooks(cancel))
         self._part("close_terminal", parts.close_terminal)
         self._part("close_store", parts.close_store)
