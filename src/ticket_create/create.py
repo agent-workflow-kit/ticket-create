@@ -42,7 +42,7 @@ import argparse
 import signal
 import time
 from collections.abc import Mapping
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -667,17 +667,19 @@ class _Resources:
         lease = self.entered.lease if self.entered is not None else None
         return lease.renewing() if lease is not None else nullcontext()
 
-    def wait_hooks(self) -> None:
+    def wait_hooks(self, cancel: bool) -> None:
+        """Wait for the async hooks and log them; ``cancel`` (a signal or an internal error) kills
+        them instead, as leaving the runner by an exception does."""
         if self.runner is not None:
-            self.runner.__exit__(None, None, None)  # waits for async hooks, logs them
+            self.runner.__exit__(SignalExit if cancel else None, None, None)
 
-    def close(self) -> None:
-        try:
-            if self.tty is not None:
-                self.tty.close()
-        finally:
-            if self.store is not None:
-                self.store.close()
+    def close_terminal(self) -> None:
+        if self.tty is not None:
+            self.tty.close()
+
+    def close_store(self) -> None:
+        if self.store is not None:
+            self.store.close()
 
 
 def write_step(call: CreateCall, review: Review, approved: Approved) -> Outcome:
@@ -775,30 +777,41 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
     flags = overrides.flags_from_args(args)
     call = CreateCall(actor=actor, decision_ids=ctx.decision_ids)
     res = _Resources()
-    with raise_on_signals():  # first, before the gate: SIGINT, SIGHUP, SIGTERM end the call
-        try:
-            try:
-                call.exit = _steps(ctx, args, call, res, actor, flags)
-            except SignalExit as sig:
-                call.exit = sig
-            except KeyboardInterrupt:
-                call.exit = SignalExit(130, signal.SIGINT)
-            except CliError as err:
-                call.exit = err
-            except BaseException as exc:  # noqa: BLE001 - every exit passes the finish step
-                call.exit = internal_error(exc)
-        finally:
-            call.finish(
-                Parts(
-                    delete_workdir=res.delete_workdir,
-                    post=res.runner.post if res.runner is not None else None,
-                    hold=res.hold,
-                    release_lease=res.release_lease,
-                    wait_hooks=res.wait_hooks,
-                    close=res.close,
-                )
+    # First, before the gate: SIGINT, SIGHUP, SIGTERM end the call. The handlers are not put back
+    # here: after the finish they only remember, until ``main`` has written the output and the
+    # result file and runs the finalizer (a signal in that window never changes the exit code).
+    stack = ExitStack()
+    stack.enter_context(raise_on_signals())
+
+    def end_deferral() -> None:
+        call.restore_signals()
+        stack.close()
+
+    ctx.finalizers.append(end_deferral)
+    try:
+        call.exit = _steps(ctx, args, call, res, actor, flags)
+    except SignalExit as sig:
+        call.exit = sig
+    except KeyboardInterrupt:
+        call.exit = SignalExit(130, signal.SIGINT)
+    except CliError as err:
+        call.exit = err
+    except BaseException as exc:  # noqa: BLE001 - every exit passes the finish step
+        call.exit = internal_error(exc)
+    finally:
+        call.defer_signals()  # before anything else: no signal can skip the finish
+        call.finish(
+            Parts(
+                delete_workdir=res.delete_workdir,
+                post=res.runner.post if res.runner is not None else None,
+                hold=res.hold,
+                release_lease=res.release_lease,
+                wait_hooks=res.wait_hooks,
+                close_terminal=res.close_terminal,
+                close_store=res.close_store,
             )
-        final = call.final_exit()
+        )
+    final = call.final_exit()
     _command_event(call, res, call.final_code(), started)
     if isinstance(final, Outcome):
         return final

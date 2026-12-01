@@ -79,7 +79,7 @@ def _result_file(parser: argparse.ArgumentParser) -> None:
         "--result-file",
         metavar="PATH",
         type=grammars.path_arg,
-        help="also write the --json document here (atomic, mode 0600)",
+        help="also write the --json document here (atomic, mode 0600; not on a signal exit)",
     )
 
 

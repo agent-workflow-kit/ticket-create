@@ -13,7 +13,9 @@ exit, none of them able to skip another:
    call opened.
 
 Writing the result file and the output stays with ``cli.main``, which does it from what ``run``
-returns or raises after this finishes.
+returns or raises after this finishes. The signal deferral outlives ``finish`` for that: ``run``
+registers its release on the context (``Context.finalizers``) and ``cli.main`` runs it after the
+output and the result file are written, so a signal in that window never changes the exit code.
 
 The write window. :meth:`open_write` writes the audit ``attempted`` record and from then on
 SIGINT, SIGHUP and SIGTERM are remembered, not raised. They stay remembered until
@@ -39,7 +41,7 @@ from __future__ import annotations
 import re
 import signal
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, nullcontext
 from dataclasses import dataclass, field
 from types import FrameType
 from typing import Any
@@ -82,6 +84,23 @@ class AttemptFacts:
     dedupe_key: str
     key: str | None = None
 
+    def valid_n(self) -> int | None:
+        n = self.n
+        return n if isinstance(n, int) and not isinstance(n, bool) and n >= 1 else None
+
+    def valid_plan_sha256(self) -> str | None:
+        return _matching("sha256", self.plan_sha256)
+
+    def valid_dedupe_key(self) -> str | None:
+        return _matching("dedupe_key", self.dedupe_key)
+
+
+def _matching(pattern: str, value: object) -> str | None:
+    """``value`` when it is a string the shape ``pattern`` of ``records`` accepts, else None."""
+    if isinstance(value, str) and re.fullmatch(records.DEF_PATTERNS[pattern], value):
+        return value
+    return None
+
 
 def _nothing() -> None:
     return None
@@ -99,8 +118,9 @@ class Parts:
     post: Callable[[str, str, Mapping[str, Any]], None] | None = None  # HookRunner.post
     hold: Callable[[], AbstractContextManager[None]] = _no_hold  # keeps the lease while it runs
     release_lease: Callable[[], None] = _nothing
-    wait_hooks: Callable[[], None] = _nothing  # async hooks, after the lease is released
-    close: Callable[[], None] = _nothing  # the terminal and the store
+    wait_hooks: Callable[[bool], None] = lambda cancel: None  # async hooks; True cancels them
+    close_terminal: Callable[[], None] = _nothing
+    close_store: Callable[[], None] = _nothing
 
 
 @dataclass
@@ -223,9 +243,11 @@ class CreateCall:
         """What the call ends with: the write's result, else the signal, else the step's exit."""
         exit_ = self.exit
         if self.write_may_have_landed:
-            if isinstance(exit_, Outcome | CliError):
+            if isinstance(exit_, Outcome) or (
+                isinstance(exit_, CliError) and exit_.code != "internal"
+            ):
                 return exit_
-            return CliError(  # no mapped result (a bug in the step): never claim a signal exit
+            return CliError(  # no mapped result (a signal, a bug): never claim either as the exit
                 "outcome_unknown", "the outcome of the write is not known", outcome_unknown=True
             )
         if self.pending_signal is not None:
@@ -242,7 +264,7 @@ class CreateCall:
 
     # -- post-create
 
-    def post_create_result(self, *, opened_record: bool) -> str:
+    def post_create_result(self) -> str:
         last = self.last_create_attempt
         sprint_failed = self.sprint_ran and self.sprint_step == "failed"
         if last is None:  # a sprint-only run, an accept, or a record that never made an attempt
@@ -252,12 +274,12 @@ class CreateCall:
                 return "reused"
             if any(r.action == "create" and r.may_have_landed for r in self.records):
                 return "unknown"  # the call was sent and no attempt was read back
-            return "created" if self.sprint_ran or not opened_record else "failed"
+            return "created" if self.sprint_ran else "failed"
         if last.outcome in ("created", "reused"):
             return "partial" if sprint_failed else last.outcome
         return last.outcome
 
-    def post_create_fields(self, *, opened_record: bool) -> dict[str, Any]:
+    def post_create_fields(self) -> dict[str, Any]:
         last = self.last_create_attempt
         key = self.ticket_key or (last.key if last is not None else None)
         if key is not None and (
@@ -265,14 +287,16 @@ class CreateCall:
         ):
             key = None  # provider text that is no ticket key never reaches a hook
         step = self.sprint_step if self.sprint_step in ("done", "failed") else "none"
+        n = None if last is None else last.valid_n()
+        sha = None if last is None else last.valid_plan_sha256()
         return {
-            "result": self.post_create_result(opened_record=opened_record),
+            "result": self.post_create_result(),
             "site": self.site,
             "project": self.project,
             "key": key,
             "sprint_step": step,
-            "attempt": None if last is None else {"n": last.n, "plan_sha256": last.plan_sha256},
-            "dedupe_key": None if last is None else last.dedupe_key,
+            "attempt": {"n": n, "plan_sha256": sha} if n is not None and sha is not None else None,
+            "dedupe_key": None if last is None else last.valid_dedupe_key(),
         }
 
     # -- finish
@@ -280,19 +304,27 @@ class CreateCall:
     def finish(self, parts: Parts) -> None:
         """Every part that must run on every exit. Never raises; each part is independent."""
         self.defer_signals()
-        self._part(parts.delete_workdir)
-        self._part(self._close_records)
+        final = self.final_exit()
+        # an async hook is cancelled on a signal or an internal-error exit, not on a returned error
+        cancel = isinstance(final, SignalExit) or (
+            isinstance(final, CliError) and final.code == "internal"
+        )
+        self._part("delete_workdir", parts.delete_workdir)
+        self._part("close_records", self._close_records)
         if (self.records or self.sprint_ran or self.accepted) and parts.post is not None:
             post = parts.post
-            self._part(lambda: self._post_create(post, parts.hold))
-        self._part(parts.release_lease)
-        self._part(parts.wait_hooks)
-        self._part(parts.close)
+            self._part("post_create", lambda: self._post_create(post, parts.hold))
+        self._part("release_lease", parts.release_lease)
+        self._part("wait_hooks", lambda: parts.wait_hooks(cancel))
+        self._part("close_terminal", parts.close_terminal)
+        self._part("close_store", parts.close_store)
 
-    def _part(self, fn: Callable[[], None]) -> None:
+    def _part(self, name: str, fn: Callable[[], None]) -> None:
         try:
             fn()
-        except BaseException as exc:  # noqa: BLE001 - no part may skip another
+        except Exception:  # noqa: BLE001 - no part may skip another
+            self._warn(f"finish_{name}_failed")  # the part's name only, never the error's text
+        except BaseException as exc:  # noqa: BLE001 - a signal: remembered, the finish goes on
             self._note(exc)
 
     def _post_create(
@@ -300,8 +332,12 @@ class CreateCall:
         post: Callable[[str, str, Mapping[str, Any]], None],
         hold: Callable[[], AbstractContextManager[None]],
     ) -> None:
-        fields = self.post_create_fields(opened_record=bool(self.records))
-        with hold():  # the lease is renewed while a slow hook runs
+        fields = self.post_create_fields()
+        with ExitStack() as stack:
+            try:
+                stack.enter_context(hold())  # the lease is renewed while a slow hook runs
+            except Exception:  # noqa: BLE001 - the hook still runs, without the renewal
+                self._warn("lease_hold_failed")
             post("post-create", self.draft_id, fields)
 
     def _entry(self, phase: str, record: OpenRecord, result: Mapping[str, Any]) -> audit.AuditEntry:
@@ -327,7 +363,10 @@ class CreateCall:
                 result = {"outcome": "unknown"}
             else:
                 result = {"outcome": "failed", "code": NOT_SENT}
-            self._write_outcome(record, result)
+            try:
+                self._write_outcome(record, result)
+            except Exception:  # noqa: BLE001 - one record never leaves the later ones unpaired
+                self._warn("audit_outcome_failed")
 
     def _write_outcome(self, record: OpenRecord, result: Mapping[str, Any]) -> None:
         if self.auditor is None:

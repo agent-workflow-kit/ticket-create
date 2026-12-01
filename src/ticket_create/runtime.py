@@ -49,6 +49,18 @@ class Context:
     env: Mapping[str, str]
     human_present: Callable[[], bool]
     loaded: LoadedConfig | None = field(default=None, repr=False)
+    # Run by ``main`` (last registered first) after the output and the result file are written, on
+    # every exit. ``create`` registers the end of its signal deferral here.
+    finalizers: list[Callable[[], None]] = field(default_factory=lambda: [], repr=False)
+
+    def finalize(self) -> None:
+        """Run and clear the finalizers; one that fails never stops the others."""
+        while self.finalizers:
+            fn = self.finalizers.pop()
+            try:
+                fn()
+            except Exception:  # noqa: BLE001 - cleanup only
+                pass
 
     def config(self, repo: str | None = None) -> Config:
         if self.loaded is None:

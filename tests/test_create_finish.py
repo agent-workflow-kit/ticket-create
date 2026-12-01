@@ -15,6 +15,7 @@ import shlex
 import signal
 import sys
 import threading
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -24,10 +25,10 @@ import pytest
 from tests import golden
 from tests.hook_probe import HOOK_VARS
 from tests.test_hooks import PROBE, runs
-from ticket_create import audit, create, hooks, log
+from ticket_create import audit, cli, create, hooks, log
 from ticket_create.create import Approved, Cancelled, Review
 from ticket_create.errors import CliError
-from ticket_create.finish import AttemptFacts, CreateCall, OpenRecord
+from ticket_create.finish import AttemptFacts, CreateCall, OpenRecord, Parts
 from ticket_create.runtime import Outcome
 from ticket_create.state import open_store
 from ticket_create.terminal import SignalExit, Tty
@@ -182,6 +183,19 @@ def pairs(env: Env) -> list[tuple[str, str, str | None]]:
     return [
         (r["phase"], r["action"], (r["result"] or {}).get("outcome")) for r in audit_records(env)
     ]
+
+
+def remember_log(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Every signal number the call's deferral handler (or a noted exception) remembered."""
+    seen: list[int] = []
+    remember = CreateCall._remember
+
+    def spy(self: CreateCall, signum: int, frame: object) -> None:
+        seen.append(signum)
+        remember(self, signum, None)
+
+    monkeypatch.setattr(CreateCall, "_remember", spy)
+    return seen
 
 
 def hook_payloads(out: Path) -> list[dict[str, Any]]:
@@ -380,7 +394,7 @@ def test_an_internal_error_exits_1_and_still_cleans_up(
     assert_clean(env)
 
 
-def test_an_internal_error_after_the_write_started_closes_the_record_as_unknown(
+def test_an_internal_error_after_the_write_started_is_an_unknown_outcome(
     env: Env, out: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def write(call: CreateCall, review: Review, approved: Approved) -> Outcome:
@@ -390,7 +404,7 @@ def test_an_internal_error_after_the_write_started_closes_the_record_as_unknown(
 
     write_with(monkeypatch, write)
     code, _, _ = env.run(human=True)
-    assert code == 1
+    assert code == 12  # a write may have landed: outcome_unknown, never a plain internal error
     assert pairs(env)[-1] == ("outcome", "create", "unknown")
     assert hook_payloads(out)[0]["result"] == "unknown"
     assert_clean(env)
@@ -574,16 +588,16 @@ def test_a_signal_in_the_editor_exits_with_its_code_and_cleans_up(
     assert_clean(env)
 
 
-@pytest.mark.parametrize(("sig", "expected"), SIGNALS)
+@pytest.mark.parametrize("sig", [s for s, _ in SIGNALS])
 def test_two_signals_during_post_create_skip_neither_the_release_nor_the_result_file(
     env: Env,
     out: Path,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     sig: signal.Signals,
-    expected: int,
 ) -> None:
     write_with(monkeypatch, created())
+    remembered = remember_log(monkeypatch)
     post = hooks.HookRunner.post
 
     def interrupted(self: hooks.HookRunner, name: str, object_id: str, fields: Any) -> None:
@@ -596,6 +610,7 @@ def test_two_signals_during_post_create_skip_neither_the_release_nor_the_result_
     result = tmp_path / "result.json"
     code, stdout, _ = env.run("--result-file", str(result), human=True)
     assert code == 0  # a created ticket exits with the write's code
+    assert remembered == [sig, signal.SIGINT]  # both reached the deferral and neither was raised
     assert json.loads(result.read_text()) == {"ok": True}
     assert len(runs(out)) == 1
     assert_clean(env)
@@ -610,6 +625,7 @@ def test_a_signal_raised_out_of_post_create_still_releases_and_writes_the_result
     sig: signal.Signals,
     expected: int,
 ) -> None:
+    remembered = remember_log(monkeypatch)
     """The hook runner kills the hook's group and re-raises the signal (hooks.py)."""
     write_with(monkeypatch, created())
 
@@ -620,6 +636,7 @@ def test_a_signal_raised_out_of_post_create_still_releases_and_writes_the_result
     result = tmp_path / "result.json"
     code, _, _ = env.run("--result-file", str(result), human=True)
     assert code == 0
+    assert remembered == [sig]  # the exception was noted, not acted on
     assert json.loads(result.read_text()) == {"ok": True}
     assert_clean(env)
 
@@ -633,22 +650,33 @@ def test_real_signals_while_a_slow_hook_runs_end_neither_the_hook_nor_the_finish
     e.plan(times=None)
     monkeypatch.setattr("ticket_create.create.open_tty", lambda: pty_tty)
     write_with(monkeypatch, created())
+    remembered = remember_log(monkeypatch)
     post = hooks.HookRunner.post
+    sent = threading.Event()
+    started = threading.Event()
+
+    def send() -> None:
+        # the hook wrote its marker file, so it is running: signal this process only
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not list(out.glob("*.json")):
+            time.sleep(0.02)
+        started.set()
+        signal.raise_signal(signal.SIGTERM)
+        signal.raise_signal(signal.SIGINT)
+        sent.set()
 
     def during(self: hooks.HookRunner, name: str, object_id: str, fields: Any) -> None:
-        def send() -> None:
-            signal.raise_signal(signal.SIGTERM)  # this process only
-            signal.raise_signal(signal.SIGINT)
-
-        timer = threading.Timer(0.4, send)
-        timer.start()
+        sender = threading.Thread(target=send, daemon=True)
+        sender.start()
         try:
             post(self, name, object_id, fields)
         finally:
-            timer.join(5)
+            sender.join(10)
 
     monkeypatch.setattr(hooks.HookRunner, "post", during)
     code, stdout, _ = e.run(human=True)
+    assert started.is_set() and sent.is_set()
+    assert sorted(remembered) == [signal.SIGINT, signal.SIGTERM]  # both landed while the hook ran
     assert code == 0 and stdout == f"{KEY}\n"
     assert len(runs(out)) == 1
     [event] = log_events(e, "hook_result")
@@ -689,38 +717,38 @@ def _call() -> CreateCall:
 
 
 @pytest.mark.parametrize(
-    ("last", "ran", "step", "accepted", "opened", "expected"),
+    ("last", "ran", "step", "accepted", "expected"),
     [
-        ("created", False, None, False, True, "created"),
-        ("reused", False, None, False, True, "reused"),
-        ("created", True, "failed", False, True, "partial"),
-        ("reused", True, "failed", False, True, "partial"),
-        ("created", True, "done", False, True, "created"),
-        ("failed", False, None, False, True, "failed"),
-        ("unknown", False, None, False, True, "unknown"),
-        ("unknown", True, "failed", False, True, "unknown"),
-        (None, True, "done", False, True, "created"),  # a sprint-only run
-        (None, True, "failed", False, True, "partial"),
-        (None, False, None, True, False, "reused"),  # accept
-        (None, True, "failed", True, False, "partial"),
-        (None, False, None, False, True, "failed"),  # an attempted record and no attempt
+        ("created", False, None, False, "created"),
+        ("reused", False, None, False, "reused"),
+        ("created", True, "failed", False, "partial"),
+        ("reused", True, "failed", False, "partial"),
+        ("created", True, "done", False, "created"),
+        ("failed", False, None, False, "failed"),
+        ("unknown", False, None, False, "unknown"),
+        ("unknown", True, "failed", False, "unknown"),
+        (None, True, "done", False, "created"),  # a sprint-only run
+        (None, True, "failed", False, "partial"),
+        (None, False, None, True, "reused"),  # accept
+        (None, True, "failed", True, "partial"),
+        (None, False, None, False, "failed"),  # an attempted record and no attempt
     ],
 )
 def test_post_create_result_table(
-    last: str | None, ran: bool, step: str | None, accepted: bool, opened: bool, expected: str
+    last: str | None, ran: bool, step: str | None, accepted: bool, expected: str
 ) -> None:
     call = _call()
     if last is not None:
         call.attempt_made(AttemptFacts(last, 1, "a" * 64, "ticket-create:" + D0))
     call.sprint_ran, call.sprint_step, call.accepted = ran, step, accepted
-    assert call.post_create_result(opened_record=opened) == expected
+    assert call.post_create_result() == expected
 
 
 def test_the_payload_fields_are_exactly_the_closed_set() -> None:
     call = _call()
     call.site, call.project, call.draft_id = "main", "PROJ", D0
     call.attempt_made(AttemptFacts("created", 2, "b" * 64, "ticket-create:" + D0 + ":1", KEY))
-    fields = call.post_create_fields(opened_record=True)
+    fields = call.post_create_fields()
     payload = hooks.build_payload("post-create", D0, fields)  # raises on any other field set
     golden.validator("hooks/post-create.json").validate(payload)
     assert fields["attempt"] == {"n": 2, "plan_sha256": "b" * 64}
@@ -731,7 +759,7 @@ def test_the_payload_of_a_sprint_only_run_has_a_null_attempt() -> None:
     call = _call()
     call.site, call.project, call.draft_id, call.ticket_key = "main", "PROJ", D0, KEY
     call.sprint_ran, call.sprint_step = True, "done"
-    fields = call.post_create_fields(opened_record=True)
+    fields = call.post_create_fields()
     assert fields["attempt"] is None and fields["dedupe_key"] is None
     assert fields["sprint_step"] == "done" and fields["result"] == "created"
 
@@ -753,3 +781,309 @@ def test_a_signal_exit_after_a_landed_write_is_an_unknown_outcome() -> None:
     call.exit = SignalExit(143, signal.SIGTERM)
     final = call.final_exit()
     assert isinstance(final, CliError) and final.code == "outcome_unknown"
+
+
+# --- the deferral lasts until the output and the result file are written ------------------------
+
+
+@pytest.mark.parametrize("sig", [s for s, _ in SIGNALS])
+@pytest.mark.parametrize("where", ["result_file", "output", "command_event"])
+def test_a_signal_while_the_result_is_reported_keeps_the_exit_the_output_and_the_file(
+    env: Env,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    sig: signal.Signals,
+    where: str,
+) -> None:
+    write_with(monkeypatch, created())
+    remembered = remember_log(monkeypatch)
+
+    def signalled(real: Callable[..., Any]) -> Callable[..., Any]:
+        def wrapper(*a: Any, **k: Any) -> Any:
+            signal.raise_signal(sig)  # the write has landed: this must not change anything
+            return real(*a, **k)
+
+        return wrapper
+
+    if where == "result_file":
+        monkeypatch.setattr(cli, "write_result_file", signalled(cli.write_result_file))
+    elif where == "output":
+        monkeypatch.setattr(cli, "_emit", signalled(cli._emit))  # pyright: ignore
+    else:
+        monkeypatch.setattr(create, "_command_event", signalled(create._command_event))  # pyright: ignore
+    result = tmp_path / "result.json"
+    code, stdout, _ = env.run("--result-file", str(result), human=True)
+    assert remembered == [sig]
+    assert code == 0 and stdout == f"{KEY}\n"
+    assert json.loads(result.read_text()) == {"ok": True}
+    assert_clean(env)
+
+
+def test_the_handlers_come_back_after_an_error_exit_too(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Review, "interactive", lambda self, tty: Cancelled(self.plan()))
+    before = {s: signal.getsignal(s) for s, _ in SIGNALS}
+    code, _, _ = env.run(human=True)
+    assert code == 20
+    assert {s: signal.getsignal(s) for s, _ in SIGNALS} == before
+
+
+def test_a_signal_between_the_finally_and_the_parts_still_runs_the_finish(
+    env: Env, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approve(monkeypatch)
+
+    def write(call: CreateCall, review: Review, approved: Approved) -> Outcome:
+        open_create(call, approved)
+        raise CliError("lower_failed", "refused", details={})  # nothing sent
+
+    monkeypatch.setattr(create, "write_step", write)
+
+    def parts(**kw: Any) -> Parts:
+        signal.raise_signal(signal.SIGTERM)  # while the finish is being set up
+        return Parts(**kw)
+
+    monkeypatch.setattr(create, "Parts", parts)
+    code, _, _ = env.run(human=True)
+    assert code == 143
+    assert pairs(env)[-1] == ("outcome", "create", "failed")
+    assert_clean(env)
+
+
+# --- async hooks are cancelled on a signal or internal-error exit -------------------------------
+
+
+def spy_wait(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    cancels: list[bool] = []
+    finish = hooks.HookRunner._finish  # pyright: ignore
+
+    def spy(self: hooks.HookRunner, *, cancel: bool) -> None:
+        cancels.append(cancel)
+        finish(self, cancel=cancel)
+
+    monkeypatch.setattr(hooks.HookRunner, "_finish", spy)
+    return cancels
+
+
+def test_a_created_exit_waits_for_the_async_hooks(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_with(monkeypatch, created())
+    cancels = spy_wait(monkeypatch)
+    assert env.run(human=True)[0] == 0
+    assert cancels == [False]
+
+
+def test_a_returned_error_waits_for_the_async_hooks(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Review, "interactive", lambda self, tty: Cancelled(self.plan()))
+    cancels = spy_wait(monkeypatch)
+    assert env.run(human=True)[0] == 20
+    assert cancels == [False]
+
+
+def test_an_internal_error_cancels_the_async_hooks(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interactive(self: Review, tty: Tty) -> Approved:
+        self.plan()
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(Review, "interactive", interactive)
+    cancels = spy_wait(monkeypatch)
+    assert env.run(human=True)[0] == 1
+    assert cancels == [True]
+
+
+@pytest.mark.parametrize(("sig", "expected"), SIGNALS)
+def test_a_signal_exit_cancels_the_async_hooks(
+    env: Env, monkeypatch: pytest.MonkeyPatch, sig: signal.Signals, expected: int
+) -> None:
+    def write(call: CreateCall, review: Review, approved: Approved) -> Outcome:
+        rec = open_create(call, approved)
+        signal.raise_signal(sig)
+        call.end_write(rec)
+        raise AssertionError("unreachable")
+
+    write_with(monkeypatch, write)
+    cancels = spy_wait(monkeypatch)
+    assert env.run(human=True)[0] == expected
+    assert cancels == [True]
+
+
+def test_a_signal_exit_kills_a_running_async_post_create_hook(
+    tmp_path: Path, out: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cmd = shlex.join([sys.executable, str(PROBE), str(out), "sleep=30"])
+    e = Env(tmp_path, extra_config={"hooks": {"post-create": [{"cmd": cmd, "async": True}]}})
+    e.seed()
+    e.plan(times=None)
+    monkeypatch.setattr("ticket_create.create.open_tty", lambda: pty_tty)
+
+    def write(call: CreateCall, review: Review, approved: Approved) -> Outcome:
+        rec = open_create(call, approved)
+        signal.raise_signal(signal.SIGTERM)
+        call.end_write(rec)
+        raise AssertionError("unreachable")
+
+    write_with(monkeypatch, write)
+    started = time.monotonic()
+    code, _, _ = e.run(human=True)
+    assert code == 143
+    assert time.monotonic() - started < 20  # not the 30 seconds of the hook
+    [event] = log_events(e, "hook_result")
+    assert event["timed_out"] is True and event["async"] is True
+    assert_clean(e)
+
+
+# --- finish: each part and each record stands alone --------------------------------------------
+
+
+class _Log:
+    def __init__(self) -> None:
+        self.events: list[dict[str, Any]] = []
+
+    def try_append(self, event: str, *, level: str, **fields: Any) -> bool:
+        self.events.append({"event": event, "level": level, **fields})
+        return True
+
+
+class _Audit:
+    def __init__(self, fail_first: bool = False) -> None:
+        self.entries: list[audit.AuditEntry] = []
+        self.fail_first = fail_first
+
+    def append(self, entry: audit.AuditEntry) -> dict[str, Any]:
+        if self.fail_first:
+            self.fail_first = False
+            raise RuntimeError("unexpected")
+        self.entries.append(entry)
+        return {}
+
+
+def _unit_call(auditor: Any, logger: Any) -> CreateCall:
+    call = CreateCall(actor="human:tester", decision_ids=(), auditor=auditor, logger=logger)
+    call.draft_id = D0
+    return call
+
+
+def test_one_unexpected_error_closing_a_record_leaves_the_others_paired() -> None:
+    a, lg = _Audit(fail_first=True), _Log()
+    call = _unit_call(a, lg)
+    call.records = [
+        OpenRecord("a" * 22, "create", "main/PROJ", {}, may_have_landed=True),
+        OpenRecord("b" * 22, "sprint_add", "main/PROJ", {}),
+    ]
+    call.finish(Parts())
+    assert [e.attempt_id for e in a.entries] == ["b" * 22]  # the second record still closed
+    assert [e["code"] for e in lg.events] == ["audit_outcome_failed"]
+    assert all(r.closed for r in call.records)
+
+
+def test_a_failed_part_is_logged_by_name_and_skips_nothing() -> None:
+    lg = _Log()
+    call = _unit_call(_Audit(), lg)
+    ran: list[str] = []
+
+    def boom() -> None:
+        raise RuntimeError("provider text")
+
+    def ok(name: str) -> Any:
+        return lambda: ran.append(name)
+
+    parts = Parts(
+        delete_workdir=boom,
+        release_lease=boom,
+        wait_hooks=lambda cancel: boom(),
+        close_terminal=boom,
+        close_store=ok("store"),
+    )
+    call.finish(parts)
+    assert ran == ["store"]
+    assert [e["code"] for e in lg.events] == [
+        "finish_delete_workdir_failed",
+        "finish_release_lease_failed",
+        "finish_wait_hooks_failed",
+        "finish_close_terminal_failed",
+    ]
+    assert "provider text" not in json.dumps(lg.events)
+    for event in lg.events:
+        log.validate_record({"ts": "2026-01-01T00:00:00Z", "seq": 1, **event})
+
+
+def test_a_signal_noted_by_a_failed_part_is_not_a_failure() -> None:
+    lg = _Log()
+    call = _unit_call(_Audit(), lg)
+
+    def interrupted() -> None:
+        raise SignalExit(143, signal.SIGTERM)
+
+    call.finish(Parts(release_lease=interrupted))
+    assert call.pending_signal == signal.SIGTERM and lg.events == []
+
+
+def test_a_lease_that_cannot_be_held_still_runs_post_create_without_it() -> None:
+    lg = _Log()
+    call = _unit_call(_Audit(), lg)
+    call.sprint_ran = True
+    posted: list[str] = []
+
+    def hold() -> Any:
+        raise RuntimeError("cannot start the renewal thread")
+
+    call.finish(Parts(post=lambda name, oid, fields: posted.append(name), hold=hold))
+    assert posted == ["post-create"]
+    assert [e["code"] for e in lg.events] == ["lease_hold_failed"]
+
+
+def test_the_failure_logs_never_reach_the_result_warning_enum() -> None:
+    schema = json.loads((Path(__file__).parent.parent / "schemas" / "defs.json").read_text())
+    text = json.dumps(schema["$defs"]["warning_code"])
+    for code in ("finish_", "lease_hold_failed", "audit_outcome_failed"):
+        assert code not in text
+
+
+def test_the_unit_exit_after_a_landed_write_is_unknown_for_an_internal_error() -> None:
+    call = _call()
+    call.records.append(OpenRecord("id", "create", "main/PROJ", {}, may_have_landed=True))
+    call.exit = CliError("internal", "internal error (RuntimeError)")
+    final = call.final_exit()
+    assert isinstance(final, CliError) and final.code == "outcome_unknown"
+    assert call.final_code() == 12
+
+
+@pytest.mark.parametrize(
+    ("facts_", "attempt", "dedupe"),
+    [
+        (
+            ("created", 1, "a" * 64, "ticket-create:" + "c" * 32),
+            {"n": 1, "plan_sha256": "a" * 64},
+            "ticket-create:" + "c" * 32,
+        ),
+        (
+            ("created", 1, "a" * 64, "ticket-create:" + "c" * 32 + ":2"),
+            {"n": 1, "plan_sha256": "a" * 64},
+            "ticket-create:" + "c" * 32 + ":2",
+        ),
+        (("created", 1, "xyz", "ticket-create:" + "c" * 32), None, "ticket-create:" + "c" * 32),
+        (("created", 0, "a" * 64, "ticket-create:" + "c" * 32), None, "ticket-create:" + "c" * 32),
+        (
+            ("created", True, "a" * 64, "ticket-create:" + "c" * 32),
+            None,
+            "ticket-create:" + "c" * 32,
+        ),
+        (("created", 1, "a" * 64, "key with\nnewline"), {"n": 1, "plan_sha256": "a" * 64}, None),
+        (("created", 1, "A" * 64, "ticket-create:" + "c" * 32 + ":0"), None, None),
+    ],
+)
+def test_attempt_facts_are_validated_against_the_shapes(
+    facts_: tuple[Any, ...], attempt: Any, dedupe: Any
+) -> None:
+    call = _call()
+    call.site, call.project, call.draft_id = "main", "PROJ", D0
+    call.attempt_made(AttemptFacts(*facts_))
+    fields = call.post_create_fields()
+    assert fields["attempt"] == attempt and fields["dedupe_key"] == dedupe
+    hooks.build_payload("post-create", D0, fields)

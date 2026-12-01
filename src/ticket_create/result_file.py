@@ -1,7 +1,8 @@
 """The ``--result-file`` writer (interface: Global flags).
 
 The file holds the same document ``--json`` prints, written atomically with mode 0600
-and replacing an existing file, whatever the exit code. A failure is a warning on
+and replacing an existing file. The caller writes it for every exit except a signal exit
+(129, 130, 143), which writes nothing. A failure is a warning on
 stderr and never changes the exit code, so ``write_result_file`` never raises.
 """
 
