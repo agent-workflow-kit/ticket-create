@@ -541,3 +541,60 @@ def test_a_reader_does_not_block_a_writer(state: Path) -> None:
     writer.append(AUDIT_ENTRY)
     assert len(audit.read(state).records) == 1
     assert writer.append(AUDIT_ENTRY)["seq"] == 2
+
+
+# --- bounded last-seq scan and failed rollback --------------------------------------------------
+
+
+def test_a_foreign_tail_longer_than_the_byte_limit_fails_closed_and_leaves_the_file(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = state / "audit.jsonl"
+    writer = audit.open_audit(state, clock=fixed_clock())
+    writer.append(AUDIT_ENTRY)
+    with path.open("ab") as f:
+        f.write(b"x" * 10_000 + b"\n")
+    before = path.read_bytes()
+    monkeypatch.setattr(records, "TAIL_LIMIT", 4096)
+    with pytest.raises(audit.AuditWriteError, match="last sequence number"):
+        writer.append(AUDIT_ENTRY)
+    assert path.read_bytes() == before
+
+
+def test_the_scan_stops_at_the_line_cap(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = state / "audit.jsonl"
+    writer = audit.open_audit(state, clock=fixed_clock())
+    writer.append(AUDIT_ENTRY)
+    with path.open("ab") as f:
+        f.write(b'{"seq":1,"x":1}\n' * 50)
+    before = path.read_bytes()
+    monkeypatch.setattr(records, "MAX_TAIL_LINES", 10)
+    with pytest.raises(audit.AuditWriteError, match="last sequence number"):
+        writer.append(AUDIT_ENTRY)
+    assert path.read_bytes() == before
+
+
+def test_a_valid_record_within_the_line_cap_is_found(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = state / "audit.jsonl"
+    writer = audit.open_audit(state, clock=fixed_clock())
+    writer.append(AUDIT_ENTRY)
+    with path.open("ab") as f:
+        f.write(b'{"seq":7,"x":1}\n' * 5)
+    monkeypatch.setattr(records, "MAX_TAIL_LINES", 10)
+    assert writer.append(AUDIT_ENTRY)["seq"] == 2
+
+
+def test_a_failed_rollback_says_the_record_may_remain(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    writer = audit.open_audit(state, clock=fixed_clock())
+
+    def io_error(*_a: Any) -> None:
+        raise OSError(errno.EIO, "I/O error")
+
+    monkeypatch.setattr(records.os, "fsync", io_error)
+    monkeypatch.setattr(records.os, "ftruncate", io_error)
+    with pytest.raises(audit.AuditWriteError, match="may remain"):
+        writer.append(AUDIT_ENTRY)

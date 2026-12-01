@@ -48,6 +48,7 @@ MAX_SEQ = 2**53
 LOCK_WAIT_SECONDS = 5.0
 TAIL_WINDOW = 64 * 1024
 TAIL_LIMIT = 16 * 1024 * 1024
+MAX_TAIL_LINES = 4096  # candidate lines (those naming a seq) the last-seq scan will examine
 READ_CHUNK = 64 * 1024
 SEQ_MAX_DIGITS = 18
 
@@ -390,7 +391,9 @@ class RecordFile:
             try:
                 os.ftruncate(fd, size)
             except OSError:
-                pass
+                raise self._fail(
+                    "cannot write: the record may remain in the file (the rollback failed)"
+                ) from None
             raise
         return record
 
@@ -404,6 +407,7 @@ def _last_seq(
     sets the next ``seq``.
     """
     window = TAIL_WINDOW
+    examined = 0
     while True:
         window = min(window, TAIL_LIMIT)
         start = max(0, size - window)
@@ -412,7 +416,12 @@ def _last_seq(
         if start > 0:
             parts = parts[1:]  # the first part may start mid-line
         for part in reversed(parts):
-            doc = parse_line(part) if part else None
+            if b'"seq"' not in part:
+                continue  # cannot be a valid record
+            examined += 1
+            if examined > MAX_TAIL_LINES:
+                raise fail("cannot find the last sequence number")
+            doc = parse_line(part)
             if doc is not None and _valid(validate, doc):
                 return int(doc["seq"])
         if start == 0:
