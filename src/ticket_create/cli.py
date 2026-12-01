@@ -278,6 +278,8 @@ def _report_error(
     if json_mode:
         _emit(sys.stdout, text)
     else:
+        if err.text and not (ctx and ctx.quiet):
+            _emit(sys.stdout, sanitize(err.text))
         _emit(sys.stderr, _error_text(err, bool(ctx and ctx.verbose)))
     return err.exit_code
 
@@ -345,8 +347,8 @@ def main(
         return _report_success(command.run(ctx, args), ctx, result_file)
     except CliError as err:
         return _report_error(err, ctx, ctx.json if ctx else wants_json, result_file)
-    except SignalExit as sig:
-        return sig.code  # 130, 129 or 143 after the command's own cleanup; nothing is printed
+    except SignalExit as sig:  # Ctrl-C at a prompt, SIGHUP, SIGTERM: nothing is printed
+        return sig.code  # 130, 129 or 143 after the command's own cleanup
     except KeyboardInterrupt:
         return EXIT_SIGINT  # TODO(#36): signal handling and the exit-code rule of create
     except Exception as exc:

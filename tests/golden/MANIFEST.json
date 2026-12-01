@@ -1,5 +1,6 @@
 {
   "audit.json": "8c735c2e700a33fd49b663aaaa40b50b089f03bc7a2f48c3e6053a0caefce18a",
+  "cli/create.json": "0435fb693a5269badbefabd6b6fd13a6f06ae599fa63d72d6a5e7d232eba2c7f",
   "cli/discard.json": "bee8c4f36ff697035a39008e89d1ae28eb5d9aa51cbe215a86694fce1abb3ac2",
   "cli/draft.json": "0d9e58e8bd1e045c589f8c4ecafa86ed2db4113e680f6932d73fee47a24d1aec",
   "cli/error.json": "2ba8c90aed918fb841d3c99d28f5ca12d82aaad3d59b0e9d79a8725ea95aada7",

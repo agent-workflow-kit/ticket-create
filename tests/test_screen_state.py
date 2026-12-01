@@ -32,6 +32,7 @@ from ticket_create.screen_state import (
     dedupe_inputs,
     derive_screen,
     existing_ticket,
+    plan_and_screen,
     plan_round,
     prompt_line,
 )
@@ -576,6 +577,13 @@ def test_plan_round_passes_the_key_of_the_generation_to_ticketctl() -> None:
     assert client.requests[0].dedupe_key == f"ticket-create:{D0}"
 
 
+def test_plan_and_screen_returns_the_answer_and_the_same_screen_as_plan_round() -> None:
+    answer = ready()
+    got_answer, got_screen = plan_and_screen(FakeClient(answer), request(), draft())
+    assert got_answer is answer
+    assert got_screen == plan_round(FakeClient(answer), request(), draft())
+
+
 def test_plan_round_under_again_passes_the_next_key() -> None:
     client = FakeClient(ready())
     plan_round(client, request(), draft(generation=1), again=True)
@@ -1024,6 +1032,25 @@ def test_check_freeze_allows_the_same_scope_a_failed_attempt_and_again() -> None
     check_freeze(d, site="x", project="Y", again=True)
     check_freeze(draft((attempt(1, "failed"),)), site="x", project="Y")
     check_freeze(draft(), site="x", project="Y")
+
+
+@pytest.mark.parametrize("step", ["pending", "done", "failed"])
+def test_check_freeze_refuses_a_changed_sprint_once_its_step_has_started(step: str) -> None:
+    d = draft(sprint=drafts.Sprint(selector="open", id="5", step=step))
+    with pytest.raises(Refused) as e:
+        check_freeze(d, site="main", project="PROJ", sprint_changed=True)
+    assert e.value.reason == "attempt_recorded"
+    check_freeze(d, site="main", project="PROJ", sprint_changed=False)
+
+
+@pytest.mark.parametrize("step", ["pending", "done", "failed"])
+def test_check_freeze_again_lifts_the_sprint_freeze(step: str) -> None:
+    d = draft(sprint=drafts.Sprint(selector="open", id="5", step=step))
+    check_freeze(d, site="main", project="PROJ", sprint_changed=True, again=True)
+
+
+def test_check_freeze_allows_a_changed_sprint_before_its_step_starts() -> None:
+    check_freeze(draft(), site="main", project="PROJ", sprint_changed=True)
 
 
 def test_check_freeze_ignores_attempts_of_another_generation() -> None:

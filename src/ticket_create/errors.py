@@ -180,9 +180,8 @@ class CliError(Exception):
 
     ``message`` is shown to the human and, as untrusted text, printed through the
     sanitizer. ``result`` is the result object of an exit that adopted a run or built a
-    plan: with ``--json`` it is printed with this error as its ``error`` member. ``text`` is
-    the human form of that result (an item per line), printed under the message without
-    ``--json``.
+    plan: with ``--json`` it is printed with this error as its ``error`` member. ``text`` is the
+    human output such an exit prints on stdout before the error line (a dry-run's facts).
     """
 
     def __init__(
