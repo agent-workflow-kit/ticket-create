@@ -716,3 +716,145 @@ def test_the_key_never_changes_with_an_edit(pty: Pty, tmp_path: Path) -> None:
     keys = {a for call in env.plan_calls() for a in call if a.startswith("--dedupe-key")}
     assert keys == {"--dedupe-key=" + KEY0}
     clean(env, s)
+
+
+# --- the Lower tool exits of a plan call, at the loop level ----------------------------------
+
+BLOCKED_ROWS = [
+    (22, "invalid_request", "missing_required_fields", "pass --set NAME=VALUE for each required"),
+    (22, "invalid_request", "invalid_value", None),
+    (22, "invalid_request", "body_too_large", "press e to edit the body"),
+    (22, "invalid_request", "empty_body", "press e to edit the body"),
+    (22, "invalid_request", "node_not_allowed", "press e to edit the body"),
+    (22, "invalid_request", "secret_in_body", "press e to edit the body"),
+    (22, "invalid_request", "unknown_field", "remove or rename the field with --set NAME="),
+    (10, "not_found", None, None),
+    (2, "usage", "invalid_combination", "remove or rename the field with --set NAME="),
+    (21, "ambiguous_field", None, "remove or rename the field with --set NAME="),
+]
+
+
+@pytest.mark.parametrize(("exit", "code", "reason", "hint"), BLOCKED_ROWS)
+def test_every_blocked_row_of_the_lower_exits_table_is_the_blocked_screen(
+    pty: Pty, tmp_path: Path, exit: int, code: str, reason: str | None, hint: str | None
+) -> None:
+    env = Env(tmp_path)
+    env.seed()
+    env.fail(exit, code, reason=reason, message="provider says no")
+    s = start(pty, env)
+    s.wait_for(BLOCKED_PROMPT)
+    assert "reason: provider says no" in s.screen
+    if hint is not None:
+        assert hint in s.screen
+    s.line("y")  # nothing but e is offered
+    assert s.wait_exit() == 22
+    clean(env, s)
+
+
+@pytest.mark.parametrize("code", ["ambiguous_site", "ambiguous_board", "ambiguous_sprint"])
+def test_an_ambiguity_is_not_a_screen_but_exit_21(pty: Pty, tmp_path: Path, code: str) -> None:
+    env = Env(tmp_path)
+    env.seed()
+    env.fail(21, code, details={"candidates": ["one", "two"]})
+    s = start(pty, env)
+    assert s.wait_exit() == 21
+    assert "READY" not in s.screen and READY not in s.screen
+    clean(env, s)
+
+
+@pytest.mark.parametrize("code", ["unavailable", "rate_limited", "forbidden", "auth_required"])
+def test_a_failed_plan_call_is_exit_12_with_no_screen_and_nothing_saved(
+    pty: Pty, tmp_path: Path, code: str
+) -> None:
+    env = Env(tmp_path)
+    env.seed()
+    env.fail(12, code)
+    s = start(pty, env, "--type", "Bug")
+    assert s.wait_exit() == 12
+    assert env.row().type == "Task"
+    clean(env, s)
+
+
+def test_e_on_an_already_created_screen_without_a_key_edits_and_plans_again(
+    pty: Pty, tmp_path: Path
+) -> None:
+    env = Env(tmp_path, editor=editor("write", "Other title\\n\\nOther body"))
+    env.seed()
+    env.scenario.add(
+        "ticketctl",
+        match=["create", "--dry-run"],
+        stdout_json={"error": {**_exists(), "details": {"existing_id": "10042"}}},
+        schema="ticketctl/cli/error.json",
+        exit=20,
+    )
+    env.plan(plan_doc(description="Other body", sha256=HASH2))
+    s = start(pty, env)
+    s.wait_for("its key is not known.")
+    s.line("e")
+    s.wait_for(f"plan: {HASH2}")
+    s.line("n")
+    assert s.wait_exit() == 20
+    clean(env, s)
+
+
+# --- the human is the only authority ----------------------------------------------------------
+
+
+def test_a_y_on_stdin_with_no_terminal_is_exit_13_and_nothing_runs(tmp_path: Path) -> None:
+    from ticket_create import gateway
+
+    env = Env(tmp_path)
+    env.seed()
+    env.plan()
+    done = gateway.run(
+        [sys.executable, "-m", "ticket_create", *env.argv()],
+        env=env.env,
+        stdin="y\ny\ny\n",
+        timeout=60,
+    )
+    assert done.returncode == 13
+    assert env.calls() == []
+    assert env.row().overrides == ()
+
+
+def test_a_y_in_the_environment_or_argv_never_answers(pty: Pty, tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.seed()
+    env.plan()
+    env.env["TICKET_CREATE_ANSWER"] = "y"
+    s = start(pty, env, "--decision-id", "y")
+    s.wait_for(READY)  # still waiting for the human
+    s.line("n")
+    assert s.wait_exit() == 20
+
+
+def test_a_second_create_on_a_draft_with_an_open_prompt_is_locked(pty: Pty, tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.seed()
+    env.plan()
+    first = ready_screen(pty, env)
+    second = start(pty, env)
+    assert second.wait_exit() == 12
+    assert "in use" in second.screen
+    first.line("n")
+    assert first.wait_exit() == 20
+    clean(env, first)
+
+
+def test_the_result_file_holds_the_document_of_a_declined_call(pty: Pty, tmp_path: Path) -> None:
+    import json as jsonlib
+
+    env = Env(tmp_path)
+    env.seed()
+    env.plan()
+    target = tmp_path / "result.json"
+    s = ready_screen(pty, env, "--result-file", str(target))
+    s.line("n")
+    assert s.wait_exit() == 20
+    doc = jsonlib.loads(target.read_text())
+    from .test_create_round import assert_create_doc
+
+    assert_create_doc(doc)
+    assert doc["dry_run"] is False and doc["plan"]["state"] == "ready"
+    assert doc["error"]["code"] == "refused" and doc["error"]["reason"] == "declined"
+    assert doc["plan"]["plan_sha256"] == HASH1
