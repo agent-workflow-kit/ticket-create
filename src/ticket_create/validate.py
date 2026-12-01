@@ -16,9 +16,10 @@ import stat
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from . import resolve, siblings, ticketctl_client
+from . import prompt, resolve, session, siblings, state, ticketctl_client
 from .config import Config
 from .errors import CliError
+from .gate import AgentSpawn
 from .runtime import Context, Outcome
 from .sanitize import sanitize
 
@@ -73,6 +74,21 @@ def _document(
     }
 
 
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """An object whose keys are unique, as the claude-session loader requires."""
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate key")
+        out[key] = value
+    return out
+
+
+def _no_constant(name: str) -> Any:
+    """``NaN`` and the infinities are not JSON; the claude-session loader refuses them."""
+    raise ValueError(f"non-finite constant {name}")
+
+
 def _read_profile(path: str) -> object | None:
     """The profile's JSON, following symlinks (a dotfile setup), or ``None`` when unusable."""
     # O_NONBLOCK so a FIFO cannot hang the open; only a regular file is read.
@@ -95,7 +111,9 @@ def _read_profile(path: str) -> object | None:
     if len(raw) > PROFILE_CAP:
         return None
     try:
-        return json.loads(raw.decode("utf-8"))
+        return json.loads(
+            raw.decode("utf-8"), object_pairs_hook=_unique_keys, parse_constant=_no_constant
+        )
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
 
@@ -146,20 +164,21 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
         warnings.append({"code": "credential_env_empty", "message": CREDENTIAL_ENV_EMPTY})
 
     denies: list[str] = []
-    if config.permission_profile is not None:
-        # TODO(#24): list the bundled profile's denies when no profile is replaced.
-        denies, problem = read_denies(str(config.permission_profile))
-        missing = missing_denies(denies)
-        if missing:
-            why = f" ({problem})" if problem else ""
-            warnings.append(
-                {
-                    "code": "profile_missing_deny",
-                    "message": "permission_profile has no deny rule for: "
-                    + ", ".join(missing)
-                    + why,
-                }
-            )
+    # The replaced profile, else the bundled one (a missing bundled file reads as no denies).
+    profile_path = resolve.permission_profile(config)
+    if profile_path is None:
+        denies, problem = [], "the bundled profile is missing"
+    else:
+        denies, problem = read_denies(str(profile_path))
+    missing = missing_denies(denies)
+    if missing:
+        why = f" ({problem})" if problem else ""
+        warnings.append(
+            {
+                "code": "profile_missing_deny",
+                "message": "permission_profile has no deny rule for: " + ", ".join(missing) + why,
+            }
+        )
 
     found = siblings.check_siblings(ctx.env, versions=probe)
     error = siblings.first_error(found)
@@ -177,10 +196,8 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
             checks.append(_skipped("versions"))
         else:
             checks.append(_check("versions", error is None, error.code if error else None))
-        # TODO(#25): the kind check and the ``mcp_inherited`` warning are listed as skipped until
-        # that issue wires them.
         checks.insert(4, _skipped("ticketctl") if any_missing else _ticketctl_check(ctx, config))
-        checks.append(_skipped("kind_check"))
+        checks.append(_skipped("kind_check") if any_missing else _kind_check(ctx, config, warnings))
         if any(c.status == "unverified" for c in found):
             tools = ", ".join(c.tool for c in found if c.status == "unverified")
             warnings.append(
@@ -216,6 +233,40 @@ def _ticketctl_check(ctx: Context, config: Any) -> dict[str, Any]:
         code = lower.get("code") if isinstance(lower, Mapping) else None
         return _check("ticketctl", False, code if isinstance(code, str) else err.code)
     return _check("ticketctl", report.ok, None if report.ok else "probe_problems")
+
+
+PROBE_DRAFT_ID = "0" * 32
+
+
+def _kind_check(ctx: Context, config: Config, warnings: list[dict[str, str]]) -> dict[str, Any]:
+    """``agent-spawn launch --dry-run`` with a probe prompt (no model call, no session).
+
+    A headless plan is checked whatever the configured mode, so no terminal is needed. A failure
+    is data (``ok: false``, the lower code); ``mcp_inherited`` is a warning.
+    """
+    try:
+        paths = state.ensure_state_dir(ctx.env)
+        text = prompt.build_prompt(
+            prompt.Header(draft_id=PROBE_DRAFT_ID, run_token=PROBE_DRAFT_ID),
+            idea=None,
+            prefetch=None,
+        )
+        with prompt.write_prompt(paths, PROBE_DRAFT_ID, text) as prompt_file:
+            spec = session.Launch.from_config(
+                config, draft_id=PROBE_DRAFT_ID, mode="headless", prompt_file=prompt_file
+            )
+            env = session.session_env(
+                ctx.env, extra_names=config.env_allowlist, credential_env=config.credential_env
+            )
+            result = session.kind_check(spec, AgentSpawn(env=env))
+    except CliError as err:
+        return _check("kind_check", False, err.code)
+    except state.StateError:
+        return _check("kind_check", False, "internal")
+    for warning in result.warnings:
+        if dict(warning) not in warnings:
+            warnings.append(dict(warning))
+    return _check("kind_check", True, None)
 
 
 def _scope(repo_id: str | None, text: str) -> str:

@@ -502,7 +502,7 @@ wheels = [
 
 [[package]]
 name = "ticket-create"
-version = "0.17.0"
+version = "0.25.0"
 source = { editable = "." }
 dependencies = [
     { name = "pyyaml" },

@@ -302,6 +302,53 @@ def mode_tc_edit() -> None:
     sys.exit(code)
 
 
+def mode_tc_launch() -> None:
+    """An interactive draft launch against the fake agent-spawn, on this terminal (issue #25)."""
+    from pathlib import Path
+
+    from ticket_create import session, state
+    from ticket_create.gate import AgentSpawn
+    from ticket_create.session import Launch, LaunchError
+    from ticket_create.terminal import SignalExit, open_tty, raise_on_signals
+
+    env = {k: os.environ[k] for k in ("TC_FAKE_SCENARIO", "TC_FAKE_PYTHON")}
+    env["PATH"] = ""
+    paths = state.ensure_state_dir(os.environ)
+    spec = Launch(
+        draft_id="0123456789abcdef0123456789abcdef",
+        mode="interactive",
+        skill="ticket-create:draft-ticket",
+        plugin_dirs=(),
+        prompt_file=Path("/nonexistent/prompt.md"),
+        profile=Path("/nonexistent/profile.json"),
+        sandbox="off",
+        setting_sources=(),
+        env_allowlist=(),
+        actor="human:me",
+    )
+    tty = open_tty()
+    before = termios.tcgetattr(tty.fd)
+    out("booted\n")
+    code = 0
+    try:
+        with raise_on_signals():
+            got = session.launch(
+                spec, AgentSpawn(env=env, program=os.environ["TC_PROGRAM"]), paths, tty=tty
+            )
+        out(f"launched {got.run.outcome} source={got.source} exit={got.exit_code}\n")
+    except LaunchError as exc:
+        out(f"launch-error {exc.code} no_run={exc.no_run}\n")
+        code = exc.exit_code
+    except SignalExit as exc:
+        out(f"signal-exit {exc.code}\n")
+        code = exc.code
+    finally:
+        fg = os.tcgetpgrp(tty.fd) == os.getpgrp()
+        out(f"restored={termios.tcgetattr(tty.fd) == before} fg-after={fg}\n")
+        out(f"leftover={len(os.listdir(paths.subdir('results')))}\n")
+    sys.exit(code)
+
+
 def mode_editor() -> None:
     """A fake editor: ``editor MODE [ARG...] PATH`` (the path is always the last argument)."""
     how = sys.argv[2]
@@ -406,6 +453,127 @@ def mode_editor() -> None:
         raise SystemExit(f"unknown editor mode {how}")
 
 
+# --- review screen layout (issue #31) ---------------------------------------------------
+
+
+def mode_rv_screen() -> None:
+    """Draw one review screen with the real renderer from a JSON file (issue #32).
+
+    The file holds ``items`` (``[label, text]`` pairs), ``facts`` (rows, clipped by the renderer),
+    ``prompt`` (the state's closed line) and, optionally, ``ask``: ask it through the real prompt
+    and print ``answer=True|False`` (a Ctrl-C prints ``signal-exit 130`` and exits 130).
+    """
+    import json
+
+    from ticket_create.review import Item, render_screen
+    from ticket_create.terminal import SignalExit, open_tty, prompt, window_size
+
+    with open(sys.argv[2], encoding="utf-8") as f:
+        spec = json.load(f)
+    tty = open_tty()
+    rows, cols = window_size(tty)
+    items = [Item(label, text) for label, text in spec["items"]]
+    line = spec["prompt"]
+    drawn = render_screen(tty, items, spec["facts"], lambda _k: line, rows=rows, cols=cols)
+    if not spec.get("ask"):
+        out(drawn.prompt)
+        out(f"\nsize={rows}x{cols}")  # no final newline: the spare row is the last one
+        sys.stdin.readline()
+        return
+    if drawn.answers is not None:  # refused: only these answers count, whatever is typed (never y)
+        out(drawn.prompt)
+        out(f"\nanswer={sys.stdin.readline().strip() in drawn.answers}\n")
+        return
+    try:
+        accepted = prompt(tty, drawn.prompt)
+    except SignalExit as exc:
+        out(f"signal-exit {exc.code}\n")
+        sys.exit(exc.code)
+    out(f"answer={accepted}\n")
+
+
+def mode_rv_size() -> None:
+    from ticket_create.terminal import open_tty, window_size
+
+    tty = open_tty()
+    rows, cols = window_size(tty)
+    out(f"window={rows}x{cols}\n")
+    sys.stdin.readline()
+
+
+def mode_rv_viewer() -> None:
+    """A stand-in for the review loop (issue #35) that drives the viewer API (issue #33).
+
+    Draws the screen from a JSON spec, reads one command line (``y`` accept, ``v`` viewer, ``e``
+    and ``o`` clear the seen set, ``w`` the viewer on a layout built for 24x80 whatever the
+    terminal is, anything else cancels) and logs what happened to the file ``log``. The answer
+    is checked against the size before it counts, as the interface says.
+    """
+    import json
+    import termios
+
+    from ticket_create.review import Item, allocate_rows, render_screen
+    from ticket_create.terminal import SignalExit, open_tty, raise_on_signals, window_size
+    from ticket_create.viewer import Seen, may_accept, size_guard, view_cut
+
+    with open(sys.argv[2], encoding="utf-8") as f:
+        spec = json.load(f)
+
+    def log(text: str) -> None:
+        with open(spec["log"], "a", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+
+    tty = open_tty()
+    attrs = termios.tcgetattr(tty.fd)
+    attrs[3] &= ~(termios.ECHO | termios.ECHOCTL)  # a state the viewer changes and must put back
+    termios.tcsetattr(tty.fd, termios.TCSANOW, attrs)
+    snapshot = termios.tcgetattr(tty.fd)
+    items = [Item(label, text) for label, text in spec["items"]]
+    seen = Seen()
+    last: tuple[int, int] | None = None
+    try:
+        with raise_on_signals():
+            while True:
+                rows, cols = window_size(tty)
+                size_guard(last, (rows, cols), seen)  # a resize since the last draw clears seen
+                last = (rows, cols)
+
+                def closed(k: int) -> str:
+                    return f"{k} item(s) are cut. v shows them in full, e edits: " if k else "Ok? "
+
+                drawn = render_screen(tty, items, spec["facts"], closed, rows=rows, cols=cols)
+                out(drawn.prompt)  # the caller of render_screen writes the closed line
+                log(f"drawn {rows}x{cols} cut={drawn.cut}")
+                answer = sys.stdin.readline().strip()
+                if not size_guard(last, window_size(tty), seen):
+                    log("stale")  # the answer is dropped and the screen is drawn again
+                    continue
+                if answer == "y":
+                    if drawn.answers is None and may_accept(drawn.layout, seen):
+                        log("accepted")
+                        return
+                    log("refused")
+                elif answer in ("v", "w"):
+                    layout = drawn.layout
+                    if answer == "w":
+                        layout = allocate_rows(items, 24, 80, fact_rows=3, prompt_rows=1)
+                    end = view_cut(tty, layout, seen, rows=rows, cols=cols)
+                    log(f"view {end} seen={len(seen)}")
+                    if termios.tcgetattr(tty.fd) == snapshot:
+                        log("termios-restored")
+                elif answer in ("e", "o"):
+                    seen.clear()
+                    log("cleared")
+                else:
+                    log("cancelled")
+                    return
+    except SignalExit as exc:
+        log(f"signal-exit {exc.code}")
+        if termios.tcgetattr(tty.fd) == snapshot:
+            log("termios-restored")
+        sys.exit(exc.code)
+
+
 MODES = {
     "size": mode_size,
     "lines": mode_lines,
@@ -423,7 +591,11 @@ MODES = {
     "slow-teardown": mode_slow_teardown,
     "tc-session": mode_tc_session,
     "tc-edit": mode_tc_edit,
+    "tc-launch": mode_tc_launch,
     "editor": mode_editor,
+    "rv-screen": mode_rv_screen,
+    "rv-size": mode_rv_size,
+    "rv-viewer": mode_rv_viewer,
 }
 
 if __name__ == "__main__":

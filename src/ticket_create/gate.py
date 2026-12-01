@@ -57,6 +57,7 @@ __all__ = [
     "find_agent",
     "gate",
     "is_live",
+    "lookup_agent",
     "refuse_if_live",
 ]
 
@@ -280,32 +281,37 @@ def _agent(obj: object, draft_id: str) -> Agent:
 
 def find_agent(row: Draft, spawn: AgentSpawn) -> Agent | None:
     """The draft's agent: stored id first, else the label lookup; an error always raises."""
-    if row.agent_id is not None:
-        if not re.fullmatch(drafts.AGENT_ID_RE, row.agent_id):
-            raise AgentLookupError("the stored agent id is not valid", draft_id=row.draft_id)
-        doc = spawn.call("show", row.agent_id, "--json", draft_id=row.draft_id, allow_exit=10)
+    return lookup_agent(row.draft_id, row.agent_id, spawn)
+
+
+def lookup_agent(draft_id: str, agent_id: str | None, spawn: AgentSpawn) -> Agent | None:
+    """:func:`find_agent` for a caller that has no row yet (the launch reads its own result)."""
+    if agent_id is not None:
+        if not re.fullmatch(drafts.AGENT_ID_RE, agent_id):
+            raise AgentLookupError("the stored agent id is not valid", draft_id=draft_id)
+        doc = spawn.call("show", agent_id, "--json", draft_id=draft_id, allow_exit=10)
         if doc is None:
             return None  # exit 10: the record is gone
-        agent = _agent(doc.get("agent"), row.draft_id)
-        if agent.agent_id != row.agent_id:
-            raise AgentLookupError("agent-spawn answered for another agent", draft_id=row.draft_id)
+        agent = _agent(doc.get("agent"), draft_id)
+        if agent.agent_id != agent_id:
+            raise AgentLookupError("agent-spawn answered for another agent", draft_id=draft_id)
         return agent
-    wanted = (AGENT_LABEL_OWNER, f"draft={row.draft_id}")
+    wanted = (AGENT_LABEL_OWNER, f"draft={draft_id}")
     doc = spawn.call(
-        "list", "--label", wanted[0], "--label", wanted[1], "--json", draft_id=row.draft_id
+        "list", "--label", wanted[0], "--label", wanted[1], "--json", draft_id=draft_id
     )
     assert doc is not None
     listed = doc.get("agents")
     if not isinstance(listed, list):
-        raise AgentLookupError("agent-spawn list printed no agent list", draft_id=row.draft_id)
-    agents = [_agent(a, row.draft_id) for a in listed]  # pyright: ignore[reportUnknownVariableType]
+        raise AgentLookupError("agent-spawn list printed no agent list", draft_id=draft_id)
+    agents = [_agent(a, draft_id) for a in listed]  # pyright: ignore[reportUnknownVariableType]
     hits = [
         a
         for a in agents
         if a.kind == AGENT_KIND and a.status != "torn_down" and all(w in a.labels for w in wanted)
     ]
     if len(hits) > 1:
-        raise AgentLookupError("two agents carry the draft's labels", draft_id=row.draft_id)
+        raise AgentLookupError("two agents carry the draft's labels", draft_id=draft_id)
     return hits[0] if hits else None
 
 

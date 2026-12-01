@@ -395,6 +395,7 @@ class Blocked:
     message: str
     required_fields: tuple[dict[str, Any], ...] = ()
     candidates: tuple[str, ...] = ()
+    option: str | None = None  # ticketctl's ``details.option`` (a closed lowercase code), if any
 
     def as_error(self) -> CliError:
         """The exit-22 error of this refusal."""
@@ -441,7 +442,15 @@ def _blocked(err: _Err) -> Blocked:
         message=err.message,
         required_fields=tuple(fields),
         candidates=tuple(_candidates(err)),
+        option=_closed_option(err),
     )
+
+
+def _closed_option(err: _Err) -> str | None:
+    option = err.details.get("option")
+    if isinstance(option, str) and len(option) <= 64 and re.fullmatch(_CODE, option):
+        return option
+    return None
 
 
 @dataclass(frozen=True)
