@@ -165,6 +165,9 @@ def test_a_signal_during_the_pre_draft_hook_kills_it_and_deletes_the_row(
     assert wait_dead(runs(out)[0]["pid"])
     assert h.ids() == [] and h.launches() == []
     assert_clean(h)
+    [event] = hook_events(h)  # every invocation logs one hook_result, a signalled one included
+    assert event["hook"] == "pre-draft" and event["exit_code"] is None
+    assert event["timed_out"] is False and event["vetoed"] is False
 
 
 # --- post-draft --------------------------------------------------------------------------------
@@ -279,15 +282,35 @@ def test_a_signal_during_the_post_draft_hook_keeps_the_stored_draft_and_ends_the
     h: Harness, out: Path
 ) -> None:
     ready(h)
+    target = h.tmp / "result.json"
     timer = threading.Timer(1.5, lambda: signal.raise_signal(signal.SIGTERM))
     timer.start()
     try:
-        r = h.headless(config=config(post_draft=[cmd(out, "sleep=60")]))
+        r = h.headless(
+            "--result-file", str(target), config=config(post_draft=[cmd(out, "sleep=60")])
+        )
     finally:
         timer.cancel()
     assert r.code == 143
+    assert not target.exists()  # the signal exits of draft print and write nothing
+    assert [a["action"] for a in h.audit_records()]  # the audit record came before the hook
+    [event] = hook_events(h)
+    assert event["hook"] == "post-draft" and event["exit_code"] is None
+    assert event["timed_out"] is False and event["vetoed"] is False
     assert wait_dead(runs(out)[0]["pid"])
     row = h.row()
     assert row is not None and row.status == "ready"
     assert h.leases() == 0
     assert h.leftovers() == {"prompts": [], "results": [], "tmp": []}
+
+
+def test_an_async_post_draft_hook_after_a_failed_run_is_delivered_not_cancelled(
+    h: Harness, out: Path
+) -> None:
+    h.done(h.artifact(title=""))  # a refused artifact: the call ends 22 through a returned error
+    spec = json.dumps({"cmd": cmd(out, "sleep=1"), "async": True})
+    r = h.headless(config=f"hooks:\n  post-draft:\n    - {spec}\n")
+    assert r.code == 22, r.out
+    assert len(runs(out)) == 1
+    [event] = hook_events(h)
+    assert event["async"] is True and event["exit_code"] == 0 and event["timed_out"] is False

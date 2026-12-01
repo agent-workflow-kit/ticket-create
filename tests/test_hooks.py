@@ -494,6 +494,30 @@ def test_an_error_leaving_the_runner_cancels_an_async_hook_and_kills_its_group(
     assert event["timed_out"] is True
 
 
+def test_a_cancelled_hook_says_cancelled_not_timed_out(out: Path, writer: log.LogWriter) -> None:
+    import threading
+
+    cancel = threading.Event()
+    cancel.set()
+    hook = probe(out, "sleep=60", timeout=120)
+    runner = make(writer, post_draft=(hook,))
+    result = runner._execute("post-draft", hook, DRAFT, POST, cancel=cancel)  # pyright: ignore
+    assert result.timed_out is True
+    assert "cancelled" in result.reason and "timed out" not in result.reason
+
+
+def test_a_message_line_never_ends_inside_a_marker(out: Path, writer: log.LogWriter) -> None:
+    # The sanitizer cuts this line to 198 characters plus the 5-character cut marker; a plain cut
+    # of that at 200 characters would end inside the marker.
+    stderr = "stderr=" + "a" * 198 + "\\x1b" * 20
+    with pytest.raises(CliError) as caught:
+        with make(writer, pre=(probe(out, "exit=1", stderr),)) as runner:
+            runner.pre("pre-draft", DRAFT, PRE)
+    first = caught.value.message.split("): ", 1)[1]
+    assert not re.search(r"<[^>]*$", first), first
+    assert first.endswith("a") or first.endswith("<...>"), first
+
+
 def test_a_signal_during_a_hook_kills_its_group_and_propagates(
     out: Path, writer: log.LogWriter
 ) -> None:

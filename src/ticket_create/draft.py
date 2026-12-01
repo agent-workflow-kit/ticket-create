@@ -677,9 +677,10 @@ def _run_new(
         final = _finish(ctx, args, prep, paths, trace, draft_id, result, settled, row, staged,
                         kind_warnings, notice, runner)  # fmt: skip
         pending.raise_if_any()
-        if isinstance(final, CliError):
-            raise final
-    # The lease is released here (the stack is closed), as the review offer needs.
+    # The lease is released here (the stack is closed, the async hooks are done), as the review
+    # offer needs. A returned error is raised only now: leaving the stack by it would cancel them.
+    if isinstance(final, CliError):
+        raise final
     if row is not None and row.status == "ready":
         offer_review(
             draft_id=draft_id, mode=prep.mode, json=ctx.json, result_file=args.result_file,

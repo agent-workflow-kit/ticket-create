@@ -52,7 +52,7 @@ from .config import Hook, Hooks, scrub_credential_env
 from .errors import CliError
 from .log import LogWriter
 from .records import RecordInvalid
-from .sanitize import sanitize
+from .sanitize import clip, sanitize
 
 __all__ = ["MAX_OUTPUT", "MAX_REASON", "HookRunner", "build_payload", "new_event_id"]
 
@@ -171,7 +171,7 @@ def _decision_ids(res: gateway.GatewayResult) -> tuple[str, ...]:
 def _reason(res: gateway.GatewayResult) -> str:
     head = res.stderr[: 4 * MAX_REASON]
     text = sanitize(head, cut_lines=True).strip()
-    return text[:MAX_REASON]
+    return clip(text, MAX_REASON)
 
 
 class HookRunner:
@@ -244,7 +244,7 @@ class HookRunner:
         ids: list[str] = []
         escalated: _Result | None = None
         for hook in self._lists[name]:
-            result = self._execute(name, hook, object_id, fields, cancel=None)
+            result = self._execute_logged(name, hook, object_id, fields)
             ids.extend(result.decision_ids)
             self._log(name, object_id, False, result, vetoed=result.vetoes)
             if result.vetoes:
@@ -263,8 +263,20 @@ class HookRunner:
             if hook.async_run:
                 self._start_async(name, hook, object_id, fields)
                 continue
-            result = self._execute(name, hook, object_id, fields, cancel=None)
+            result = self._execute_logged(name, hook, object_id, fields)
             self._log(name, object_id, False, result, vetoed=False)
+
+    def _execute_logged(
+        self, name: str, hook: Hook, object_id: str, fields: Mapping[str, Any]
+    ) -> _Result:
+        """Run a hook on the calling (main) thread; a signal that ends it still logs its event."""
+        started = time.monotonic()
+        try:
+            return self._execute(name, hook, object_id, fields, cancel=None)
+        except BaseException:
+            ended = _Result(None, False, int((time.monotonic() - started) * 1000), "", ())
+            self._log(name, object_id, False, ended, vetoed=False)
+            raise
 
     def _start_async(
         self, name: str, hook: Hook, object_id: str, fields: Mapping[str, Any]
@@ -276,7 +288,7 @@ class HookRunner:
                 result = self._execute(name, hook, object_id, payload, cancel=self._cancel)
             except Exception as exc:  # a bug here must not vanish silently
                 result = _Result(
-                    None, False, 0, sanitize(f"hook runner error: {exc}")[:MAX_REASON], ()
+                    None, False, 0, clip(sanitize(f"hook runner error: {exc}"), MAX_REASON), ()
                 )
             with self._lock:
                 self._done.append((name, object_id, True, result))
@@ -311,9 +323,12 @@ class HookRunner:
         )
         reason = _reason(res)
         if res.timed_out:
-            reason = f"timed out after {hook.timeout_s:g} seconds" + (
-                f": {reason}" if reason else ""
+            what = (
+                "cancelled"
+                if cancel is not None and cancel.is_set()
+                else f"timed out after {hook.timeout_s:g} seconds"
             )
+            reason = what + (f": {reason}" if reason else "")
         return _Result(
             exit_code=res.returncode,
             timed_out=res.timed_out,
@@ -335,7 +350,7 @@ class HookRunner:
             how = f"exited {result.exit_code}"
         verb = "vetoed" if code == "vetoed" else "asked for a review of"
         message = f"a {name} hook {verb} the draft ({how})"
-        first = result.reason.split("\n", 1)[0][:_MESSAGE_LINE]
+        first = clip(result.reason.split("\n", 1)[0], _MESSAGE_LINE)
         if first:
             message += f": {first}"
         details: dict[str, Any] = {"hook": name}
