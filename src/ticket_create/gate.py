@@ -26,7 +26,7 @@ Callers: ``prune`` catches :class:`AgentLookupError` (skip, reason ``agent_unkno
 :class:`AgentLookupError`; ``draft --continue`` and ``discard`` let both propagate.
 The handlers of ``discard`` and ``prune`` (``manage.py``, ``prune.py``) call ``enter``.
 TODO(#29): ``draft --continue`` calls ``enter(..., Request("continue"))``.
-TODO(#36): ``create`` calls ``enter(..., Request("create", again=..., sprint=...))``.
+``create`` (``create.py``) calls ``enter(..., Request("create", again=..., sprint=...))``.
 """
 
 from __future__ import annotations

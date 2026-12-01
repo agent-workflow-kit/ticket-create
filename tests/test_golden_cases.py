@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 
 from tests import golden
+from tests.create_support import Env, plan_doc
 from tests.manage_support import GOLDEN_CASES
 from tests.records_support import FIXED_NOW
 from tests.test_siblings import install_fakes, versions
@@ -185,6 +186,65 @@ def test_validate_goldens(case: str, tmp_path: Path) -> None:
     assert got == code
     assert out.isascii()
     golden.assert_golden("cli", "validate", case, doc)
+
+
+# --- cli/create: the dry-run document, rendered by the real command against a fake ticketctl --
+
+CREATE_ID = "0123456789abcdef0123456789abcdef"
+
+
+def _ready(env: Env) -> tuple[int, tuple[str, ...]]:
+    env.plan()
+    return 0, ()
+
+
+def _overridden(env: Env) -> tuple[int, tuple[str, ...]]:
+    env.plan()
+    return 0, ("--type", "Bug", "--parent", "PROJ-9", "--ticket-label", "a", "--set", "Points=3")
+
+
+def _blocked(env: Env) -> tuple[int, tuple[str, ...]]:
+    env.fail(
+        22,
+        "invalid_request",
+        reason="missing_required_fields",
+        details={
+            "required_fields": [{"name": "Severity", "kind": "option", "allowed_values": ["low"]}]
+        },
+    )
+    return 22, ()
+
+
+def _already_created(env: Env) -> tuple[int, tuple[str, ...]]:
+    env.plan(plan_doc(steps=False, match="PROJ-7", description="Stored body"))
+    return 0, ()
+
+
+def _again(env: Env) -> tuple[int, tuple[str, ...]]:
+    env.plan(plan_doc(key=f"ticket-create:{CREATE_ID}:1"))
+    return 0, ("--again",)
+
+
+# case -> (draft status, setup of the scripted ticketctl, returns (exit code, extra argv))
+CREATE: dict[str, tuple[str, Callable[[Env], tuple[int, tuple[str, ...]]]]] = {
+    "dry-run-ready": ("ready", _ready),
+    "dry-run-overridden": ("ready", _overridden),
+    "dry-run-blocked": ("ready", _blocked),
+    "dry-run-already-created": ("ready", _already_created),
+    "dry-run-again": ("created", _again),
+}
+
+
+@pytest.mark.parametrize("case", sorted(CREATE))
+def test_create_goldens(case: str, tmp_path: Path) -> None:
+    status, setup = CREATE[case]
+    env = Env(tmp_path)
+    env.seed(status=status, **({"created_key": "PROJ-1"} if status == "created" else {}))
+    code, extra = setup(env)
+    got, out, _ = env.run("--dry-run", "--json", *extra)
+    assert got == code
+    assert out.isascii()
+    golden.assert_golden("cli", "create", case, json.loads(out))
 
 
 # --- hooks: specimens, to be rendered by the hook runner (TODO(#28)) --------------------------
@@ -613,6 +673,7 @@ def expected_goldens() -> set[str]:
     return (
         {f"cli/error/{case}.json" for case in (*ERRORS, *ARGV_CASES)}
         | {f"cli/validate/{case}.json" for case in VALIDATE}
+        | {f"cli/create/{case}.json" for case in CREATE}
         | {f"hooks/{hook}/{case}.json" for hook, case in HOOKS}
         | {"cli/export/audit.json", "cli/export/log.json"}
         | {f"cli/{c}/{case}.json" for c, cases in GOLDEN_CASES.items() for case in cases}

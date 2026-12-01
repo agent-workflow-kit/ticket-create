@@ -10,7 +10,7 @@ import errno
 import os
 import signal
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -164,6 +164,20 @@ def test_prompt_forces_canonical_mode_echo_and_signals_and_restores_them(pty: Pt
     assert "restored=True" in s.screen  # the raw mode it arrived in is back
 
 
+def test_a_typed_escape_is_echoed_as_caret_bracket_even_when_the_terminal_had_echoctl_off(
+    pty: Pty,
+) -> None:
+    """The prompt forces ECHOCTL on (issue #86), like the viewer: no raw ESC reaches the screen."""
+    s = pty(child("tc-prompt", "noctl"))
+    s.wait_for(PROMPT)
+    s.send("\x1b[31mX")  # no Enter: the bytes wait in the line editor and are echoed
+    s.wait_for("^[[31mX", timeout=5)  # a raw ESC would be eaten by the emulator as a color code
+    s.send("\x15" + ENTER)  # kill the line, then an empty answer
+    s.wait_for("restored=")
+    assert not s.emulator.unhandled
+    assert s.wait_exit() == 0
+
+
 class HangUpTty(Tty):
     """A terminal whose answer arrives with the question and whose later writes fail (EIO)."""
 
@@ -310,3 +324,126 @@ def test_terminal_session_restores_termios_and_the_modes_on_every_exit(
     assert e.cursor_visible
     assert e.autowrap
     assert s.wait_exit() == code
+
+
+# --- deferred signals -------------------------------------------------------------------------
+
+
+def test_deferred_signals_hold_a_signal_until_the_block_ends_then_raise_signal_exit() -> None:
+    from ticket_create.terminal import deferred_signals
+
+    seen: list[str] = []
+
+    def boom(signum: int, frame: object) -> None:  # what a signal does outside the block
+        raise AssertionError("the previous handler ran inside the block")
+
+    old = signal.signal(signal.SIGTERM, boom)
+    try:
+        with pytest.raises(SignalExit) as caught:
+            with deferred_signals():
+                signal.raise_signal(signal.SIGTERM)
+                signal.raise_signal(signal.SIGINT)  # only the first is remembered
+                seen.append("the block ran to its end")
+        assert signal.getsignal(signal.SIGTERM) is boom  # restored before the raise
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    assert seen == ["the block ran to its end"]
+    assert (caught.value.code, caught.value.signum) == (143, signal.SIGTERM)
+
+
+def test_deferred_signals_without_a_signal_change_nothing() -> None:
+    from ticket_create.terminal import deferred_signals
+
+    before = signal.getsignal(signal.SIGINT)
+    with deferred_signals():
+        pass
+    assert signal.getsignal(signal.SIGINT) is before
+
+
+class _Unhandled(BaseException):
+    """What a signal raises where no handler of the code under test is installed."""
+
+
+@pytest.fixture
+def guarded_signals() -> Iterator[Callable[[int], object]]:
+    """SIGINT, SIGHUP and SIGTERM raise ``_Unhandled`` instead of ending the test run.
+
+    Yields ``getsignal``-like access to the guard handler of a signal.
+    """
+
+    def boom(signum: int, frame: object) -> None:
+        raise _Unhandled
+
+    old = {sig: signal.signal(sig, boom) for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)}
+    try:
+        yield lambda signum: boom
+    finally:
+        for sig, handler in old.items():
+            signal.signal(sig, handler)
+
+
+def test_deferred_signals_replace_an_exception_of_the_block_with_the_signal_exit(
+    guarded_signals: Callable[[int], object],
+) -> None:
+    from ticket_create.terminal import deferred_signals
+
+    with pytest.raises(SignalExit) as caught:
+        with deferred_signals():
+            signal.raise_signal(signal.SIGTERM)
+            raise ValueError("the block failed on its own")
+    assert (caught.value.code, caught.value.signum) == (143, signal.SIGTERM)
+    assert isinstance(caught.value.__context__, ValueError)  # chained, not lost
+    assert signal.getsignal(signal.SIGTERM) is guarded_signals(signal.SIGTERM)
+
+
+def test_an_exception_of_the_block_passes_when_no_signal_came(
+    guarded_signals: Callable[[int], object],
+) -> None:
+    from ticket_create.terminal import deferred_signals
+
+    with pytest.raises(ValueError):
+        with deferred_signals():
+            raise ValueError("the block failed on its own")
+    assert signal.getsignal(signal.SIGTERM) is guarded_signals(signal.SIGTERM)
+
+
+def test_deferred_signals_inside_raise_on_signals_raise_one_signal_exit_and_restore_it(
+    guarded_signals: Callable[[int], object],
+) -> None:
+    from ticket_create.terminal import deferred_signals, raise_on_signals
+
+    ran: list[str] = []
+    with raise_on_signals():
+        outer = signal.getsignal(signal.SIGTERM)
+        assert outer is not guarded_signals(signal.SIGTERM)
+        with pytest.raises(SignalExit) as caught:
+            with deferred_signals():
+                signal.raise_signal(signal.SIGTERM)  # held: the outer handler must not run
+                ran.append("the block ran to its end")
+        assert signal.getsignal(signal.SIGTERM) is outer  # the outer handler is back
+    assert ran == ["the block ran to its end"]
+    assert (caught.value.code, caught.value.signum) == (143, signal.SIGTERM)
+    assert signal.getsignal(signal.SIGTERM) is guarded_signals(signal.SIGTERM)
+
+
+def test_deferred_signals_outside_the_main_thread_pass_through() -> None:
+    import threading
+
+    from ticket_create.terminal import deferred_signals
+
+    main_before = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+    seen: dict[str, object] = {}
+
+    def run() -> None:
+        try:
+            with deferred_signals():
+                seen["inside"] = {sig: signal.getsignal(sig) for sig in main_before}
+                seen["ran"] = True
+        except BaseException as exc:  # reported to the test, which fails on it
+            seen["error"] = exc
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    thread.join(10)
+    assert not thread.is_alive()
+    assert seen == {"inside": main_before, "ran": True}  # no handler was installed

@@ -15,6 +15,7 @@ Public API:
     blocked_hint(blocked)               the closed hint of a blocked reason
     prompt_line(screen, cut=0)          the closed prompt line
     plan_round(client, request, draft)  ``create --dry-run`` with the key, then ``derive_screen``
+    plan_and_screen(...)                the same, with ticketctl's answer (the plan) as well
     existing_ticket(client, screen)     ``get KEY`` (type, title) for ``already_created``
 """
 
@@ -328,6 +329,27 @@ class _GetClient(Protocol):
     ) -> tc.Ticket | None: ...
 
 
+def plan_and_screen(
+    client: _PlanClient,
+    request: tc.CreateRequest,
+    draft: Draft,
+    *,
+    again: bool = False,
+) -> tuple[tc.CreatePlan, ScreenState]:
+    """Run ``create --dry-run`` with this round's key; the answer and the screen state it gives.
+
+    The key is always ours (a key on ``request`` is replaced) and the request must name the
+    draft's own site and project, the scope ticketctl looks the key up in. A non-screen answer
+    (exit 21 ambiguity, exit 12) is the client's ``CliError``. The screen needs the answer's plan
+    too (the body as ticketctl will send it, the hash), so the review loop calls this.
+    """
+    inputs = dedupe_inputs(draft, again=again)
+    if (request.site, request.project) != (inputs.site, inputs.project):
+        raise ValueError("the request names another site or project than the draft")
+    answer = client.create_plan(replace(request, dedupe_key=inputs.key))
+    return answer, derive_screen(answer, draft, generation=inputs.generation)
+
+
 def plan_round(
     client: _PlanClient,
     request: tc.CreateRequest,
@@ -335,17 +357,8 @@ def plan_round(
     *,
     again: bool = False,
 ) -> ScreenState:
-    """Run ``create --dry-run`` with this round's key and derive the screen state.
-
-    The key is always ours (a key on ``request`` is replaced) and the request must name the
-    draft's own site and project, the scope ticketctl looks the key up in. A non-screen answer
-    (exit 21 ambiguity, exit 12) is the client's ``CliError``.
-    """
-    inputs = dedupe_inputs(draft, again=again)
-    if (request.site, request.project) != (inputs.site, inputs.project):
-        raise ValueError("the request names another site or project than the draft")
-    answer = client.create_plan(replace(request, dedupe_key=inputs.key))
-    return derive_screen(answer, draft, generation=inputs.generation)
+    """``plan_and_screen`` without the answer."""
+    return plan_and_screen(client, request, draft, again=again)[1]
 
 
 def existing_ticket(client: _GetClient, screen: ScreenState, *, site: str) -> tc.Ticket | None:
@@ -359,13 +372,27 @@ def existing_ticket(client: _GetClient, screen: ScreenState, *, site: str) -> tc
     return client.get(screen.existing_key, site=site, fields=EXISTING_FIELDS)
 
 
-def check_freeze(stored: Draft, *, site: str, project: str, again: bool = False) -> None:
+def check_freeze(
+    stored: Draft,
+    *,
+    site: str,
+    project: str,
+    again: bool = False,
+    sprint_changed: bool = False,
+) -> None:
     """Refuse a ``site`` or ``project`` that differs once an attempt could have landed.
 
     A pure helper of ``create`` step 2 (#35 calls it before the dry-run, for the dry-run path
     that never reaches T9). It shares T9's predicate (``transitions.attempt_recorded``), so both
     raise ``Refused("attempt_recorded")`` for the same drafts; ``again`` lifts the freeze.
+    ``sprint_changed`` (the call gave a sprint selector or board that differs from the stored
+    one) is refused once the sprint step has started, unless ``again``: T10 resets the sprint to
+    the call's selector for the new generation, so ``again`` lifts this freeze too (as in T9).
     """
+    if sprint_changed and not again and stored.sprint.step != "none":
+        raise transitions.Refused(
+            "refused", "attempt_recorded", "the sprint is frozen once its step has started"
+        )
     if again or not transitions.attempt_recorded(stored):
         return
     for column, given, kept in (("site", site, stored.site), ("project", project, stored.project)):

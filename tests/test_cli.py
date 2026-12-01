@@ -15,6 +15,7 @@ from referencing import Registry, Resource
 
 from ticket_create import __version__
 from ticket_create.cli import main
+from ticket_create.terminal import Tty
 
 SCHEMAS = Path(__file__).parent.parent / "schemas"
 ID_A = "a" * 32
@@ -182,6 +183,16 @@ def test_invalid_arguments_exit_2(run: Run, argv: tuple[str, ...]) -> None:
     [
         ("draft", "--project", "ABC", "--type", "Bug", "--parent", "AB-1", "--repo", "h/a/b"),
         ("draft", "--ticket-label", "", "--ticket-label", "x"),
+    ],
+)
+def test_valid_arguments_reach_the_handler(run: Run, argv: tuple[str, ...]) -> None:
+    code, _, err = run(*argv)
+    assert code == 1 and "not implemented" in err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
         (
             "create",
             ID_A[:6],
@@ -197,9 +208,17 @@ def test_invalid_arguments_exit_2(run: Run, argv: tuple[str, ...]) -> None:
         ("create", ID_A, "--board", "My Board", "--site", "s1", "--again", "--dry-run"),
     ],
 )
-def test_valid_arguments_reach_the_handler(run: Run, argv: tuple[str, ...]) -> None:
+def test_valid_create_arguments_reach_the_handler(
+    run: Run, argv: tuple[str, ...], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The handler looks the draft up (there is none: exit 10); a terminal that opens is stubbed."""
+    monkeypatch.setattr("ticket_create.create.open_tty", _devnull_tty)
     code, _, err = run(*argv)
-    assert code == 1 and "not implemented" in err
+    assert code == 10 and "no such draft" in err
+
+
+def _devnull_tty() -> Tty:
+    return Tty(os.open(os.devnull, os.O_RDWR))
 
 
 def test_valid_list_and_discard_arguments_reach_their_handlers(run: Run) -> None:
@@ -214,7 +233,7 @@ def test_valid_list_and_discard_arguments_reach_their_handlers(run: Run) -> None
 
 
 def test_global_flags_work_before_and_after_the_command(run: Run) -> None:
-    for argv in (("--json", "create", ID_A), ("create", ID_A, "--json")):
+    for argv in (("--json", "draft"), ("draft", "--json")):
         code, out, _ = run(*argv)
         assert code == 1
         assert err_of(out)["code"] == "internal"
@@ -360,7 +379,7 @@ def test_config_flag_disables_the_drop_ins(
     assert err_of(run("list", "--json")[1])["details"] == {"config_key": "mode"}
     cfg = tmp_path / "ok.yaml"
     cfg.write_text("mode: headless\n")
-    assert run("create", ID_A, "--config", str(cfg))[0] == 1  # reaches the stub handler
+    assert run("draft", "--config", str(cfg))[0] == 1  # reaches the stub handler
 
 
 def test_draft_flags_feed_the_flag_layer(run: Run) -> None:
@@ -389,11 +408,14 @@ def test_create_with_default_actor_and_no_human_is_needs_human(run: Run) -> None
 
 def test_create_dry_run_skips_the_human_and_actor_checks(run: Run) -> None:
     code, _, err = run("create", ID_A, "--dry-run", "--actor", "auto:bot", human=False)
-    assert code == 1 and "not implemented" in err
+    assert code == 10 and "no such draft" in err
 
 
-def test_create_with_a_human_actor_passes_the_checks(run: Run) -> None:
-    assert run("create", ID_A, "--actor", "human:alex")[0] == 1
+def test_create_with_a_human_actor_passes_the_checks(
+    run: Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("ticket_create.create.open_tty", _devnull_tty)
+    assert run("create", ID_A, "--actor", "human:alex")[0] == 10
 
 
 @pytest.mark.parametrize("argv", [("export",), ("export", "--audit", "--log")])
@@ -446,7 +468,7 @@ def test_draft_continue_refuses_seed_and_fixed_fields(run: Run, extra: tuple[str
 
 
 def test_unfinished_command_is_exit_1_internal(run: Run) -> None:
-    code, out, _ = run("create", ID_A, "--json")
+    code, out, _ = run("draft", "--json")
     body = err_of(out)
     assert code == 1 and body["code"] == "internal" and body["reason"] is None
 
@@ -664,8 +686,8 @@ def test_output_failure_keeps_a_success_exit_code(monkeypatch: pytest.MonkeyPatc
 def test_output_failure_keeps_an_error_exit_code(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sys.stdout", _BrokenOut())
     monkeypatch.setattr("sys.stderr", _BrokenOut())
-    assert main(["create", ID_A, "--json"], human_present=lambda: True) == 1
-    assert main(["create", ID_A], human_present=lambda: True) == 1
+    assert main(["draft", "--json"], human_present=lambda: True) == 1
+    assert main(["draft"], human_present=lambda: True) == 1
 
 
 def test_result_file_is_written_when_the_parse_fails(run: Run, tmp_path: Path) -> None:
