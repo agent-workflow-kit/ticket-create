@@ -26,10 +26,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Final, Literal, Protocol
 
-from . import drafts
+from . import drafts, transitions
 from . import ticketctl_client as tc
 from .drafts import Attempt, Draft
-from .sanitize import sanitize
+from .sanitize import clip, sanitize
 
 State = Literal["ready", "already_created", "blocked"]
 STATES: Final = ("ready", "already_created", "blocked")
@@ -42,6 +42,9 @@ _KEY: Final = drafts.TICKET_KEY_RE
 _WRITTEN: Final = ("unknown", "created", "reused")  # outcomes of an attempt that could have written
 _PROVIDER_TEXT_MAX: Final = 4096
 
+# The `not_found` parent and board hints follow docs/interface.md. Per ticketctl's docs they may
+# not fire for `create` (a missing parent is exit 12 `rejected` there; option `board` only
+# concerns sprints). A reason without a row here gets no hint by design.
 _ALTER: Final = "remove or rename the field with --set NAME="
 _BODY: Final = "press e to edit the body"
 _HINTS: Final = {
@@ -216,7 +219,12 @@ def _counts(codes: Sequence[str]) -> tuple[tuple[str, int], ...]:
     return tuple(seen.items())
 
 
-def _earlier(attempts: Sequence[Attempt], generation: int) -> EarlierAttempts | None:
+def _reason_code(reason: str) -> str:
+    """The client's closed code grammar, else ``unknown`` (a hostile reason never shows)."""
+    return reason if re.fullmatch(_CODE, reason) else "unknown"
+
+
+def _earlier(draft: Draft, attempts: Sequence[Attempt], generation: int) -> EarlierAttempts | None:
     if generation == 0:
         return None
     earlier = sorted((a for a in attempts if a.generation < generation), key=lambda a: a.n)
@@ -224,6 +232,11 @@ def _earlier(attempts: Sequence[Attempt], generation: int) -> EarlierAttempts | 
     for a in earlier:
         if a.ticket_key is not None and a.ticket_key not in keys:
             keys.append(a.ticket_key)
+    # A ticket recorded only by accept (T15) lives in `created_key`, not in an attempt; it is
+    # earlier once this round plans a later generation than the draft's.
+    accepted = _known_key(draft.created_key)
+    if generation > draft.generation and accepted is not None and accepted not in keys:
+        keys.append(accepted)
     return EarlierAttempts(sum(1 for a in earlier if a.outcome == "unknown"), tuple(keys))
 
 
@@ -247,6 +260,8 @@ def derive_screen(
     it defaults to the draft's. ``attempts`` defaults to the draft's.
     """
     gen = _check_generation(draft.generation if generation is None else generation)
+    if gen not in (draft.generation, draft.generation + 1):
+        raise ValueError("the generation is the draft's or the next one")
     history = draft.attempts if attempts is None else tuple(attempts)
     state = answer.state
     if state not in STATES:
@@ -270,6 +285,8 @@ def derive_screen(
         gen,
         state=state,
         body_sha256=_sha(draft.body_md),
+        # Exit 20 `already_exists` never carries a plan (ticketctl_client.Client.create_plan);
+        # exit 0 with an empty plan always does.
         from_already_exists=state == "already_created" and answer.plan is None,
     )
     if state == "blocked":
@@ -290,12 +307,12 @@ def derive_screen(
         state=state,
         existing_key=existing_key,
         blocked=blocked,
-        reason_code=blocked.reason if blocked is not None else None,
+        reason_code=_reason_code(blocked.reason) if blocked is not None else None,
         hint=blocked_hint(blocked) if blocked is not None else None,
-        provider_text=sanitize(blocked.message)[:_PROVIDER_TEXT_MAX] if blocked else "",
+        provider_text=clip(sanitize(blocked.message), _PROVIDER_TEXT_MAX) if blocked else "",
         warnings=tuple(warnings),
         warning_counts=_counts(codes),
-        earlier_attempts=_earlier(history, gen),
+        earlier_attempts=_earlier(draft, history, gen),
         prompt=prompt,
         decline_exit=decline,
     )
@@ -340,3 +357,19 @@ def existing_ticket(client: _GetClient, screen: ScreenState, *, site: str) -> tc
     if screen.state != "already_created" or screen.existing_key is None:
         return None
     return client.get(screen.existing_key, site=site, fields=EXISTING_FIELDS)
+
+
+def check_freeze(stored: Draft, *, site: str, project: str, again: bool = False) -> None:
+    """Refuse a ``site`` or ``project`` that differs once an attempt could have landed.
+
+    A pure helper of ``create`` step 2 (#35 calls it before the dry-run, for the dry-run path
+    that never reaches T9). It shares T9's predicate (``transitions.attempt_recorded``), so both
+    raise ``Refused("attempt_recorded")`` for the same drafts; ``again`` lifts the freeze.
+    """
+    if again or not transitions.attempt_recorded(stored):
+        return
+    for column, given, kept in (("site", site, stored.site), ("project", project, stored.project)):
+        if given != kept:
+            raise transitions.Refused(
+                "refused", "attempt_recorded", f"{column} is frozen once an attempt is recorded"
+            )

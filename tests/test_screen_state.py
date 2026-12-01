@@ -16,7 +16,9 @@ from typing import Any
 
 import pytest
 
-from tests.support import Scenario
+from tests.support import Scenario, load_sample
+from tests.test_ticketctl_client import PLAN as CLIENT_PLAN
+from tests.test_ticketctl_client import Fixture
 from ticket_create import drafts, transitions
 from ticket_create import ticketctl_client as tc
 from ticket_create.drafts import Attempt, Draft, DraftWarning, get_draft, insert_draft, update_draft
@@ -26,6 +28,7 @@ from ticket_create.screen_state import (
     ScreenWarning,
     attempt_warnings,
     blocked_hint,
+    check_freeze,
     dedupe_inputs,
     derive_screen,
     existing_ticket,
@@ -434,6 +437,65 @@ def test_negative_or_non_int_generation_is_refused() -> None:
             derive_screen(ready(), draft(), generation=bad)  # type: ignore[arg-type]
 
 
+@pytest.mark.parametrize(("stored", "given"), [(1, 0), (1, 3), (0, 2), (2, 0)])
+def test_a_generation_other_than_the_drafts_or_the_next_is_refused(stored: int, given: int) -> None:
+    with pytest.raises(ValueError):
+        derive_screen(ready(), draft(generation=stored), generation=given)
+
+
+def test_earlier_attempts_include_the_accepted_only_ticket_under_again() -> None:
+    d = draft((attempt(1, "failed", 0),), generation=0, created_key="PROJ-7")
+    got = derive_screen(ready(), d, generation=1)
+    assert got.earlier_attempts is not None
+    assert got.earlier_attempts.keys == ("PROJ-7",)
+    assert got.earlier_attempts.unknown == 0
+    assert got.earlier_attempts.fact == "earlier attempts: 0 (PROJ-7)"
+
+
+def test_the_accepted_ticket_is_not_listed_twice_nor_for_its_own_generation() -> None:
+    d = draft((attempt(1, "created", 0, ticket_key="PROJ-7"),), created_key="PROJ-7")
+    again = derive_screen(ready(), d, generation=1)
+    assert again.earlier_attempts is not None
+    assert again.earlier_attempts.keys == ("PROJ-7",)
+    same = draft((attempt(1, "failed", 1),), generation=1, created_key="PROJ-9")
+    got = derive_screen(ready(), same)
+    assert got.earlier_attempts is not None
+    assert got.earlier_attempts.keys == ()
+
+
+def test_earlier_unknown_attempts_without_a_key_render_a_count_and_empty_parens() -> None:
+    d = draft((attempt(1, "unknown", 0), attempt(2, "unknown", 0)), generation=1)
+    got = derive_screen(ready(), d)
+    assert got.earlier_attempts is not None
+    assert got.earlier_attempts.fact == "earlier attempts: 2 ()"
+
+
+def test_the_reason_code_is_a_closed_code_or_unknown() -> None:
+    hostile = tc.CreatePlan(
+        "blocked", blocked=tc.Blocked(code="invalid_request", reason="\x1b[2J", message="m")
+    )
+    got = derive_screen(hostile, draft())
+    assert got.reason_code == "unknown"
+    assert got.hint is None
+
+
+def test_provider_text_is_never_cut_inside_a_marker() -> None:
+    message = "a" * 4094 + "\x01"
+    got = derive_screen(
+        tc.CreatePlan(
+            "blocked", blocked=tc.Blocked(code="invalid_request", reason="x", message=message)
+        ),
+        draft(),
+    )
+    assert got.provider_text == "a" * 4094
+
+
+def test_body_differs_needs_the_already_created_state() -> None:
+    d = draft((attempt(1, "created", 0, body_sha256="f" * 64),))
+    assert "body_differs" not in codes(derive_screen(ready(), d))
+    assert "body_differs" in codes(derive_screen(already(), d))
+
+
 # --- dedupe inputs ---------------------------------------------------------------------------
 
 
@@ -510,19 +572,19 @@ def request(**kw: Any) -> tc.CreateRequest:
 
 def test_plan_round_passes_the_key_of_the_generation_to_ticketctl() -> None:
     client = FakeClient(ready())
-    plan_round(client, request(), draft())  # type: ignore[arg-type]
+    plan_round(client, request(), draft())
     assert client.requests[0].dedupe_key == f"ticket-create:{D0}"
 
 
 def test_plan_round_under_again_passes_the_next_key() -> None:
     client = FakeClient(ready())
-    plan_round(client, request(), draft(generation=1), again=True)  # type: ignore[arg-type]
+    plan_round(client, request(), draft(generation=1), again=True)
     assert client.requests[0].dedupe_key == f"ticket-create:{D0}:2"
 
 
 def test_plan_round_overwrites_a_key_the_caller_built() -> None:
     client = FakeClient(ready())
-    plan_round(client, request(dedupe_key="ticket-create:evil"), draft())  # type: ignore[arg-type]
+    plan_round(client, request(dedupe_key="ticket-create:evil"), draft())
     assert client.requests[0].dedupe_key == f"ticket-create:{D0}"
 
 
@@ -530,13 +592,13 @@ def test_plan_round_refuses_a_request_for_another_site_or_project() -> None:
     client = FakeClient(ready())
     for req in (request(site="other"), request(project="OTH")):
         with pytest.raises(ValueError):
-            plan_round(client, req, draft())  # type: ignore[arg-type]
+            plan_round(client, req, draft())
     assert client.requests == []
 
 
 def test_plan_round_returns_the_derived_screen_with_history_warnings() -> None:
     client = FakeClient(ready())
-    got = plan_round(client, request(), draft((attempt(1, "unknown"),)))  # type: ignore[arg-type]
+    got = plan_round(client, request(), draft((attempt(1, "unknown"),)))
     assert got.state == "ready"
     assert codes(got) == ["previous_attempt_unknown"]
 
@@ -544,19 +606,19 @@ def test_plan_round_returns_the_derived_screen_with_history_warnings() -> None:
 def test_plan_round_lets_a_non_screen_exit_through() -> None:
     err = CliError("ambiguous", "which site", reason=None)
     with pytest.raises(CliError) as caught:
-        plan_round(FakeClient(err), request(), draft())  # type: ignore[arg-type]
+        plan_round(FakeClient(err), request(), draft())
     assert caught.value is err
 
 
 def test_existing_ticket_reads_only_in_already_created_with_a_known_key() -> None:
     client = FakeClient(ready())
-    assert existing_ticket(client, derive_screen(ready(), draft()), site="main") is None  # type: ignore[arg-type]
-    assert existing_ticket(client, derive_screen(already(None), draft()), site="main") is None  # type: ignore[arg-type]
+    assert existing_ticket(client, derive_screen(ready(), draft()), site="main") is None
+    assert existing_ticket(client, derive_screen(already(None), draft()), site="main") is None
     assert (
         existing_ticket(client, derive_screen(blocked("empty_body"), draft()), site="main") is None
-    )  # type: ignore[arg-type]
+    )
     assert client.gets == []
-    got = existing_ticket(client, derive_screen(already("PROJ-1"), draft()), site="main")  # type: ignore[arg-type]
+    got = existing_ticket(client, derive_screen(already("PROJ-1"), draft()), site="main")
     assert got is not None
     assert client.gets == [("PROJ-1", "main", ("key", "type", "title", "url"))]
 
@@ -564,7 +626,7 @@ def test_existing_ticket_reads_only_in_already_created_with_a_known_key() -> Non
 def test_existing_ticket_vanished_is_none() -> None:
     client = FakeClient(ready())
     client.ticket = None
-    assert existing_ticket(client, derive_screen(already("PROJ-1"), draft()), site="main") is None  # type: ignore[arg-type]
+    assert existing_ticket(client, derive_screen(already("PROJ-1"), draft()), site="main") is None
 
 
 # --- the dedupe scenario table ---------------------------------------------------------------
@@ -833,8 +895,13 @@ def test_scenario_a_key_without_title_or_type_never_duplicates(world: World) -> 
         got = world.round()
         assert got.state == "already_created"
         assert "y" not in got.offered()
-        if got.state == "ready":  # never reached: the screen would not offer a write
-            world.write()
+        d = world.row()
+        assert d.type is not None and d.title is not None
+        if (d.type, d.title) != ("Task", "Stored title"):
+            # ticketctl refuses a second write of the key under another type or title
+            assert (
+                world.model.create(d.site, d.project, dedupe_inputs(d).key, d.type, d.title) is None
+            )
     only_one_ticket(world)
 
 
@@ -914,3 +981,75 @@ def test_the_client_keeps_the_closed_option_of_a_refusal(tmp_path: Path) -> None
     assert got.blocked is not None
     assert got.blocked.option == "parent"
     assert blocked_hint(got.blocked) == "pass --parent"
+
+
+# --- the real client's answers feed the derivation -----------------------------------------
+
+
+def test_existing_differs_only_for_the_real_exit_20_answer(tmp_path: Path) -> None:
+    f = Fixture(tmp_path)
+    plan_empty = {**CLIENT_PLAN, "steps": [], "dedupe_match": "DEMO-4"}
+    f.add(["create", "--dry-run"], plan_empty, "ticketctl/cli/plan.json")
+    exit0 = f.client.create_plan(f.request())
+    assert exit0.state == "already_created"
+    assert "existing_differs" not in codes(derive_screen(exit0, draft()))
+    (tmp_path / "g").mkdir()
+    g = Fixture(tmp_path / "g")
+    g.fail(["create", "--dry-run"], 20, load_sample("ticketctl", "error-already-exists"))
+    exit20 = g.client.create_plan(g.request())
+    assert exit20.state == "already_created"
+    assert "existing_differs" in codes(derive_screen(exit20, draft()))
+
+
+# --- the freeze check of create step 2 -------------------------------------------------------
+
+
+def test_check_freeze_refuses_another_site_after_an_unknown_attempt() -> None:
+    d = draft((attempt(1, "unknown"),))
+    with pytest.raises(Refused) as e:
+        check_freeze(d, site="other", project="PROJ")
+    assert e.value.reason == "attempt_recorded"
+    with pytest.raises(Refused):
+        check_freeze(d, site="main", project="OTHER")
+
+
+def test_check_freeze_refuses_after_a_created_key_alone() -> None:
+    with pytest.raises(Refused):
+        check_freeze(draft(created_key="PROJ-1"), site="main", project="OTHER")
+
+
+def test_check_freeze_allows_the_same_scope_a_failed_attempt_and_again() -> None:
+    d = draft((attempt(1, "unknown"),))
+    check_freeze(d, site="main", project="PROJ")
+    check_freeze(d, site="x", project="Y", again=True)
+    check_freeze(draft((attempt(1, "failed"),)), site="x", project="Y")
+    check_freeze(draft(), site="x", project="Y")
+
+
+def test_check_freeze_ignores_attempts_of_another_generation() -> None:
+    check_freeze(draft((attempt(1, "unknown", 0),), generation=1), site="x", project="Y")
+
+
+@pytest.mark.parametrize("steps", ["none", "failed", "unknown", "created"])
+@pytest.mark.parametrize("again", [False, True])
+def test_check_freeze_agrees_with_t9(world: World, steps: str, again: bool) -> None:
+    if steps != "none":
+        applied = world.apply("T10", plan_sha256=SHA)
+        assert applied.attempt is not None
+        if steps == "failed":
+            world.apply("T12", attempt_n=applied.attempt.n)
+        if steps == "created":
+            world.apply("T11", attempt_n=applied.attempt.n, outcome="created", ticket_key="PROJ-1")
+    stored = world.row()
+    try:
+        check_freeze(stored, site="other", project=stored.project, again=again)
+        mine = False
+    except Refused:
+        mine = True
+    try:
+        world.apply("T9", edits={"site": "other"}, again=again)
+        real = False
+    except Refused as e:
+        assert e.reason == "attempt_recorded"
+        real = True
+    assert mine == real

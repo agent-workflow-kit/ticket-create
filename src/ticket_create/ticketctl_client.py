@@ -442,13 +442,15 @@ def _blocked(err: _Err) -> Blocked:
         message=err.message,
         required_fields=tuple(fields),
         candidates=tuple(_candidates(err)),
-        option=_opt_str(err.details.get("option"), _CODE, 64) if _option_ok(err) else None,
+        option=_closed_option(err),
     )
 
 
-def _option_ok(err: _Err) -> bool:
+def _closed_option(err: _Err) -> str | None:
     option = err.details.get("option")
-    return isinstance(option, str) and re.fullmatch(_CODE, option) is not None
+    if isinstance(option, str) and len(option) <= 64 and re.fullmatch(_CODE, option):
+        return option
+    return None
 
 
 @dataclass(frozen=True)
