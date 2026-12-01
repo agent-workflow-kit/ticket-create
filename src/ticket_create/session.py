@@ -139,6 +139,7 @@ class Launch:
     caller_cwd: Path | None = None
     model: str | None = None
     timeout_s: float | None = None
+    decision_ids: tuple[str, ...] = ()
 
     @classmethod
     def from_config(
@@ -152,6 +153,7 @@ class Launch:
         repo: str | None = None,
         actor: str | None = None,
         caller_cwd: Path | None = None,
+        decision_ids: Sequence[str] = (),
     ) -> Launch:
         """The launch the effective ``config`` describes.
 
@@ -189,6 +191,7 @@ class Launch:
             caller_cwd=caller_cwd,
             model=config.model,
             timeout_s=config.timeout_s,
+            decision_ids=tuple(decision_ids),
         )
 
 
@@ -302,6 +305,12 @@ def build_argv(
         labels.append(f"repo={launch.repo}")
     for label in labels:
         argv += ["--label", label]
+    if len(launch.decision_ids) > grammars.MAX_DECISION_IDS:
+        raise ValueError("too many decision ids")
+    for decision in launch.decision_ids:
+        if not isinstance(decision, str) or not re.fullmatch(grammars.DECISION_ID, decision):
+            raise ValueError("a decision id is not valid")
+        argv += ["--decision-id", decision]
     if not re.fullmatch(grammars.ACTOR, launch.actor):
         raise ValueError("the actor is not valid")
     argv += ["--actor", launch.actor]
