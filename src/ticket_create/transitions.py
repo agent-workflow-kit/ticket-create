@@ -176,6 +176,8 @@ _EDIT_OVERRIDES: Final = {
     "fields": "fields",
     "sprint": "sprint",
 }
+EDIT_OVERRIDES: Final = _EDIT_OVERRIDES
+"""The draft column an edit of T9 changes and the name it adds to ``overrides``."""
 _FROZEN_BY_ATTEMPT: Final = frozenset({"site", "project"})
 _TOKEN_RE: Final = r"[0-9a-f]{32}"
 _TS_RE: Final = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z"
