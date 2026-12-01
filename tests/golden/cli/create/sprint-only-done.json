@@ -1,0 +1,30 @@
+{
+  "draft": {
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "status": "created",
+    "origin": "interactive",
+    "site": "main",
+    "project": "PROJ",
+    "type": "Task",
+    "created_key": "DEMO-4",
+    "created_url": "https://tracker.example.test/browse/DEMO-4",
+    "attempts": []
+  },
+  "ticket": {
+    "key": "DEMO-4",
+    "url": "https://tracker.example.test/browse/DEMO-4",
+    "reused": false
+  },
+  "sprint_step": "done",
+  "sprint": {
+    "selector": "open",
+    "id": "2",
+    "name": "Sprint two",
+    "board": null,
+    "step": "done"
+  },
+  "attempt": null,
+  "dry_run": false,
+  "plan": null,
+  "warnings": []
+}
