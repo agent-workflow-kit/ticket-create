@@ -22,13 +22,15 @@ This plan implements [interface.md](interface.md) and [design.md](design.md). Ea
 | `state` | 1 | SQLite, migrations, per-draft lease |
 | `drafts` | 1 | state machine, attempts |
 | `audit` | 1 | `audit.jsonl`, `log.jsonl` |
+| `manage`, `prune` | 1 | `list`, `show`, `discard` and `prune` |
 | `sanitize` | 2 | the one sanitizer |
 | `artifact` | 2 | strict reader, slot validation |
 | `resolve` | 3 | site, project, type and repo chain, skill preflight, sprint selectors |
 | `ticketctl_client` | 3 | reads, plans, result mapping |
 | `prefetch` | 3 | create-form facts, duplicates, parent |
 | `prompt` | 3 | prompt file, fencing |
-| `session` | 4 | agent-spawn calls, kind check, outcomes, orphan recovery |
+| `session` | 4 | agent-spawn calls, kind check, launch result, orphan recovery |
+| `outcomes` | 4 | the Session outcomes table: classify a run, orphan classification, read the artifact, apply T2 to T6, tear down |
 | `hooks` | 4 | hook execution and payloads |
 | `review` | 5 | screen, prompt, editor, terminal snapshot and restore |
 
@@ -43,7 +45,7 @@ This plan implements [interface.md](interface.md) and [design.md](design.md). Ea
 
 **Goal**: The draft store with its state machine, attempts, lease and retention, plus the audit and log writers.
 **Success Criteria**: `list`, `show`, `discard`, `prune` and `export` work on stored drafts; statuses move only along the transitions in the interface (a run never destroys a stored valid artifact); the gate table holds for every status; attempts are append-only and the attempt outcome starts as `unknown`; the lease renews in the background; two processes cannot hold one draft's lease; every write is conditional on the lease token; a live `drafting` draft is refused with exit 20 before any lease is taken; the stored seed and warnings round-trip; additive migrations apply; audit and log hold no text.
-**Tests**: a test generated from the interface's transition table, one case per row (T1 to T19); a gate-table test, one case per cell, run before the lease (a live `drafting` draft gives 20, not 12; `create`, `discard` and `draft --continue` share one `enter` rule); T5 applies the fixed values of the seed, clears overrides and recomputes warnings, and a continuation rebuilds its header from `seed`; origin is sticky (an interactive continuation never relabels a headless draft); lease contention, renewal and takeover, including a takeover after a simulated suspend that leaves the old holder unable to write; retention per class (`open`: drafting, ready, failed, abandoned; `done`: created, sprint_failed, unknown) measured from `updated_at`; migration from an older fixture; audit and log schema validation; a grep-style test that no title or body appears in either file.
+**Tests**: a test generated from the interface's transition table, one case per row (T1 to T19); a gate-table test, one case per cell, run before the lease (a live `drafting` draft gives 20, not 12; `create`, `discard` and `draft --continue` share one `enter` rule); T5 applies the fixed values of the seed, clears overrides and recomputes warnings, and a continuation rebuilds its header from `seed`; origin is sticky (an interactive continuation never relabels a headless draft); lease contention, renewal and takeover, including a takeover after a simulated suspend that leaves the old holder unable to write; retention per class (`open`: drafting, ready, failed, abandoned; `done`: created, sprint_failed, unknown) measured from `updated_at`; `prune` skips (live, locked, `agent_unknown`, failed teardown) and never fails, never follows a symlink in `tmp/`; `list` shows `unknown` when the agent lookup fails and `orphan` only when nothing holds the lease and no live agent was found; migration from an older fixture; audit and log schema validation; a grep-style test that no title or body appears in either file.
 **Status**: Not Started
 
 ## Stage 2: reader, validator and sanitizer

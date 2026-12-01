@@ -1,8 +1,12 @@
 {
   "audit.json": "6f4da6cd83dc26327e62d7900a5a40541a9bacbec6f076bc6094ea846139fc7e",
   "cli/create.json": "1d961a7d7a2ea748a762d41e9ccb73c49905374f7eb0561983289642c5decf06",
+  "cli/discard.json": "2bc565b20959d41bf229e22efd6adf6897cd244ccacec9d262e498e2ca360e26",
   "cli/error.json": "3a720a8b9d7e2f6a9172d363fc5f1f7fac0e972cfd70952397961a94ee388eff",
   "cli/export.json": "45f75fc92a5a1a325149568a325019e1ed64f8af2e221f638b10e8df256ac310",
+  "cli/list.json": "17b7fe3f023387c4e77bdf650ef031f2e2c17d9172dc1d8b4e1933f34f56724e",
+  "cli/prune.json": "91b8a1c1f9476b5755bb00eeef93eb8f8e9c423580a7aa55ffedcf6e0390e357",
+  "cli/show.json": "d05a185d4836ac7ef3c2a69673e8bd5a44d5c26b94f17a9dfcef6d85185588ba",
   "cli/validate.json": "22ac7514e6b9f6f1c5a01576b0589f0c7c99c0a3b63b10efbb4c81d4bfb17120",
   "hooks/post-create.json": "e25ceb0ba114d67db469627933d6ae7fb6637bad2feacedb58e080c5c0b9ec3c",
   "hooks/post-draft.json": "eb2030ac6908f902d3321c1ad08ac19f45e951bef09e1e219b56b4911353da14",

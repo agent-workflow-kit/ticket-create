@@ -141,9 +141,13 @@ def _text_problem(text: str, keep: str) -> bool:
 
 
 def canonical_number(number: int | Decimal) -> str:
-    """The decimal form of a number as written to a field file: no exponent, ever."""
+    """The decimal form of a number as written to a field file: no exponent, ever.
+
+    A zero of either sign has no sign (``-0`` reads as 0, Artifact reader); its scale is kept.
+    """
     if isinstance(number, Decimal):
-        return format(number, "f")
+        text = format(number, "f")
+        return text[1:] if number.is_zero() and text.startswith("-") else text
     return str(number)
 
 

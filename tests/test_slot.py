@@ -577,6 +577,17 @@ def test_exponent_numbers_cannot_be_built_and_a_raw_exponent_form_is_refused_by_
     assert canonical_number(Decimal("1E-7")) == "0.0000001"
 
 
+@pytest.mark.parametrize(
+    ("number", "text"),
+    [(Decimal("-0"), "0"), (Decimal("-0.0"), "0.0"), (Decimal("-0E+3"), "0"), (0, "0"),
+     (Decimal("0.0"), "0.0"), (Decimal("-1.50"), "-1.50")],
+)  # fmt: skip
+def test_a_negative_zero_reads_as_zero_and_other_numbers_keep_their_form(
+    number: int | Decimal, text: str
+) -> None:
+    assert canonical_number(number) == text
+
+
 def test_number_in_an_artifact_and_in_the_reader_round_trip(tmp_path: Path) -> None:
     from ticket_create.artifact import JsonFile, _read_json  # pyright: ignore[reportPrivateUsage]
 

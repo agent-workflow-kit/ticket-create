@@ -134,7 +134,7 @@ def test_create_has_no_yes_flag(run: Run) -> None:
 
 def test_yes_exists_on_discard(run: Run) -> None:
     code, _, _ = run("discard", ID_A, "--yes")
-    assert code == 1  # parsed; the handler belongs to a later issue
+    assert code == 10  # parsed; the draft does not exist
 
 
 @pytest.mark.parametrize(
@@ -183,8 +183,6 @@ def test_invalid_arguments_exit_2(run: Run, argv: tuple[str, ...]) -> None:
     [
         ("draft", "--project", "ABC", "--type", "Bug", "--parent", "AB-1", "--repo", "h/a/b"),
         ("draft", "--ticket-label", "", "--ticket-label", "x"),
-        ("discard", ID_A[:6], ID_B),
-        ("list", "--status", "orphan", "--status", "ready", "--limit", "500"),
     ],
 )
 def test_valid_arguments_reach_the_handler(run: Run, argv: tuple[str, ...]) -> None:
@@ -223,11 +221,19 @@ def _devnull_tty() -> Tty:
     return Tty(os.open(os.devnull, os.O_RDWR))
 
 
+def test_valid_list_and_discard_arguments_reach_their_handlers(run: Run) -> None:
+    assert run("discard", ID_A[:6], ID_B, human=False)[0] == 13  # no --yes and no human
+    assert (
+        run("list", "--status", "orphan", "--status", "ready", "--limit", "500", "--no-agents")[0]
+        == 0
+    )
+
+
 # --- global flags --------------------------------------------------------------
 
 
 def test_global_flags_work_before_and_after_the_command(run: Run) -> None:
-    for argv in (("--json", "list"), ("list", "--json")):
+    for argv in (("--json", "draft"), ("draft", "--json")):
         code, out, _ = run(*argv)
         assert code == 1
         assert err_of(out)["code"] == "internal"
@@ -311,7 +317,7 @@ def test_explicit_actor_wins(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_success_prints_the_result_or_the_text(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
     _spy_table(monkeypatch, "list")
     assert run("list") == (0, "done\n", "")
-    assert run("list", "--quiet") == (0, "", "")
+    assert run("list", "--quiet") == (0, "done\n", "")  # --quiet hides only stderr warnings
     code, out, err = run("list", "--json")
     assert (code, json.loads(out), err) == (0, {"ok": True}, "")
 
@@ -373,7 +379,7 @@ def test_config_flag_disables_the_drop_ins(
     assert err_of(run("list", "--json")[1])["details"] == {"config_key": "mode"}
     cfg = tmp_path / "ok.yaml"
     cfg.write_text("mode: headless\n")
-    assert run("list", "--config", str(cfg))[0] == 1  # reaches the stub handler
+    assert run("draft", "--config", str(cfg))[0] == 1  # reaches the stub handler
 
 
 def test_draft_flags_feed_the_flag_layer(run: Run) -> None:
@@ -427,7 +433,7 @@ def test_export_with_one_flag_passes(run: Run, flag: str) -> None:
 def test_show_field_cannot_be_combined_with_json(run: Run) -> None:
     code, out, _ = run("show", ID_A, "--field", "title", "--json")
     assert code == 2 and err_of(out)["reason"] == "invalid_combination"
-    assert run("show", ID_A, "--field", "title")[0] == 1
+    assert run("show", ID_A, "--field", "title")[0] == 10  # parsed; no such draft
 
 
 def test_draft_stdin_idea_needs_headless(run: Run) -> None:
@@ -462,7 +468,7 @@ def test_draft_continue_refuses_seed_and_fixed_fields(run: Run, extra: tuple[str
 
 
 def test_unfinished_command_is_exit_1_internal(run: Run) -> None:
-    code, out, _ = run("prune", "--json")
+    code, out, _ = run("draft", "--json")
     body = err_of(out)
     assert code == 1 and body["code"] == "internal" and body["reason"] is None
 
@@ -680,8 +686,8 @@ def test_output_failure_keeps_a_success_exit_code(monkeypatch: pytest.MonkeyPatc
 def test_output_failure_keeps_an_error_exit_code(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("sys.stdout", _BrokenOut())
     monkeypatch.setattr("sys.stderr", _BrokenOut())
-    assert main(["prune", "--json"], human_present=lambda: True) == 1
-    assert main(["prune"], human_present=lambda: True) == 1
+    assert main(["draft", "--json"], human_present=lambda: True) == 1
+    assert main(["draft"], human_present=lambda: True) == 1
 
 
 def test_result_file_is_written_when_the_parse_fails(run: Run, tmp_path: Path) -> None:

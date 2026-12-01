@@ -70,10 +70,6 @@ RECORDS = ("audit", "log")
 # the issue that owns it. Remove an entry in the change that adds the first golden for it.
 PENDING: dict[str, int] = {
     "cli/draft.json": 27,
-    "cli/list.json": 19,
-    "cli/show.json": 19,
-    "cli/discard.json": 19,
-    "cli/prune.json": 19,
 }
 
 

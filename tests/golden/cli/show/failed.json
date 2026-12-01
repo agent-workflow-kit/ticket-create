@@ -1,0 +1,51 @@
+{
+  "draft": {
+    "draft_id": "01010101010101010101010101010101",
+    "status": "failed",
+    "origin": "interactive",
+    "created_at": "2026-01-01T03:04:05.000000Z",
+    "updated_at": "2026-01-01T03:04:05.000000Z",
+    "site": "main",
+    "project": "PROJ",
+    "repo": null,
+    "type": null,
+    "title": "A title",
+    "sizes": {
+      "title": 7,
+      "body": 0
+    },
+    "body_sha256": null,
+    "parent": null,
+    "assignee": null,
+    "ticket_labels": [],
+    "fields": {},
+    "notes": null,
+    "overrides": [],
+    "seed": {
+      "type": null,
+      "parent": null,
+      "ticket_labels": null,
+      "has_seed": false,
+      "seed_bytes": 0
+    },
+    "warnings": [],
+    "agent_id": null,
+    "artifact": null,
+    "failure": {
+      "code": "outcome",
+      "outcome": "killed",
+      "detail": null
+    },
+    "generation": 0,
+    "created_key": null,
+    "created_url": null,
+    "sprint": {
+      "selector": null,
+      "id": null,
+      "name": null,
+      "board": null,
+      "step": "none"
+    },
+    "attempts": []
+  }
+}

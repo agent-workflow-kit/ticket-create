@@ -2492,5 +2492,5 @@ def test_every_delete_of_a_row_goes_through_the_one_helper_that_deletes_the_leas
 
 def test_artifact_content_names_who_builds_it() -> None:
     doc = ArtifactContent.__doc__ or ""
-    assert "#26" in doc and "#27" in doc
-    assert "TODO(#26)" in _SOURCE
+    assert "outcomes.read_content" in doc
+    assert "TODO(#26)" not in _SOURCE  # resolved: outcomes.py builds the content
