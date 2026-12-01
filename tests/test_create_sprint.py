@@ -1509,6 +1509,52 @@ def test_a_vetoed_sprint_only_write_validates_against_the_create_schema(
     assert doc["error"]["details"]["hook_stderr"] == "closed"
 
 
+def test_an_escalated_sprint_step_keeps_ticketctls_hook_name_out_of_the_details(
+    only_env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = only_env
+    escalate_only(e)
+    answers(monkeypatch, "y", "n")
+    code, stdout, _ = go(e, "--sprint", "open", "--json")
+    doc = json.loads(stdout)
+    assert code == 13
+    assert list(golden.validator("cli/create.json").iter_errors(doc)) == []
+    assert "hook" not in (doc["error"].get("details") or {})
+
+
+def test_the_escalated_verdict_filters_the_hook_name_through_the_own_hooks() -> None:
+    reply = tc._Reply(
+        status="error",
+        exit=13,
+        err=tc._Err(
+            code="escalated",
+            reason=None,
+            message="",
+            details={"escalated_hooks": ["pre-sprint"]},
+        ),
+    )
+    verdict = tc._verdict(reply, action="sprint")
+    assert verdict.error is not None
+    assert not (verdict.error.details or {}).get("hook")
+
+
+def test_restoring_the_handlers_goes_on_when_the_first_restore_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    restored: list[int] = []
+
+    def fake(sig: int, old: Any) -> None:
+        if not restored:
+            restored.append(sig)
+            raise KeyboardInterrupt
+        restored.append(sig)
+
+    monkeypatch.setattr(sprint, "signal", type("S", (), {"signal": staticmethod(fake)}))
+    with pytest.raises(KeyboardInterrupt):
+        sprint._restore([(15, "a"), (1, "b")])
+    assert restored == [15, 1]
+
+
 def test_a_vetoed_create_validates_against_the_create_schema(env: Env) -> None:
     open_sprint(env)
     answer_fail(

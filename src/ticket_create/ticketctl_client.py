@@ -788,13 +788,14 @@ def _verdict(reply: _Reply, *, action: Literal["create", "sprint"]) -> _Verdict:
             ),
         )
     if code == 13 and err.code == "escalated":
+        own = [h for h in _escalation(err).hooks if h in _OWN_HOOKS]
         return _Verdict(
             "failed",
             "escalated",
             CliError(
                 "escalated",
                 f"a ticketctl hook asked for review of the {what}",
-                details={"hook": _escalation(err).hooks[0]} if _escalation(err).hooks else None,
+                details={"hook": own[0]} if own else None,
             ),
             escalation=_escalation(err),
         )

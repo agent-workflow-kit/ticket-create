@@ -301,8 +301,18 @@ def _end_wait_on_term(call: CreateCall) -> Iterator[None]:
     try:
         yield
     finally:
-        for sig, old in previous.items():
-            signal.signal(sig, old)
+        _restore(list(previous.items()))
+
+
+def _restore(handlers: list[tuple[int, Any]]) -> None:
+    """Put every handler back, even when restoring an earlier one raised (a signal landed)."""
+    if not handlers:
+        return
+    (sig, old), rest = handlers[0], handlers[1:]
+    try:
+        signal.signal(sig, old)
+    finally:
+        _restore(rest)
 
 
 def _ask(s: Session, items: Sequence[Item], rows_of_facts: Sequence[str], prompt: str) -> bool:
