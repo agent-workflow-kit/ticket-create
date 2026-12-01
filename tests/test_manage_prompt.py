@@ -33,7 +33,7 @@ def start(pty: Pty, world: World) -> tuple[PtySession, str]:
 def test_yes_discards_the_draft(pty: Pty, world: World) -> None:
     s, _ = start(pty, world)
     s.line("yes")
-    s.wait_for("exit=")
+    s.wait_for_line(r"exit=\d+")
     assert s.wait_exit() == 0
     assert world.ids() == []
 

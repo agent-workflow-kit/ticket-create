@@ -676,15 +676,22 @@ def test_stdin_that_is_a_terminal_is_refused() -> None:
 
 def test_endless_stdin_that_never_ends_times_out(pipe: tuple[int, int]) -> None:
     r, w = pipe  # nothing is written; without a deadline check the writer's close ends the read
-    closer = threading.Timer(2.0, os.close, args=(w,))
+    writer_closed = threading.Event()
+
+    def close_writer() -> None:
+        writer_closed.set()
+        os.close(w)
+
+    # Far past the 0.3 s deadline, so a slow machine cannot make the writer close first; the
+    # test asserts on the writer's state, not on elapsed time (a clock bound flakes under load).
+    closer = threading.Timer(10.0, close_writer)
     closer.start()
     try:
-        started = time.monotonic()
         with pytest.raises(CliError) as e:
             P.read_seed(idea_file="-", stdin_fd=r, timeout=0.3)
         assert e.value.reason == "invalid_argument"
         assert "timed out" in e.value.message
-        assert time.monotonic() - started < 1.5
+        assert not writer_closed.is_set()  # the read ended by its deadline, not by the writer
     finally:
         closer.cancel()
         closer.join(5)
@@ -695,27 +702,28 @@ def test_a_slow_drip_is_bounded_by_the_total_deadline_not_per_read(
 ) -> None:
     r, w = pipe
     stop = threading.Event()
+    writer_closed = threading.Event()
 
     def drip() -> None:
-        # Finite: after 2 s the writer closes, so a reader without a deadline check ends too.
-        end = time.monotonic() + 2.0
+        # Finite: after 10 s the writer closes, so a reader without a deadline check ends too.
+        end = time.monotonic() + 10.0
         while not stop.is_set() and time.monotonic() < end:
             try:
                 os.write(w, b"x")
             except OSError:
                 return
-            time.sleep(0.05)
+            stop.wait(0.05)
         if not stop.is_set():
+            writer_closed.set()
             os.close(w)  # the fixture's own close then fails harmlessly or hits a closed fd
 
     t = threading.Thread(target=drip)
     t.start()
     try:
-        started = time.monotonic()
         with pytest.raises(CliError) as e:
             P.read_seed(idea_file="-", stdin_fd=r, timeout=0.4)
         assert "timed out" in e.value.message
-        assert time.monotonic() - started < 1.5
+        assert not writer_closed.is_set()  # ended by the total deadline, not by the writer
     finally:
         stop.set()
         t.join(5)

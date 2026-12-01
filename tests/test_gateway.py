@@ -351,7 +351,7 @@ def _alive(pid: int) -> bool:
         return True
 
 
-def _wait_gone(pid: int, seconds: float = 5.0) -> bool:
+def _wait_gone(pid: int, seconds: float = 20.0) -> bool:
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
         if not _alive(pid):
@@ -368,7 +368,7 @@ def test_a_grandchild_holding_the_pipes_does_not_delay_run_and_is_killed(tmp_pat
     leader, grandchild = (int(x) for x in pidfile.read_text().split())
     try:
         assert res.ok and not res.incomplete
-        assert elapsed < 4.0, elapsed
+        assert elapsed < 20.0, elapsed  # far under the 30 s the grandchild sleeps
         assert _wait_gone(grandchild), "grandchild survived the call"
     finally:
         if _alive(grandchild):
@@ -400,6 +400,29 @@ class _Alarm(Exception):
     pass
 
 
+def _alarm_once_started(pidfile: Path) -> threading.Thread:
+    """Arm SIGALRM shortly after the child has written both pids (never before it is running).
+
+    A fixed delay from the test's start flakes under load: the child may not have started by
+    then (the pid file is missing) or the alarm may land outside ``run``'s wait.
+    """
+
+    def work() -> None:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            try:
+                if len(pidfile.read_text().split()) == 2:
+                    break
+            except OSError:
+                pass
+            time.sleep(0.02)
+        signal.setitimer(signal.ITIMER_REAL, 0.05)
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    return thread
+
+
 def test_an_exception_during_the_wait_kills_the_group_and_propagates(tmp_path: Path) -> None:
     pidfile = tmp_path / "pids"
     code = GRANDCHILD + "import time\ntime.sleep(60)\n"
@@ -410,9 +433,10 @@ def test_an_exception_during_the_wait_kills_the_group_and_propagates(tmp_path: P
     old = signal.signal(signal.SIGALRM, boom)
     pids: list[int] = []
     try:
-        signal.setitimer(signal.ITIMER_REAL, 2.5)
+        arm = _alarm_once_started(pidfile)
         with pytest.raises(_Alarm):
             gateway.run([PY, "-c", code, str(pidfile)], env={})
+        arm.join(5)
         signal.setitimer(signal.ITIMER_REAL, 0)
         pids = [int(x) for x in pidfile.read_text().split()]
         assert all(_wait_gone(p) for p in pids), "a process of the group survived"
@@ -430,7 +454,7 @@ def test_large_stdin_the_child_never_reads_does_not_hang_or_raise() -> None:
     start = time.monotonic()
     res = run_py("pass", stdin=big, timeout=30)
     assert res.ok
-    assert time.monotonic() - start < 10
+    assert time.monotonic() - start < 25
 
 
 # --- kill order: the group is signalled while the leader is still unreaped -------------
@@ -487,10 +511,11 @@ def test_the_group_is_killed_before_the_leader_is_reaped_when_the_wait_is_interr
 
     old = signal.signal(signal.SIGALRM, boom)
     try:
-        signal.setitimer(signal.ITIMER_REAL, 2.0)
+        arm = _alarm_once_started(pidfile)
         with pytest.raises(_Alarm):
             code = GRANDCHILD + "import time\ntime.sleep(60)\n"
             gateway.run([PY, "-c", code, str(pidfile)], env={})
+        arm.join(5)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
@@ -705,8 +730,7 @@ def test_a_signal_right_after_the_start_is_forwarded_not_lost(
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             super().__init__(*args, **kwargs)
             children.pids.append(self.pid)
-            os.kill(os.getpid(), signal.SIGTERM)  # the signal lands in the window
-            time.sleep(0.05)
+            signal.raise_signal(signal.SIGTERM)  # runs the handler now, here: the window is exact
 
     before = _raising_handlers(signal.SIGTERM)
     try:
@@ -782,8 +806,9 @@ def test_a_signal_after_the_leader_is_reaped_signals_nobody(
             status = super().wait(timeout)
             if not Reaping.reaped:
                 Reaping.reaped = True
-                os.kill(os.getpid(), signal.SIGTERM)  # after the reap, before the restore
-                time.sleep(0.05)
+                signal.raise_signal(
+                    signal.SIGTERM
+                )  # after the reap, before the restore (synchronous)
             return status
 
     before = _raising_handlers(signal.SIGTERM)
@@ -831,8 +856,9 @@ def test_a_held_signal_is_redelivered_when_the_child_cannot_start(
         seen.append(signum)
 
     def failing(*_args: object, **_kwargs: object) -> None:
-        os.kill(os.getpid(), signal.SIGTERM)  # lands while only the router is installed
-        time.sleep(0.05)
+        signal.raise_signal(
+            signal.SIGTERM
+        )  # lands while only the router is installed (synchronous)
         raise failure
 
     before = signal.signal(signal.SIGTERM, caller_handler)
@@ -863,8 +889,7 @@ def test_without_waitid_a_signal_between_the_reap_and_done_signals_nobody(
             # called right after the reap, before ``returncode`` is set
             if not Racing.raced:
                 Racing.raced = True
-                os.kill(os.getpid(), signal.SIGTERM)
-                time.sleep(0.05)
+                signal.raise_signal(signal.SIGTERM)  # synchronous: the handler has run on return
             super()._handle_exitstatus(*args, **kwargs)  # pyright: ignore[reportAttributeAccessIssue]
 
     before = _raising_handlers(signal.SIGTERM)

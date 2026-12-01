@@ -43,7 +43,7 @@ def start(pty: Pty, tmp_path: Path, command: str, **extra: str) -> PtySession:
 
 
 def finish(s: PtySession) -> str:
-    s.wait_for("leftover=")
+    s.wait_for_line(r"leftover=\d+")
     return s.screen
 
 
@@ -262,7 +262,7 @@ def test_sigint_sent_to_us_is_ignored_while_the_editor_runs(pty: Pty, tmp_path: 
 
 def test_the_editor_does_not_inherit_an_ignored_sigint(pty: Pty, tmp_path: Path) -> None:
     s = start(pty, tmp_path, fake("sigint-disp"))
-    s.wait_for("sigint-ignored=")
+    s.wait_for_line(r"sigint-ignored=(True|False)")
     assert "sigint-ignored=False" in s.screen
     s.interrupt()  # an editor with no handler of its own dies of Ctrl-C; we survive it
     out = finish(s)

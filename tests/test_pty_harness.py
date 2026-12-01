@@ -25,6 +25,7 @@ from .pty_session import (
     finalize_sessions,
     launch,
 )
+from .terminal import Emulator
 
 CHILD = str(Path(__file__).parent / "pty_child.py")
 Pty = Callable[..., PtySession]
@@ -60,12 +61,22 @@ def open_fds() -> int:
 needs_proc = pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="needs /proc")
 
 
+def done_and_newline(e: Emulator) -> bool:
+    """The "done" line is complete and the cursor is on the row below it.
+
+    Waiting for the text "done" alone can return between the word and the newline that follows
+    (a pty read may end there), so the screen has not scrolled yet and the lines are one off.
+    """
+    lines = e.lines()
+    return len(lines) >= 2 and lines[-2] == "done" and lines[-1] == ""
+
+
 # the screen ---------------------------------------------------------------------------
 
 
 def test_the_screen_after_a_scripted_run_at_24_by_80(pty: Pty) -> None:
     s = pty(child("lines"), rows=24, cols=80)
-    s.wait_for("done")
+    s.wait_for(done_and_newline)
     assert s.lines[-1] == ""  # the cursor row
     assert s.lines[-2] == "done"
     assert s.lines[-3] == "x" * 20  # 100 characters wrapped at 80 columns
@@ -78,7 +89,7 @@ def test_the_screen_after_a_scripted_run_at_24_by_80(pty: Pty) -> None:
 
 def test_the_screen_after_a_scripted_run_at_10_by_40(pty: Pty) -> None:
     s = pty(child("lines"), rows=10, cols=40)
-    s.wait_for("done")
+    s.wait_for(done_and_newline)
     assert s.lines == [
         *(f"line {n}" for n in range(26, 31)),
         "x" * 40,
@@ -289,7 +300,7 @@ def test_close_kills_the_whole_process_group_it_created(tmp_path: Path) -> None:
     fds = open_fds()
     script = "sleep 1000 & echo grandchild=$!; wait"
     s = launch(["/bin/sh", "-c", script], home=tmp_path, env={"PATH": "/usr/bin:/bin"})
-    s.wait_for("grandchild=")
+    s.wait_for_line(r"grandchild=\d+")
     match = re.search(r"grandchild=(\d+)", s.screen)
     assert match
     grandchild = int(match.group(1))

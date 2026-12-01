@@ -70,6 +70,41 @@ def ready(h: Harness) -> None:
     h.done(h.artifact())
 
 
+class SignalOnceProbeRan:
+    """Raise SIGTERM once the probe hook has recorded its run (it then sleeps), never on a clock.
+
+    A fixed delay flakes under load: the hook may not have started yet, and the signal would
+    land in a different phase of the draft than the test means to cover.
+    """
+
+    def __init__(self, out: Path) -> None:
+        self._out = out
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._work, daemon=True)
+
+    def _ran(self) -> bool:
+        try:
+            return "pid" in json.loads((self._out / "1.json").read_text())
+        except (OSError, ValueError):
+            return False  # not written yet, or half written
+
+    def _work(self) -> None:
+        deadline = time.monotonic() + 60
+        while not self._ran() and time.monotonic() < deadline:
+            if self._stop.wait(0.02):
+                return
+        if not self._stop.is_set():
+            signal.raise_signal(signal.SIGTERM)
+
+    def __enter__(self) -> SignalOnceProbeRan:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._stop.set()
+        self._thread.join(10)
+
+
 # --- pre-draft ---------------------------------------------------------------------------------
 
 
@@ -155,12 +190,8 @@ def test_a_hook_cannot_read_a_variable_listed_in_credential_env(h: Harness, out:
 def test_a_signal_during_the_pre_draft_hook_kills_it_and_deletes_the_row(
     h: Harness, out: Path
 ) -> None:
-    timer = threading.Timer(1.5, lambda: signal.raise_signal(signal.SIGTERM))
-    timer.start()
-    try:
+    with SignalOnceProbeRan(out):
         r = h.headless(config=config(pre_draft=[cmd(out, "sleep=60")]))
-    finally:
-        timer.cancel()
     assert r.code == 143
     assert wait_dead(runs(out)[0]["pid"])
     assert h.ids() == [] and h.launches() == []
@@ -283,14 +314,10 @@ def test_a_signal_during_the_post_draft_hook_keeps_the_stored_draft_and_ends_the
 ) -> None:
     ready(h)
     target = h.tmp / "result.json"
-    timer = threading.Timer(1.5, lambda: signal.raise_signal(signal.SIGTERM))
-    timer.start()
-    try:
+    with SignalOnceProbeRan(out):
         r = h.headless(
             "--result-file", str(target), config=config(post_draft=[cmd(out, "sleep=60")])
         )
-    finally:
-        timer.cancel()
     assert r.code == 143
     assert not target.exists()  # the signal exits of draft print and write nothing
     assert [a["action"] for a in h.audit_records()]  # the audit record came before the hook

@@ -19,8 +19,15 @@ from types import FrameType
 
 
 def out(text: str) -> None:
-    sys.stdout.write(text)
-    sys.stdout.flush()
+    """Write straight to the terminal, with no Python buffer.
+
+    Signal handlers call this too, possibly while the main flow is inside it. Buffered
+    ``sys.stdout`` raises ``RuntimeError: reentrant call`` then (the child died and the test saw
+    the output end), and a write system call has no such state.
+    """
+    data = text.encode()
+    while data:
+        data = data[os.write(1, data) :]
 
 
 def tty_size() -> str:
@@ -97,8 +104,9 @@ def mode_eof() -> None:
 
 
 def mode_sigint() -> None:
-    out("running\n")
     try:
+        # inside the try: Ctrl-C may arrive as soon as the test sees "running", before the next line
+        out("running\n")
         sys.stdin.readline()
     except KeyboardInterrupt:
         out("interrupted\n")
