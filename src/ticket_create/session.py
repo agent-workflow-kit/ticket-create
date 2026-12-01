@@ -62,6 +62,7 @@ __all__ = [
     "ReportArtifact",
     "Run",
     "build_argv",
+    "default_actor",
     "kind_check",
     "launch",
     "result_path",
@@ -169,11 +170,7 @@ class Launch:
                 details={"config_key": "permission_profile"},
             )
         if actor is None:
-            actor = (
-                f"human:{normalize_actor_name(config.me_name)}"
-                if mode == "interactive"
-                else "auto:ticket-create"
-            )
+            actor = default_actor(config, mode)
         return cls(
             draft_id=draft_id,
             mode=mode,
@@ -193,6 +190,14 @@ class Launch:
             timeout_s=config.timeout_s,
             decision_ids=tuple(decision_ids),
         )
+
+
+def default_actor(config: Config, mode: str) -> str:
+    """The actor of a launch without ``--actor``: ``human:<user>`` interactive, else
+    ``auto:ticket-create``."""
+    if mode == "interactive":
+        return f"human:{normalize_actor_name(config.me_name)}"
+    return "auto:ticket-create"
 
 
 def _config_error(key: str, why: str) -> CliError:
