@@ -359,6 +359,55 @@ def mode_editor() -> None:
         raise SystemExit(f"unknown editor mode {how}")
 
 
+# --- review screen layout (issue #31) ---------------------------------------------------
+
+
+def mode_rv_screen() -> None:
+    """Draw one review screen from a JSON file the way the interface pseudo-code does.
+
+    The file holds ``items`` (``[label, text]`` pairs), ``facts`` and ``prompt``. This is only
+    enough renderer to put the pure layout on a terminal; the real screen is issue #32's.
+    """
+    import json
+
+    from ticket_create.review import Item, allocate_rows, clip, prompt_rows
+    from ticket_create.sanitize import sanitize
+    from ticket_create.terminal import open_tty, window_size
+
+    with open(sys.argv[2], encoding="utf-8") as f:
+        spec = json.load(f)
+    tty = open_tty()
+    rows, cols = window_size(tty)
+    items = [Item(label, text) for label, text in spec["items"]]
+    facts = [clip(fact, cols - 1) for fact in spec["facts"]]
+    prompt = spec["prompt"]
+    layout = allocate_rows(
+        items, rows, cols, fact_rows=len(facts), prompt_rows=prompt_rows(prompt, cols)
+    )
+    if layout.refusal is not None:
+        out(sanitize(layout.refusal) + "\n")
+    else:
+        out("\x1b[?7l")
+        for placed in layout.items:
+            for row in placed.rows:
+                out(row + "\n")
+        for fact in facts:
+            out(fact + "\n")
+        out("\x1b[?7h")
+        out(prompt)
+    out(f"\nsize={rows}x{cols}")  # no final newline: the spare row is the last one
+    sys.stdin.readline()
+
+
+def mode_rv_size() -> None:
+    from ticket_create.terminal import open_tty, window_size
+
+    tty = open_tty()
+    rows, cols = window_size(tty)
+    out(f"window={rows}x{cols}\n")
+    sys.stdin.readline()
+
+
 MODES = {
     "size": mode_size,
     "lines": mode_lines,
@@ -375,6 +424,8 @@ MODES = {
     "tc-session": mode_tc_session,
     "tc-edit": mode_tc_edit,
     "editor": mode_editor,
+    "rv-screen": mode_rv_screen,
+    "rv-size": mode_rv_size,
 }
 
 if __name__ == "__main__":

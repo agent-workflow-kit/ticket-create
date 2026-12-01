@@ -20,6 +20,7 @@ from types import FrameType
 from typing import Any
 
 from .errors import CliError
+from .review import normalize_size
 from .sanitize import sanitize
 
 PROMPT_LINE_CAP = 64
@@ -128,6 +129,18 @@ def open_tty() -> Tty:
     except OSError:
         raise CliError("needs_human", "no terminal is available for a human to answer") from None
     return Tty(fd)
+
+
+def window_size(tty: Tty) -> tuple[int, int]:
+    """``(R, C)`` of the terminal (TIOCGWINSZ), 24 and 80 for an unknown or non-positive value.
+
+    Read again before every draw and before an answer is accepted (interface: Review screen).
+    """
+    try:
+        size = os.get_terminal_size(tty.fd)
+    except OSError:
+        return normalize_size(0, 0)
+    return normalize_size(size.lines, size.columns)
 
 
 @contextmanager
