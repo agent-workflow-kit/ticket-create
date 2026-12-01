@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import signal
 from pathlib import Path
 from typing import Any
@@ -29,7 +30,7 @@ from tests.test_session import (
     dry_plan,
     show_doc,
 )
-from ticket_create import drafts, outcomes, prompt, session
+from ticket_create import drafts, lease, outcomes, prompt, session
 from ticket_create.drafts import ArtifactRef, Failure, Seed
 
 OLD = "d0" * 16  # the run token the stored row carries before the continuation
@@ -251,6 +252,51 @@ def test_a_ready_draft_whose_continuation_died_while_its_agent_runs_is_live(h: H
     assert (r.code, r.error["reason"]) == (20, "live")
     row = h.row()
     assert row is not None and row.status == "ready" and row.run_token == OLD
+
+
+@pytest.mark.parametrize("status", ["drafting", "failed", "ready"])
+def test_a_lease_held_by_a_live_process_is_live_in_every_status(h: Harness, status: str) -> None:
+    store(
+        h,
+        status,
+        artifact=status == "ready",
+        failure=None if status != "failed" else Failure("outcome", "killed"),
+    )
+    no_agent(h)
+    with h.store() as other:
+        held = lease.acquire(other, DRAFT, opener=lambda: h.store())
+        try:
+            r = cont(h)
+            assert (r.code, r.error["reason"]) == (20, "live")
+        finally:
+            held.release(other.conn)
+    row = h.row()
+    assert row is not None and row.status == status and row.run_token == OLD
+    assert h.launches() == [] and resumes(h) == []
+
+
+@pytest.mark.parametrize(
+    "holder",
+    [
+        lease.Holder(4194999, "gone"),  # no such process (above any pid_max)
+        lease.Holder(os.getpid(), "not-its-start-time"),  # the pid was reused: another process
+    ],
+)
+def test_a_lease_of_a_dead_holder_is_taken_over_and_the_orphan_continues(
+    h: Harness, holder: lease.Holder
+) -> None:
+    store(h, "ready", artifact=True)
+    no_agent(h)
+    h.search()
+    h.form()
+    h.teardown()
+    h.done(h.artifact(run_token=NEW))
+    with h.store() as other:
+        lease.acquire(other, DRAFT, opener=lambda: h.store(), holder=holder)
+        r = cont(h)
+    assert r.code == 0, r.out
+    row = h.row()
+    assert row is not None and row.status == "ready" and row.title == "Add the thing"
 
 
 def test_a_lookup_failure_is_lower_failed_never_an_orphan(h: Harness) -> None:
