@@ -43,7 +43,7 @@ def pty(tmp_path: Path) -> Iterator[Callable[..., PtySession]]:
 
 @pytest.fixture(autouse=True)
 def _per_test_deadline(request: pytest.FixtureRequest) -> Iterator[None]:
-    """A test (with its fixtures' setup and teardown) that runs past 60 s fails with ``TestDeadline``.
+    """A test (with its fixtures) that runs past 60 s fails with ``TestDeadline``.
 
     Linux only; see ``tests/deadline.py``. ``faulthandler_timeout`` in pyproject.toml dumps
     every thread's stack at the same moment, so the hang's location is in the log.

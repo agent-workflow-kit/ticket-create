@@ -18,12 +18,12 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 # Well above the slowest test (pty tests wait at most DEFAULT_TIMEOUT = 10 s per step),
-# and equal to ``faulthandler_timeout`` in pyproject.toml, which dumps every stack at the same moment.
+# and equal to ``faulthandler_timeout`` in pyproject.toml (which dumps every stack then).
 DEFAULT_SECONDS = 60.0
 
 
 class TestDeadline(BaseException):
-    """Raised by the deadline timer; not an ``Exception``, so a blanket handler cannot swallow it."""
+    """Raised by the deadline timer; not an ``Exception``, so ``except Exception`` misses it."""
 
     __test__ = False  # pytest would otherwise try to collect it from a test module
 
