@@ -18,7 +18,7 @@ The order, for a new draft (``--continue`` is ``draft_continue.py``):
    stays ``drafting`` (an orphan) when the run could not be read. The prompt file goes with the
    ``with`` block that wrote it.
 5. Finish: the audit record, the post-draft duplicate check, ``post-draft``, the
-   review offer (``TODO(#40)``) and the result.
+   review offer (a follow-up that ``cli.main`` runs once the result is printed) and the result.
 
 Signals. The handlers of ``terminal.raise_on_signals`` are installed first, so before the launch a
 signal ends the call and deletes the new row. From the launch until the outcome is stored the

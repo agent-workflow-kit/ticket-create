@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import os
 import select
+import signal
 import threading
 import time
 from collections.abc import Iterator
@@ -29,7 +30,7 @@ from tests.test_draft_continue import (
 )
 from tests.test_draft_continue import cont as continue_draft
 from tests.test_draft_continue import store as store_row
-from ticket_create import create, draft
+from ticket_create import cli, create, draft
 from ticket_create.errors import CliError
 from ticket_create.runtime import Outcome
 from ticket_create.terminal import SignalExit, Tty
@@ -54,16 +55,26 @@ def hc(h: Harness, monkeypatch: pytest.MonkeyPatch) -> Harness:
 class Human:
     """Plays the person at the master end of the pseudo-terminal, once the question is shown."""
 
-    def __init__(self, term: Interactive, answer: bytes | None) -> None:
+    def __init__(self, term: Interactive, answer: bytes | None, bound: float = BOUND) -> None:
         self.master = term.master
         self.answer = answer
+        self.bound = bound
         self.seen = b""
         self.asked = threading.Event()
         self.stop = threading.Event()
+        self.failure: OSError | None = None
         self.thread = threading.Thread(target=self._run, daemon=True)
 
+    def _send(self, data: bytes) -> bool:
+        try:
+            os.write(self.master, data)
+        except OSError as exc:  # loud: __exit__ re-raises it
+            self.failure = exc
+            return False
+        return True
+
     def _run(self) -> None:
-        deadline = time.monotonic() + BOUND
+        deadline = time.monotonic() + self.bound
         sent = False
         while not self.stop.is_set() and time.monotonic() < deadline:
             ready, _, _ = select.select([self.master], [], [], 0.05)
@@ -77,8 +88,18 @@ class Human:
             if not sent and QUESTION.encode() in self.seen:
                 self.asked.set()
                 sent = True
-                if self.answer is not None:
-                    os.write(self.master, self.answer)
+                if self.answer is not None and not self._send(self.answer):
+                    return
+        if self.stop.is_set() or (sent and self.answer is not None):
+            return
+        # The deadline passed with nothing answered: end the input (EOF) so the prompt declines
+        # and the test fails fast on its asserts instead of blocking until the pytest timeout.
+        # Repeated, because a prompt that starts later flushes input typed before it.
+        give_up = time.monotonic() + BOUND
+        while not self.stop.is_set() and time.monotonic() < give_up:
+            if not self._send(b"\x04"):
+                return
+            time.sleep(0.1)
 
     def __enter__(self) -> Human:
         self.thread.start()
@@ -87,6 +108,8 @@ class Human:
     def __exit__(self, *exc: object) -> None:
         self.stop.set()
         self.thread.join(BOUND)
+        if self.failure is not None and not any(exc):
+            raise AssertionError(f"the test human could not write: {self.failure}")
 
     @property
     def text(self) -> str:
@@ -218,9 +241,37 @@ def test_a_stale_typed_ahead_yes_never_answers_the_offer(
         return real()
 
     monkeypatch.setattr(draft, "open_tty", open_and_type_ahead)
-    with Human(term, b"n\n") as human:
+    # Nobody answers the question: without the flush the stale "y" would answer it. With it the
+    # prompt waits, and the human ends the input with EOF after 2 s, which declines.
+    with Human(term, None, bound=2.0) as human:
         r = interactive(h)
     assert human.asked.is_set() and r.code == 0 and made.calls == []
+
+
+def test_a_real_signal_between_the_draft_result_and_the_question_exits_with_its_code(
+    h: Harness, term: Interactive, made: Created, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ready(h, term)
+    real = cli._report_success
+    sent: list[int] = []
+
+    def report_then_signal(*a: Any, **kw: Any) -> int:
+        code = real(*a, **kw)
+        if not sent:  # the draft's own result is printed; the follow-up has not started
+            sent.append(1)
+            signal.raise_signal(signal.SIGTERM)
+        return code
+
+    got: list[int] = []
+    before = signal.signal(signal.SIGTERM, lambda signum, frame: got.append(signum))
+    monkeypatch.setattr(cli, "_report_success", report_then_signal)
+    try:
+        with Human(term, b"y\n", bound=3.0):
+            r = interactive(h)
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert r.code == 143 and made.calls == [] and got == []
+    assert_clean(h)
 
 
 @pytest.mark.parametrize("code", [130, 129, 143])
