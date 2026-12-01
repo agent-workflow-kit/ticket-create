@@ -30,6 +30,7 @@ from .support import load_sample
 
 CHILD = str(Path(__file__).parent / "pty_child.py")
 Pty = Callable[..., PtySession]
+SESSION_TIMEOUT = 30.0  # a wait is for the screen, not the clock: a loaded machine starts slowly
 READY = "Create this ticket? [y/N]"
 LONG_BODY = "\n".join(f"body line {i:02d}" for i in range(60))
 CUT_PROMPT = "item(s) are cut. v shows them in full, e edits, anything else cancels:"
@@ -44,7 +45,7 @@ def start(
     pty: Pty, env: Env, *args: str, rows: int = 24, cols: int = 80, draft: str = D0[:12]
 ) -> PtySession:
     argv = [sys.executable, "-m", "ticket_create", *env.argv(*args, draft=draft)]
-    return pty(argv, rows=rows, cols=cols, env=env.env)
+    return pty(argv, rows=rows, cols=cols, env=env.env, timeout=SESSION_TIMEOUT)
 
 
 def clean(env: Env, s: PtySession) -> None:
