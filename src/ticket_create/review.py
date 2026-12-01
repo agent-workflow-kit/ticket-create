@@ -244,6 +244,15 @@ class Layout:
         return frozenset(p.digest for p in self.items if p.cut)
 
 
+def digest_of(text: str) -> str:
+    """The sha256 (hex) of the sanitized ``text``: the key of the viewer's ``seen`` set.
+
+    The label is not part of it, so two items with identical text share a digest (by design:
+    showing one shows the other's text too).
+    """
+    return hashlib.sha256(sanitize(text).encode("utf-8")).hexdigest()
+
+
 def _refused(message: str, budget: int, needed: int | None = None) -> Layout:
     return Layout((), budget, message, needed)
 
@@ -283,7 +292,7 @@ def allocate_rows(
         open_items = still
     placed: list[Placed] = []
     for it, clean, rws, a, f in zip(items, cleans, folds, alloc, full, strict=True):
-        digest = hashlib.sha256(sanitize(it.text).encode("utf-8")).hexdigest()
+        digest = digest_of(it.text)
         if a == f:
             placed.append(Placed(it, tuple(GUTTER + r.text for r in rws), False, 0, digest))
             continue
