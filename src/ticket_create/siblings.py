@@ -24,6 +24,8 @@ from .errors import CliError
 # Names copied from the caller's environment into a version probe's environment.
 CHILD_ENV_NAMES = ("PATH", "HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "LANG")
 VERSION_TIMEOUT = 10.0
+# V-8: agent-spawn refuses to run without wtctl, even for a launch with ``--worktree none``.
+WTCTL_NOTE = ". agent-spawn also needs wtctl installed, even with --worktree none"
 MAX_VERSION_OUTPUT = 4096
 MAX_VERSION_TEXT = 64
 MAX_NUMBER = 999_999_999
@@ -177,9 +179,10 @@ def first_error(checks: Sequence[SiblingCheck]) -> CliError | None:
         first = missing[0]
         names = ", ".join(c.tool for c in missing)
         installs = "; ".join(f"{c.tool}: {c.install}" for c in missing)
+        note = WTCTL_NOTE if any(c.tool == "agent-spawn" for c in missing) else ""
         return CliError(
             "tool_missing",
-            f"not found or not executable on PATH: {names}. Install with: {installs}",
+            f"not found or not executable on PATH: {names}. Install with: {installs}{note}",
             details={"tool": first.tool, "install": first.install},
         )
     for c in checks:

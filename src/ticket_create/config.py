@@ -415,6 +415,24 @@ _MODEL = r"[^\x00-\x1f\x7f-\x9f-][^\x00-\x1f\x7f-\x9f]*"
 _ENV_NAME = r"[A-Za-z_][A-Za-z0-9_]{0,127}"
 _SETTING_SOURCES = _list_of(_enum("user", "project", "local"))
 
+# Names the session environment always sets or needs (ticket-create's fixed base list and the
+# directories a probe is given): naming one in ``credential_env`` would strip it from the child.
+_FIXED_ENV_NAMES = frozenset(
+    {
+        "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TZ", "LC_ALL",
+        "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME",
+    }
+)  # fmt: skip
+
+
+def _credential_name(value: Any, key: str) -> str:
+    name = _str(1, 128, _ENV_NAME)(value, key)
+    assert name is not None
+    if name in _FIXED_ENV_NAMES:
+        raise _fail(key, "must not name a variable the session always needs")
+    return name
+
+
 VALIDATORS: dict[str, Validator] = {
     "me.name": _str(1, 256),
     "ticketctl.config": _path(nullable=True),
@@ -428,7 +446,7 @@ VALIDATORS: dict[str, Validator] = {
     "setting_sources": _SETTING_SOURCES,
     "permission_profile": _path(nullable=True),
     "env_allowlist": _list_of(_str(1, 128, _ENV_NAME)),
-    "credential_env": _list_of(_str(1, 128, _ENV_NAME)),
+    "credential_env": _list_of(_credential_name),
     "plugin_dirs": _list_of(_plugin_dir),
     "templates": _templates,
     "projects": _projects,

@@ -68,6 +68,8 @@ class GatewayResult:
     has a message on ``stderr`` and ``not_found`` false. ``incomplete`` is set when
     an output pump was still running after the grace period (a process outside the
     group still holds a pipe), so ``stdout`` and ``stderr`` may be missing a tail.
+    ``forwarded_signal`` is the first signal of ``forward_signals`` that arrived while the call
+    ran (it was passed to the child's group), else ``None``.
     """
 
     argv: tuple[str, ...]
@@ -78,6 +80,7 @@ class GatewayResult:
     not_found: bool = False
     truncated: bool = False
     incomplete: bool = False
+    forwarded_signal: int | None = None
 
     @property
     def ok(self) -> bool:
@@ -105,6 +108,8 @@ def run(
     timeout: float | None = None,
     cwd: str | os.PathLike[str] | None = None,
     max_output: int = DEFAULT_MAX_OUTPUT,
+    forward_signals: Sequence[int] = (),
+    ignore_signals: Sequence[int] = (),
 ) -> GatewayResult:
     """Run ``argv`` without a shell and return its outcome; never raise on failure.
 
@@ -124,6 +129,14 @@ def run(
     ``timed_out`` is set and the output read so far is returned. An exception that
     interrupts the wait kills the group and propagates. Output is decoded as UTF-8
     with invalid bytes replaced and is capped at ``max_output`` bytes per stream.
+
+    ``forward_signals`` and ``ignore_signals`` are for a long call the caller does not want to
+    abandon (the draft session launch). While the child runs, each forwarded signal is sent to
+    the child's process group (the call goes on waiting for it) and each ignored one is dropped;
+    the caller's handlers come back afterwards, on every exit (a signal held for a child that never
+    started is then re-raised to the caller). An ignored signal gets a no-op handler, not SIG_IGN,
+    so the child does not inherit it as ignored across the exec. They take effect only in the
+    main thread, and only for a child that started.
     """
     args = tuple(argv)
     if not args:
@@ -139,59 +152,90 @@ def run(
         return early
     program = early
 
-    try:
-        proc = subprocess.Popen(
-            args,
-            executable=program,
-            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=env_map,
-            cwd=None if cwd is None else Path(cwd),
-            start_new_session=True,
-        )
-    except FileNotFoundError as exc:
-        return GatewayResult(
-            args, None, "", f"{args[0]}: {exc.strerror or 'not found'}", not_found=True
-        )
-    except ValueError as exc:  # for example an environment name containing "="
-        return GatewayResult(args, None, "", f"{args[0]}: cannot start: {exc}")
-    except OSError as exc:
-        return GatewayResult(args, None, "", f"{args[0]}: {exc.strerror or exc}")
-
-    out = _Capture(proc.stdout, max_output)
-    err = _Capture(proc.stderr, max_output)
-    threads = [out.start(), err.start()]
-    if stdin is not None:
-        threads.append(_start(_feed, proc.stdin, stdin.encode("utf-8", "replace")))
-
+    # The routing is installed before the child exists, so a routed signal that arrives at any
+    # point is handled by it (held until the child is known) and never by the caller's own
+    # handler or the default action. (Blocking the signals instead would be inherited by the
+    # child across the exec.)
+    router = _SignalRouter(forward_signals, ignore_signals)
+    router.install()
+    proc: subprocess.Popen[bytes] | None = None
     timed_out = False
     try:
+        try:
+            proc = subprocess.Popen(
+                args,
+                executable=program,
+                stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=env_map,
+                cwd=None if cwd is None else Path(cwd),
+                start_new_session=True,
+            )
+        except FileNotFoundError as exc:
+            return GatewayResult(
+                args,
+                None,
+                "",
+                f"{args[0]}: {exc.strerror or 'not found'}",
+                not_found=True,
+                forwarded_signal=router.forwarded,
+            )
+        except ValueError as exc:  # for example an environment name containing "="
+            return GatewayResult(
+                args,
+                None,
+                "",
+                f"{args[0]}: cannot start: {exc}",
+                forwarded_signal=router.forwarded,
+            )
+        except OSError as exc:
+            return GatewayResult(
+                args,
+                None,
+                "",
+                f"{args[0]}: {exc.strerror or exc}",
+                forwarded_signal=router.forwarded,
+            )
+
+        router.attach(proc)
+        out = _Capture(proc.stdout, max_output)
+        err = _Capture(proc.stderr, max_output)
+        threads = [out.start(), err.start()]
+        if stdin is not None:
+            threads.append(_start(_feed, proc.stdin, stdin.encode("utf-8", "replace")))
+
         if _HAS_WAITID:
             # Wait for the leader without reaping it: an exited, unreaped leader is a
             # zombie that keeps its pid, and so the group id, reserved. The group is killed
             # before the reap, so ``killpg`` can never reach a recycled group.
             timed_out = not _wait_unreaped(proc.pid, timeout)
             _kill_group(proc.pid)
+            router.done = True  # from here a forwarded signal must not reach the group
             proc.wait()
         else:
-            # Fallback (no ``os.waitid``, for example macOS): ``wait`` reaps the leader, so
-            # the group id is no longer reserved when it is killed. The window is tiny and
-            # the group is one this call created; it is the documented weaker order.
-            try:
-                proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                timed_out = True
+            # Fallback (no ``os.waitid``, for example macOS): the leader is reaped before the
+            # group is killed, so the group id is no longer reserved then; the window is tiny
+            # and the group is one this call created (the documented weaker order). The reap
+            # and ``done`` are made atomic against the forwarded signals by blocking them
+            # around each poll, so the forwarder cannot killpg a recycled group in between.
+            timed_out = not router.wait_reaping(proc, timeout)
+            if timed_out:
                 _kill_group(proc.pid)
+                router.done = True
                 proc.wait()
             else:
                 _kill_group(proc.pid)
     except BaseException:
         # Signal the group only while the leader is unreaped (its pid is still reserved).
-        if proc.returncode is None:
+        if proc is not None and proc.returncode is None:
             _kill_group(proc.pid)
+            router.done = True
             proc.wait()
         raise
+    finally:
+        router.restore()
+        router.redeliver()
 
     deadline = time.monotonic() + _JOIN_GRACE
     for t in threads:
@@ -206,7 +250,105 @@ def run(
         timed_out=timed_out,
         truncated=out.truncated or err.truncated,
         incomplete=incomplete,
+        forwarded_signal=router.forwarded,
     )
+
+
+def _drop(_signum: int, _frame: object) -> None:
+    """Handler for an ignored signal: unlike SIG_IGN it resets to the default on exec."""
+
+
+class _SignalRouter:
+    """The signal handling of one :func:`run` call (forwarded and ignored signals).
+
+    Active only in the main thread and only when a signal is named. :meth:`install` is first (it
+    undoes itself when it fails half-way), :meth:`attach` hands over the child once it exists
+    (signals that arrived before are sent then), :attr:`done` is set before the leader is reaped
+    (from then the group id may be recycled, so no signal is sent) and :meth:`restore` puts the
+    caller's handlers back; it is safe to call more than once.
+    """
+
+    def __init__(self, forward: Sequence[int], ignore: Sequence[int]) -> None:
+        self._forward = tuple(forward)
+        self._ignore = tuple(ignore)
+        self._active = bool(self._forward or self._ignore) and (
+            threading.current_thread() is threading.main_thread()
+        )
+        self._previous: list[tuple[int, Any]] = []
+        self._held: list[int] = []
+        self._proc: subprocess.Popen[bytes] | None = None
+        self.done = False
+        self.forwarded: int | None = None
+
+    def install(self) -> None:
+        if not self._active:
+            return
+        try:
+            for sig in self._forward:
+                self._previous.append((sig, signal.signal(sig, self._handle)))
+            for sig in self._ignore:
+                # A no-op handler, not SIG_IGN: an ignored disposition would survive the exec
+                # and the child (and its whole tree) would start with the signal ignored.
+                self._previous.append((sig, signal.signal(sig, _drop)))
+        except BaseException:
+            self.restore()
+            raise
+
+    def attach(self, proc: subprocess.Popen[bytes]) -> None:
+        self._proc = proc
+        while True:
+            try:
+                signum = self._held.pop(0)
+            except IndexError:
+                break
+            self._send(signum)
+
+    def wait_reaping(self, proc: subprocess.Popen[bytes], timeout: float | None) -> bool:
+        """Wait for the leader (reaping it) with ``done`` set atomically; False on a timeout."""
+        if not hasattr(signal, "pthread_sigmask") or not self._forward or not self._active:
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return False
+            self.done = True
+            return True
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            old = signal.pthread_sigmask(signal.SIG_BLOCK, self._forward)
+            try:
+                if proc.poll() is not None:
+                    self.done = True  # still blocked: a pending signal sees ``done``
+                    return True
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, old)
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+
+    def redeliver(self) -> None:
+        """Hand signals held for a child that never started to the caller's own handlers."""
+        held, self._held = self._held, []
+        for signum in held:
+            signal.raise_signal(signum)
+
+    def restore(self) -> None:
+        previous, self._previous = self._previous, []
+        for sig, handler in reversed(previous):
+            signal.signal(sig, handler)
+
+    def _handle(self, signum: int, _frame: object) -> None:
+        if self.forwarded is None:
+            self.forwarded = signum
+        if self._proc is None:
+            self._held.append(signum)
+        else:
+            self._send(signum)
+
+    def _send(self, signum: int) -> None:
+        proc = self._proc
+        if proc is None or self.done or proc.returncode is not None:
+            return  # the leader is (about to be) reaped: its group id may be recycled
+        _signal_group(proc.pid, signum)
 
 
 def _start_failure(

@@ -16,9 +16,10 @@ import stat
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from . import resolve, siblings, ticketctl_client
+from . import prompt, resolve, session, siblings, state, ticketctl_client
 from .config import Config
 from .errors import CliError
+from .gate import AgentSpawn
 from .runtime import Context, Outcome
 from .sanitize import sanitize
 
@@ -195,10 +196,8 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
             checks.append(_skipped("versions"))
         else:
             checks.append(_check("versions", error is None, error.code if error else None))
-        # TODO(#25): the kind check and the ``mcp_inherited`` warning are listed as skipped until
-        # that issue wires them.
         checks.insert(4, _skipped("ticketctl") if any_missing else _ticketctl_check(ctx, config))
-        checks.append(_skipped("kind_check"))
+        checks.append(_skipped("kind_check") if any_missing else _kind_check(ctx, config, warnings))
         if any(c.status == "unverified" for c in found):
             tools = ", ".join(c.tool for c in found if c.status == "unverified")
             warnings.append(
@@ -234,6 +233,40 @@ def _ticketctl_check(ctx: Context, config: Any) -> dict[str, Any]:
         code = lower.get("code") if isinstance(lower, Mapping) else None
         return _check("ticketctl", False, code if isinstance(code, str) else err.code)
     return _check("ticketctl", report.ok, None if report.ok else "probe_problems")
+
+
+PROBE_DRAFT_ID = "0" * 32
+
+
+def _kind_check(ctx: Context, config: Config, warnings: list[dict[str, str]]) -> dict[str, Any]:
+    """``agent-spawn launch --dry-run`` with a probe prompt (no model call, no session).
+
+    A headless plan is checked whatever the configured mode, so no terminal is needed. A failure
+    is data (``ok: false``, the lower code); ``mcp_inherited`` is a warning.
+    """
+    try:
+        paths = state.ensure_state_dir(ctx.env)
+        text = prompt.build_prompt(
+            prompt.Header(draft_id=PROBE_DRAFT_ID, run_token=PROBE_DRAFT_ID),
+            idea=None,
+            prefetch=None,
+        )
+        with prompt.write_prompt(paths, PROBE_DRAFT_ID, text) as prompt_file:
+            spec = session.Launch.from_config(
+                config, draft_id=PROBE_DRAFT_ID, mode="headless", prompt_file=prompt_file
+            )
+            env = session.session_env(
+                ctx.env, extra_names=config.env_allowlist, credential_env=config.credential_env
+            )
+            result = session.kind_check(spec, AgentSpawn(env=env))
+    except CliError as err:
+        return _check("kind_check", False, err.code)
+    except state.StateError:
+        return _check("kind_check", False, "internal")
+    for warning in result.warnings:
+        if dict(warning) not in warnings:
+            warnings.append(dict(warning))
+    return _check("kind_check", True, None)
 
 
 def _scope(repo_id: str | None, text: str) -> str:

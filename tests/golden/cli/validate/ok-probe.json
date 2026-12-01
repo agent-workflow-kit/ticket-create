@@ -35,8 +35,7 @@
     {
       "name": "kind_check",
       "ok": true,
-      "code": null,
-      "skipped": true
+      "code": null
     }
   ],
   "profile_denies": [

@@ -255,6 +255,53 @@ def mode_tc_edit() -> None:
     sys.exit(code)
 
 
+def mode_tc_launch() -> None:
+    """An interactive draft launch against the fake agent-spawn, on this terminal (issue #25)."""
+    from pathlib import Path
+
+    from ticket_create import session, state
+    from ticket_create.gate import AgentSpawn
+    from ticket_create.session import Launch, LaunchError
+    from ticket_create.terminal import SignalExit, open_tty, raise_on_signals
+
+    env = {k: os.environ[k] for k in ("TC_FAKE_SCENARIO", "TC_FAKE_PYTHON")}
+    env["PATH"] = ""
+    paths = state.ensure_state_dir(os.environ)
+    spec = Launch(
+        draft_id="0123456789abcdef0123456789abcdef",
+        mode="interactive",
+        skill="ticket-create:draft-ticket",
+        plugin_dirs=(),
+        prompt_file=Path("/nonexistent/prompt.md"),
+        profile=Path("/nonexistent/profile.json"),
+        sandbox="off",
+        setting_sources=(),
+        env_allowlist=(),
+        actor="human:me",
+    )
+    tty = open_tty()
+    before = termios.tcgetattr(tty.fd)
+    out("booted\n")
+    code = 0
+    try:
+        with raise_on_signals():
+            got = session.launch(
+                spec, AgentSpawn(env=env, program=os.environ["TC_PROGRAM"]), paths, tty=tty
+            )
+        out(f"launched {got.run.outcome} source={got.source} exit={got.exit_code}\n")
+    except LaunchError as exc:
+        out(f"launch-error {exc.code} no_run={exc.no_run}\n")
+        code = exc.exit_code
+    except SignalExit as exc:
+        out(f"signal-exit {exc.code}\n")
+        code = exc.code
+    finally:
+        fg = os.tcgetpgrp(tty.fd) == os.getpgrp()
+        out(f"restored={termios.tcgetattr(tty.fd) == before} fg-after={fg}\n")
+        out(f"leftover={len(os.listdir(paths.subdir('results')))}\n")
+    sys.exit(code)
+
+
 def mode_editor() -> None:
     """A fake editor: ``editor MODE [ARG...] PATH`` (the path is always the last argument)."""
     how = sys.argv[2]
@@ -495,6 +542,7 @@ MODES = {
     "tc-prompt": mode_tc_prompt,
     "tc-session": mode_tc_session,
     "tc-edit": mode_tc_edit,
+    "tc-launch": mode_tc_launch,
     "editor": mode_editor,
     "rv-screen": mode_rv_screen,
     "rv-size": mode_rv_size,
