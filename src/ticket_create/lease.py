@@ -62,7 +62,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from . import gateway
 from .state import StateError, Store, _busy, _internal, _is_busy
@@ -81,6 +81,7 @@ __all__ = [
     "ProcessTable",
     "StateError",
     "acquire",
+    "is_held",
     "own_holder",
     "token_matches",
 ]
@@ -225,6 +226,35 @@ def token_matches(conn: sqlite3.Connection, draft_id: str, token: str) -> bool:
     return found is not None
 
 
+def is_held(
+    conn: sqlite3.Connection,
+    draft_id: str,
+    *,
+    clock: Clock = SYSTEM_CLOCK,
+    processes: ProcessTable = SYSTEM_PROCESSES,
+) -> bool:
+    """True when a live process holds the lease of ``draft_id`` (read only, no transaction).
+
+    It is the refusal rule of :func:`acquire` read the other way: the row exists, its holder
+    (PID plus start identity) is alive and its expiry has not passed by more than one time
+    to live. ``list`` and the gate use it; it never changes the row.
+    """
+    _check_draft_id(draft_id)
+    try:
+        found = conn.execute(
+            "SELECT pid, start_time, token, expires_at FROM lease WHERE draft_id = ?",
+            (draft_id,),
+        ).fetchone()
+    except sqlite3.Error as exc:
+        raise _db_error(exc) from None
+    if found is None:
+        return False
+    if not _row_is_valid(found):
+        raise _internal("state.db is damaged: the lease row is malformed")
+    takeable, _expired = _takeable(found, clock, processes)
+    return not takeable
+
+
 def _write(conn: sqlite3.Connection, sql: str, params: tuple[object, ...]) -> int:
     """One statement in its own ``BEGIN IMMEDIATE`` transaction; the rows it changed."""
     try:
@@ -267,6 +297,17 @@ def _holder_dead(pid: int, stored_start: str, processes: ProcessTable) -> bool:
     if current == "" or stored_start == "":
         return False  # cannot tell: alive
     return current != stored_start
+
+
+def _takeable(found: tuple[Any, ...], clock: Clock, processes: ProcessTable) -> tuple[bool, bool]:
+    """``(takeable, expired)`` for a validated lease row: the one takeover rule.
+
+    A row is takeable when its expiry passed by more than one time to live or its holder is
+    dead. ``acquire`` takes over by it and ``is_held`` reads it the other way.
+    """
+    pid, start, _token, expires_at = found
+    expired = clock.time() > expires_at + TTL_SECONDS
+    return expired or _holder_dead(pid, start, processes), expired
 
 
 def _check_draft_id(draft_id: object) -> None:
@@ -345,9 +386,9 @@ def acquire(
                 (draft_id, me.pid, me.start_time, token, wall + TTL_SECONDS),
             )
         else:
-            pid, start, old_token, expires_at = found
-            expired = clock.time() > expires_at + TTL_SECONDS
-            if not (expired or _holder_dead(pid, start, processes)):
+            _pid, _start, old_token, expires_at = found
+            takeable, expired = _takeable(found, clock, processes)
+            if not takeable:
                 raise LeaseHeld("the draft's lease is held by another process")
             mono, wall = clock.monotonic(), clock.time()
             # A takeover because of expiry also pins the expiry just read: a holder that
@@ -368,7 +409,19 @@ def acquire(
                 ),
             )
         if changed == 1:
-            _emit(on_event, "taken_over" if took_over else "acquired", draft_id)
+            try:
+                _emit(on_event, "taken_over" if took_over else "acquired", draft_id)
+            except BaseException:
+                # an interrupt from the callback: no Lease will be returned to release the row
+                try:
+                    _write(
+                        conn,
+                        "DELETE FROM lease WHERE draft_id = ? AND token = ?",
+                        (draft_id, token),
+                    )
+                except StateError:
+                    pass  # the interrupt is the answer; an unreleased row expires
+                raise
             return Lease(draft_id, token, took_over, clock, opener, on_event, interval, mono, wall)
     raise LeaseHeld("the draft's lease is contended")
 
@@ -457,6 +510,13 @@ class Lease:
         if changed:
             _emit(self._on_event, "lost", self.draft_id)
 
+    def _mark_released(self) -> None:
+        """The lease ended without a loss (no event); :meth:`release` then returns False."""
+        with self._cond:
+            if self._state == "held":
+                self._state = "released"
+                self._cond.notify_all()
+
     def _require_usable(self) -> None:
         if self._foreign():
             raise LeaseLost("the lease belongs to another process")
@@ -475,6 +535,18 @@ class Lease:
             wall_age = self._clock.time() - self._last_wall
         if max(mono_age, wall_age, 0.0) > TTL_SECONDS:
             raise LeaseLost("the lease was not renewed within its time to live")
+
+    def check_token(self, conn: sqlite3.Connection) -> None:
+        """Raise :class:`LeaseLost` unless the row still carries this lease's token.
+
+        It is the ``check_lease`` argument of ``transitions.apply``: ``apply`` runs it inside
+        its own ``BEGIN IMMEDIATE``, which :meth:`transaction` cannot be nested in. It opens
+        no transaction and fires no event (the renewal thread notices a takeover itself).
+        Freshness (before T10 and ``sprint add --yes``) is a separate :meth:`check_fresh`.
+        """
+        self._require_usable()
+        if not token_matches(conn, self.draft_id, self.token):
+            raise LeaseLost("the draft's lease was taken over")
 
     @contextmanager
     def transaction(self, conn: sqlite3.Connection, *, fresh: bool = False) -> Iterator[None]:
@@ -514,8 +586,50 @@ class Lease:
 
     # --- renewal and release -------------------------------------------------
 
+    def _extend(self, conn: sqlite3.Connection, expires_at: float) -> bool | None:
+        """Extend the expiry in one ``BEGIN IMMEDIATE`` transaction; classify a miss there too.
+
+        None when the row carried the token and was extended. Otherwise True for a takeover
+        (any lease row of the draft remains, or the draft row still exists) and False when
+        both the draft row and its lease row are gone (what T2, T18 and T19 leave behind).
+        A new draft has a lease before its drafts row exists, so a missing drafts row alone
+        is not a deletion.
+        """
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                changed = conn.execute(
+                    "UPDATE lease SET expires_at = ? WHERE draft_id = ? AND token = ?",
+                    (expires_at, self.draft_id, self.token),
+                ).rowcount
+                result: bool | None = None
+                if changed != 1:
+                    lease_row = conn.execute(
+                        "SELECT 1 FROM lease WHERE draft_id = ?", (self.draft_id,)
+                    ).fetchone()
+                    draft_row = conn.execute(
+                        "SELECT 1 FROM drafts WHERE draft_id = ?", (self.draft_id,)
+                    ).fetchone()
+                    result = lease_row is not None or draft_row is not None
+                conn.execute("COMMIT")
+            except BaseException:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
+        except sqlite3.Error as exc:
+            raise _db_error(exc) from None
+        return result
+
     def renew(self, conn: sqlite3.Connection) -> None:
-        """Extend the expiry; :class:`LeaseLost` when the token is no longer in the row."""
+        """Extend the expiry; :class:`LeaseLost` when the token is no longer in the row.
+
+        The update and the reads that classify a miss run in one write transaction. When the
+        draft row and every lease row of the draft are gone (T2, T18 and T19 delete both) the
+        lease is marked released without a ``lost`` event, and :meth:`release` then returns
+        False; that is not an error. Any other miss, a lease row with another token or a
+        draft that still exists, is a takeover: ``lost``. A draft that has no row yet (the
+        lease is acquired first) and whose lease row was taken over is therefore ``lost``.
+        """
         if self._foreign():
             raise LeaseLost("the lease belongs to another process")
         with self._cond:  # one locked section: the check and the decision cannot be split
@@ -524,14 +638,14 @@ class Lease:
             if self._state != "held":
                 raise LeaseLost("the draft's lease is no longer held")
         mono, wall = self._clock.monotonic(), self._clock.time()
-        changed = _write(
-            conn,
-            "UPDATE lease SET expires_at = ? WHERE draft_id = ? AND token = ?",
-            (wall + TTL_SECONDS, self.draft_id, self.token),
-        )
-        if changed != 1:
-            self._mark_lost()
-            raise LeaseLost("the draft's lease was taken over")
+        taken_over = self._extend(conn, wall + TTL_SECONDS)
+        if taken_over is not None:
+            if taken_over:
+                self._mark_lost()
+                raise LeaseLost("the draft's lease was taken over")
+            # T2, T18 and T19 delete the lease row with the draft: nothing was taken over
+            self._mark_released()
+            raise LeaseLost("the draft was deleted")
         with self._cond:
             if self._state == "held":
                 self._last_mono, self._last_wall = mono, wall
@@ -539,7 +653,11 @@ class Lease:
                 self._cond.notify_all()
 
     def release(self, conn: sqlite3.Connection) -> bool:
-        """Delete the row if it still carries this token; True when it did."""
+        """Delete the row if it still carries this token; True when it did.
+
+        False after T2, T18 or T19 deleted the row with the draft (and after a takeover);
+        that is not an error.
+        """
         if self._foreign():
             return False
         with self._cond:

@@ -2441,17 +2441,17 @@ _SOURCE = Path(transitions.__file__).read_text(encoding="utf-8")
 
 def test_the_module_names_the_lease_seam() -> None:
     doc = transitions.__doc__ or ""
-    for word in ("lease", "NO_LEASE", "TODO(#12)", "#36", "#37", "token_matches", "nested"):
+    for word in ("lease", "NO_LEASE", "#37", "token_matches", "check_token", "nested"):
         assert word in doc, word
-    assert "TODO(#12)" in _SOURCE
+    assert "TODO(#12)" not in _SOURCE  # the gate (#12) passes the closure and the cleanup is done
 
 
-def test_every_delete_of_a_row_carries_the_lease_cleanup_marker() -> None:
+def test_every_delete_of_a_row_goes_through_the_one_helper_that_deletes_the_lease_row() -> None:
     lines = _SOURCE.splitlines()
     calls = [i for i, line in enumerate(lines) if "drafts.delete_draft(" in line]
-    assert len(calls) == 2  # T2, and the shared delete of T18 and T19
-    for i in calls:
-        assert any("TODO(#12)" in line for line in lines[max(0, i - 3) : i + 1]), i
+    assert len(calls) == 1
+    assert "DELETE FROM lease" in lines[calls[0] + 1]
+    assert _SOURCE.count("_delete_row(ctx)") == 2  # T2, and the shared delete of T18 and T19
 
 
 def test_artifact_content_names_who_builds_it() -> None:
