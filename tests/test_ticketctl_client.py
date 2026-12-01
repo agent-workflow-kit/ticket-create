@@ -206,6 +206,12 @@ def test_get_exit_10_is_none(f: Fixture) -> None:
     assert f.client.get("DEMO-2", site="main") is None
 
 
+@pytest.mark.parametrize("body", ["", "not json", "{}"])
+def test_get_exit_10_is_none_whatever_the_body(f: Fixture, body: str) -> None:
+    f.raw(["get"], 10, body)
+    assert f.client.get("DEMO-2", site="main") is None
+
+
 def test_get_with_no_ticket_for_the_key_is_a_failure(f: Fixture) -> None:
     f.add(["get"], {"tickets": [], "errors": []}, "ticketctl/cli/get.json")
     with pytest.raises(CliError) as e:

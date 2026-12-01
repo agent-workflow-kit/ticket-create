@@ -110,6 +110,22 @@ def _cut(line: str) -> str:
         head = trimmed
 
 
+def clip(text: str, limit: int) -> str:
+    """``text`` (already sanitized) cut to at most ``limit`` characters, never inside a marker.
+
+    A cut that would leave the start of a ``<U+XXXX>`` marker at the end drops that start too,
+    so the result may be a few characters shorter than ``limit``.
+    """
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    while True:
+        trimmed = re.sub(_PARTIAL_MARKER, "", head)
+        if trimmed == head:
+            return head
+        head = trimmed
+
+
 def sanitize(text: str, *, cut_lines: bool = False) -> str:
     """Replace what must not reach a terminal, a log or a payload; return the safe text.
 

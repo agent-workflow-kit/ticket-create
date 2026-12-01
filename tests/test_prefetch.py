@@ -8,12 +8,15 @@ that the prefetch reads.
 from __future__ import annotations
 
 import copy
+import errno
+import json
 import os
 import stat
 from pathlib import Path
 from typing import Any
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from tests.support import Scenario, load_sample
 from ticket_create import gateway, prefetch
@@ -500,7 +503,7 @@ def test_every_call_carries_the_remaining_budget(f: Fixture) -> None:
     assert f.timeouts == [60.0, 50.0, 35.0]
 
 
-def test_an_exhausted_budget_skips_the_remaining_calls_with_warnings(f: Fixture) -> None:
+def test_an_exhausted_budget_skips_the_remaining_calls_and_names_them_failed(f: Fixture) -> None:
     f.form_ok(candidates=["Task"])
     clock = iter([0.0, 0.0, 61.0, 61.0, 61.0, 61.0]).__next__
     got = prefetch.run(
@@ -516,6 +519,7 @@ def test_an_exhausted_budget_skips_the_remaining_calls_with_warnings(f: Fixture)
     assert got.form_facts is not None
     assert got.duplicates is None and got.parent is None
     assert set(got.failed) == {"duplicates", "parent"}
+    assert got.warnings == ()
     assert [argv[0] for argv in f.calls()] == ["create"]
 
 
@@ -583,7 +587,10 @@ def test_counts_match_the_dry_run_plan_shape(f: Fixture) -> None:
     f.ok(["search"], SEARCH, "ticketctl/cli/search.json")
     f.ok(["get"], GET, "ticketctl/cli/get.json")
     got = f.run(parent="DEMO-2")
-    assert got.counts() == {"allowed_types": 2, "required_fields": 1, "duplicates": 3, "parent": 1}
+    counts = got.counts()
+    assert counts == {"allowed_types": 2, "required_fields": 1, "duplicates": 3, "parent": 1}
+    defs = json.loads((Path(__file__).parent.parent / "schemas" / "defs.json").read_text())
+    Draft202012Validator(defs["$defs"]["draft_plan"]["properties"]["prefetch"]).validate(counts)
 
 
 def test_counts_of_an_empty_prefetch_are_zero() -> None:
@@ -600,3 +607,196 @@ def test_a_client_factory_builds_clients_with_the_given_timeout(tmp_path: Path) 
     make = prefetch.client_factory(sc.env(), program=sc.program("ticketctl"), config=None)
     sc.add("ticketctl", match=["get"], stdout_json=GET, schema="ticketctl/cli/get.json")
     assert make(5.0).get("DEMO-2", site="main") is not None
+
+
+# --- the search text: raw lines -------------------------------------------------------
+
+
+def test_a_first_line_of_only_invisible_characters_means_no_search() -> None:
+    assert prefetch.search_text("​​\nreal second line") is None
+
+
+def test_lines_of_plain_whitespace_are_still_skipped() -> None:
+    assert prefetch.search_text(" \t \n\r\n  real  ") == "real"
+
+
+# --- caps never leave half a marker ---------------------------------------------------
+
+
+def test_a_cap_never_cuts_a_replacement_marker_in_half() -> None:
+    got = prefetch._clean("a" * 1020 + "\x00", 1024)
+    assert got is not None
+    assert len(got) <= 1024
+    assert got == "a" * 1020
+    assert prefetch._clean("a" * 1016 + "\x00", 1024) == "a" * 1016 + "<U+0000>"
+
+
+def test_a_cap_after_a_lone_surrogate_keeps_no_partial_marker() -> None:
+    got = prefetch._clean("a" * 1022 + "\ud800", 1024)
+    assert got is not None and len(got) <= 1024
+    assert got == "a" * 1022
+    assert prefetch._clean("\ud800", 1024) == "<U+D800>"
+
+
+# --- one-line messages ----------------------------------------------------------------
+
+
+def test_a_hostile_title_and_status_give_a_one_line_message(f: Fixture) -> None:
+    rows = copy.deepcopy(SEARCH)
+    rows["tickets"] = rows["tickets"][:1]
+    rows["tickets"][0]["title"] = "line1\nFAKE: forged\tx\r\n  y"
+    rows["tickets"][0]["status"]["name"] = "In\nProgress\t!"
+    f.ok(["search"], rows, "ticketctl/cli/search.json")
+    msg = post(f)[0]["message"]
+    assert msg == "DEMO-1: line1 FAKE: forged x<U+000D> y (In Progress !)"  # the client marks \r
+    assert "\n" not in msg and "\t" not in msg and "\r" not in msg
+
+
+@pytest.mark.parametrize(
+    ("title", "status", "want"),
+    [
+        ("A title", "Done", "DEMO-1: A title (Done)"),
+        ("", "Done", "DEMO-1 (Done)"),
+        ("A title", "", "DEMO-1: A title"),
+        ("", "", "DEMO-1"),
+        (" \n ", " \t", "DEMO-1"),
+    ],
+)
+def test_a_message_omits_absent_parts_without_double_spaces(
+    f: Fixture, title: str, status: str, want: str
+) -> None:
+    rows = copy.deepcopy(SEARCH)
+    rows["tickets"] = rows["tickets"][:1]
+    rows["tickets"][0]["title"] = title
+    rows["tickets"][0]["status"]["name"] = status
+    f.ok(["search"], rows, "ticketctl/cli/search.json")
+    assert post(f)[0]["message"] == want
+
+
+# --- the scratch directory ------------------------------------------------------------
+
+
+def _spy_text_files(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    paths: list[Path] = []
+    real = gateway.run
+
+    def spy(argv: Any, **kw: Any) -> Any:
+        for a in argv:
+            if str(a).startswith("--text-file="):
+                paths.append(Path(str(a).split("=", 1)[1]))
+        return real(argv, **kw)
+
+    monkeypatch.setattr(tc.gateway, "run", spy)
+    return paths
+
+
+def test_run_makes_its_scratch_directory_inside_the_given_tmp_dir(
+    f: Fixture, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_tmp = tmp_path / "state-tmp"
+    state_tmp.mkdir()
+    f.form_ok(candidates=["Task"])
+    f.ok(["search"], SEARCH, "ticketctl/cli/search.json")
+    paths = _spy_text_files(monkeypatch)
+    f.run(tmp_dir=state_tmp)
+    assert len(paths) == 1 and paths[0].parent.parent == state_tmp
+    assert list(state_tmp.iterdir()) == []
+
+
+def test_the_post_draft_check_makes_its_scratch_directory_inside_the_given_tmp_dir(
+    f: Fixture, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_tmp = tmp_path / "state-tmp"
+    state_tmp.mkdir()
+    f.ok(["search"], SEARCH, "ticketctl/cli/search.json")
+    paths = _spy_text_files(monkeypatch)
+    post(f, tmp_dir=state_tmp)
+    assert len(paths) == 1 and paths[0].parent.parent == state_tmp
+    assert list(state_tmp.iterdir()) == []
+
+
+def test_the_scratch_directory_is_gone_after_a_failed_search(
+    f: Fixture, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_tmp = tmp_path / "state-tmp"
+    state_tmp.mkdir()
+    f.fail(["search"], 12, envelope("unavailable"))
+    post(f, tmp_dir=state_tmp)
+    assert list(state_tmp.iterdir()) == []
+
+
+def test_the_scratch_directory_is_gone_after_an_exception_in_the_client(
+    f: Fixture, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_tmp = tmp_path / "state-tmp"
+    state_tmp.mkdir()
+    seen: list[Path] = []
+
+    def boom(self: tc.Client, **kw: Any) -> Any:
+        seen.append(Path(kw["text_file"]).parent)
+        assert seen[0].parent == state_tmp and seen[0].is_dir()
+        raise RuntimeError("client bug")
+
+    monkeypatch.setattr(tc.Client, "search", boom)
+    with pytest.raises(RuntimeError):
+        post(f, tmp_dir=state_tmp)
+    assert len(seen) == 1 and not seen[0].exists()
+    assert list(state_tmp.iterdir()) == []
+
+
+# --- local file errors are a failed search --------------------------------------------
+
+
+def _no_space(*args: Any, **kw: Any) -> Any:
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+def test_a_scratch_directory_that_cannot_be_made_is_a_failed_search(
+    f: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    f.form_ok(candidates=["Task"])
+    monkeypatch.setattr(prefetch.tempfile, "mkdtemp", _no_space)
+    got = f.run()
+    assert got.duplicates is None and got.failed == ("duplicates",)
+    assert got.form_facts is not None and got.warnings == ()
+
+
+def test_the_post_draft_check_survives_a_scratch_directory_that_cannot_be_made(
+    f: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(prefetch.tempfile, "mkdtemp", _no_space)
+    assert post(f) == ()
+    assert f.calls() == []
+
+
+def test_a_write_error_on_the_search_file_is_a_failed_search(
+    f: Fixture, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    state_tmp = tmp_path / "state-tmp"
+    state_tmp.mkdir()
+    f.form_ok(candidates=["Task"])
+
+    def closing(fd: int, *args: Any, **kw: Any) -> Any:
+        os.close(fd)
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(prefetch.os, "fdopen", closing)
+    got = f.run(tmp_dir=state_tmp)
+    assert got.duplicates is None and got.failed == ("duplicates",)
+    assert list(state_tmp.iterdir()) == []
+    assert post(f, tmp_dir=state_tmp) == ()
+    assert list(state_tmp.iterdir()) == []
+
+
+# --- a parent read that ends in exit 10 with no usable body ---------------------------
+
+
+@pytest.mark.parametrize("body", ["", "not json"])
+def test_a_missing_parent_with_an_empty_or_unreadable_body_is_still_exit_2(
+    f: Fixture, body: str
+) -> None:
+    f.form_ok(candidates=["Task"])
+    f.raw(["get"], 10, body)
+    with pytest.raises(CliError) as e:
+        f.run(parent="DEMO-99", seed=None)
+    assert e.value.exit_code == 2 and "--parent" in e.value.message

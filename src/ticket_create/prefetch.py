@@ -9,7 +9,8 @@ Public API:
 
 The result is data: typed structures already sanitized and capped, which the prompt step fences
 as untrusted blocks. ticketctl's answers are hostile text: nothing here goes in argv or the
-environment (the search phrase travels in a private file that is deleted), and no failure of a
+environment (the search phrase travels in a private file, in the caller's ``tmp_dir`` (the state
+``tmp/``), that is deleted), and no failure of a
 read fails the draft; the one error raised is a ``--parent`` that is not a ticket key or does
 not exist (exit 2). ticket-create compares nothing; it lists what ticketctl returns.
 
@@ -30,7 +31,7 @@ from pathlib import Path
 
 from . import grammars
 from .errors import CliError, usage_error
-from .sanitize import replaces, sanitize
+from .sanitize import clip, replaces, sanitize
 from .ticketctl_client import PROBE_TYPE, Client, CreateRequest, SearchRow, Ticket
 
 BUDGET = 60.0
@@ -109,14 +110,17 @@ def search_text(text: str | None) -> str | None:
     """The first non-empty line of ``text``, cleaned, cut at a word boundary to 80 characters.
 
     Characters the sanitizer would replace (control, invisible, odd spaces) become spaces and runs
-    of spaces collapse, so the phrase is plain text. ``None`` when no line has any text.
+    of spaces collapse, so the phrase is plain text. ``None`` when no line has any text, and when
+    the first line with text (``str.strip``) has nothing left after the replacements.
     """
     if not text:
         return None
     for line in re.split(r"[\r\n]+", text):
+        if not line.strip():
+            continue
         clean = " ".join("".join(" " if replaces(ch) else ch for ch in line).split())
         if not clean:
-            continue
+            return None
         if len(clean) <= SEARCH_TEXT_MAX:
             return clean
         head = clean[:SEARCH_TEXT_MAX]
@@ -148,8 +152,18 @@ class _Budget:
         return make_client(min(left, self._total))
 
 
+def _cap(text: str, limit: int) -> str:
+    """Sanitized, then cut to ``limit`` without leaving half a replacement marker."""
+    return clip(sanitize(text), limit)
+
+
 def _clean(text: str | None, limit: int) -> str | None:
-    return None if text is None else sanitize(text)[:limit]
+    return None if text is None else _cap(text, limit)
+
+
+def _one_line(text: str | None) -> str:
+    """With every whitespace run (newline, tab, return) collapsed to one space, then sanitized."""
+    return sanitize(" ".join((text or "").split()))
 
 
 def _row(row: SearchRow) -> SearchRow:
@@ -161,9 +175,15 @@ def _row(row: SearchRow) -> SearchRow:
     )
 
 
-def _search(client: Client, *, project: str, site: str, text: str, limit: int) -> list[SearchRow]:
-    """One search; the phrase goes through a 0600 file in a private directory removed after."""
-    scratch = tempfile.mkdtemp(prefix="ticket-create-search-")
+def _search(
+    client: Client, *, project: str, site: str, text: str, limit: int, tmp_dir: Path | None
+) -> list[SearchRow]:
+    """One search; the phrase goes through a 0600 file in a private directory removed after.
+
+    The directory is made in ``tmp_dir`` (the system temp directory when ``None``). A failure to
+    make or write the file is an ``OSError`` the callers treat as a failed search.
+    """
+    scratch = tempfile.mkdtemp(prefix="ticket-create-search-", dir=tmp_dir)
     try:
         path = Path(scratch) / "search.txt"
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -187,16 +207,16 @@ def _form(client: Client, *, site: str, project: str, actor: str, type: str | No
     fields: list[dict[str, object]] = []
     for item in plan.blocked.required_fields[:MAX_ITEMS]:
         one: dict[str, object] = {
-            "name": sanitize(str(item.get("name", "")))[:MAX_FIELD_NAME],
-            "kind": sanitize(str(item.get("kind", "")))[:MAX_FIELD_KIND],
+            "name": _cap(str(item.get("name", "")), MAX_FIELD_NAME),
+            "kind": _cap(str(item.get("kind", "")), MAX_FIELD_KIND),
         }
         allowed = item.get("allowed_values")
         if isinstance(allowed, list):
             one["allowed_values"] = [
-                sanitize(v)[:MAX_VALUE] for v in allowed[:MAX_ITEMS] if isinstance(v, str)
+                _cap(v, MAX_VALUE) for v in allowed[:MAX_ITEMS] if isinstance(v, str)
             ]
         fields.append(one)
-    types = tuple(sanitize(c)[:MAX_VALUE] for c in plan.blocked.candidates[:MAX_ITEMS])
+    types = tuple(_cap(c, MAX_VALUE) for c in plan.blocked.candidates[:MAX_ITEMS])
     return FormFacts(types=types, required_fields=tuple(fields))
 
 
@@ -226,6 +246,7 @@ def run(
     duplicates_limit: int = 10,
     budget: float = BUDGET,
     clock: Callable[[], float] = time.monotonic,
+    tmp_dir: Path | None = None,
 ) -> Prefetch:
     """Form facts, near-duplicates and the parent summary, in that order, within ``budget``.
 
@@ -262,9 +283,10 @@ def run(
                     site=site,
                     text=text,
                     limit=duplicates_limit,
+                    tmp_dir=tmp_dir,
                 )
             )
-        except (CliError, _Spent):
+        except (CliError, _Spent, OSError):
             failed.append("duplicates")
 
     summary: Ticket | None = None
@@ -292,6 +314,7 @@ def duplicate_warnings(
     enabled: bool = True,
     budget: float = BUDGET,
     clock: Callable[[], float] = time.monotonic,
+    tmp_dir: Path | None = None,
 ) -> tuple[dict[str, str], ...]:
     """The post-draft duplicate check on the final title: one ``duplicate_candidates`` warning per
     hit, never an error (a failed search gives no warnings)."""
@@ -305,13 +328,17 @@ def duplicate_warnings(
             site=site,
             text=text,
             limit=limit,
+            tmp_dir=tmp_dir,
         )
-    except (CliError, _Spent):
+    except (CliError, _Spent, OSError):
         return ()
     out: list[dict[str, str]] = []
     for row in rows:
-        message = f"{row.key}: {row.title or ''}"
-        if row.status:
-            message += f" ({row.status})"
-        out.append({"code": "duplicate_candidates", "message": sanitize(message)[:MAX_MESSAGE]})
+        key, title, status = (_one_line(v) for v in (row.key, row.title, row.status))
+        message = key
+        if title:
+            message += f": {title}"
+        if status:
+            message += f" ({status})"
+        out.append({"code": "duplicate_candidates", "message": clip(message, MAX_MESSAGE)})
     return tuple(out)
