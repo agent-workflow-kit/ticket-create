@@ -1171,7 +1171,7 @@ def _accept_audit(call: CreateCall, row: Draft, planned: Planned, key: str) -> N
 
 
 def accept_step(call: CreateCall, review: Review, chosen: AcceptChosen) -> Outcome:
-    """Step 6a: ``accept`` (issue #38; T15). The step ``run`` takes after the human typed ``accept``.
+    """Step 6a: ``accept`` (issue #38; T15), taken after the human typed ``accept``.
 
     A read, never a create: the existing ticket is read again, then one transaction on the lease
     token (T15) records it and resolves every ``unknown`` attempt of the generation as ``reused``
@@ -1215,7 +1215,8 @@ def accept_step(call: CreateCall, review: Review, chosen: AcceptChosen) -> Outco
             ticket_key=ticket.key,
             ticket_url=ticket.url,
             again=again,
-            sprint_selector=selector.selector if again and isinstance(selector, drafts.Sprint)
+            sprint_selector=selector.selector
+            if again and isinstance(selector, drafts.Sprint)
             else None,
         )
     except Exception as exc:  # noqa: BLE001 - nothing was written: signals work again
@@ -1236,7 +1237,8 @@ def accept_step(call: CreateCall, review: Review, chosen: AcceptChosen) -> Outco
     lines.append("an existing ticket was recorded; nothing was created")
     if applied.draft.sprint.step == "pending":
         lines.append("sprint: pending")
-    return Outcome(result=doc if doc is not None else {"ticket": shown}, text="\n".join(lines) + "\n")
+    result = doc if doc is not None else {"ticket": shown}
+    return Outcome(result=result, text="\n".join(lines) + "\n")
 
 
 def _steps(

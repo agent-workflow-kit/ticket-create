@@ -688,6 +688,7 @@ def expected_goldens() -> set[str]:
         | {f"cli/draft/{case}.json" for case in DRAFT_CASES}
         | {f"cli/create/{case}.json" for case in CREATE}
         | {f"cli/create/{case}.json" for case in ("write-created", "write-outcome-unknown")}
+        | {"cli/create/accept-recorded.json"}
         | {f"hooks/{hook}/{case}.json" for hook, case in HOOKS}
         | {"cli/export/audit.json", "cli/export/log.json"}
         | {f"cli/{c}/{case}.json" for c, cases in GOLDEN_CASES.items() for case in cases}

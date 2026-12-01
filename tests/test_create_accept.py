@@ -21,17 +21,14 @@ import pytest
 
 from tests import golden
 from ticket_create import create, drafts, transitions
-from ticket_create import ticketctl_client as tc
 from ticket_create.create import AcceptChosen, Review
-from ticket_create.finish import CreateCall
-from ticket_create.terminal import Tty
-
 from ticket_create.drafts import insert_attempt, resolve_attempt, update_draft
+from ticket_create.finish import CreateCall
 from ticket_create.state import open_store
+from ticket_create.terminal import Tty
 
 from .create_support import D0, KEY0, SHA, Env, plan_doc, sha
 from .support import load_sample
-from .test_ticketctl_client import envelope
 from .test_create_finish import (
     assert_clean,
     audit_records,
@@ -41,6 +38,7 @@ from .test_create_finish import (
     pairs,
 )
 from .test_create_write import pty_tty  # noqa: F401 - fixture
+from .test_ticketctl_client import envelope
 
 EXISTING = "PROJ-7"
 EXISTING_URL = "https://tracker.example/browse/PROJ-7"
@@ -274,7 +272,7 @@ def test_a_changed_row_between_the_choice_and_the_accept_writes_nothing(
     e = seeded(tmp_path, monkeypatch)
     real = create.Review.interactive
 
-    def racing(self: Review, tty: Tty) -> AcceptChosen:
+    def racing(self: Review, tty: Tty) -> Any:
         chosen = real(self, tty)
         from ticket_create.state import open_store
 
