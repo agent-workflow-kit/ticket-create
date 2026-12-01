@@ -22,13 +22,25 @@ SAMPLE_SCHEMAS = {
     ("ticketctl", "sprints-list"): "ticketctl/cli/sprints-list.json",
     ("ticketctl", "sprint-add-ok"): "ticketctl/cli/sprint-add.json",
     ("ticketctl", "error-unavailable"): "ticketctl/cli/error.json",
+    ("ticketctl", "get-fields"): "ticketctl/cli/get.json",
+    ("ticketctl", "sprints-show"): "ticketctl/cli/sprints-show.json",
+    ("ticketctl", "sites-list"): "ticketctl/cli/sites.json",
+    ("ticketctl", "validate-probe"): "ticketctl/cli/validate.json",
+    ("ticketctl", "create-reused"): "ticketctl/cli/result.json",
+    ("ticketctl", "error-ambiguous-site"): "ticketctl/cli/error.json",
+    ("ticketctl", "error-already-exists"): "ticketctl/cli/error.json",
     ("agent-spawn", "launch-done"): "agent-spawn/cli/launch.json",
     ("agent-spawn", "error-lower-refused"): "agent-spawn/cli/error.json",
     ("agent-spawn", "list-empty"): "agent-spawn/cli/list.json",
 }
 
 # the exit code each error sample is printed with (the others print with exit 0)
-SAMPLE_EXITS = {("ticketctl", "error-unavailable"): 12, ("agent-spawn", "error-lower-refused"): 20}
+SAMPLE_EXITS = {
+    ("ticketctl", "error-unavailable"): 12,
+    ("ticketctl", "error-ambiguous-site"): 21,
+    ("ticketctl", "error-already-exists"): 20,
+    ("agent-spawn", "error-lower-refused"): 20,
+}
 
 
 def test_every_pinned_schema_is_valid_and_resolves_its_refs() -> None:

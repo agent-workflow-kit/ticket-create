@@ -12,13 +12,19 @@ import pytest
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
-from tests.support import Scenario
+from tests.support import Scenario, load_sample
 from tests.test_siblings import install_fakes, versions
 from ticket_create import siblings, validate
 from ticket_create.cli import main
 
 SCHEMAS = Path(__file__).parent.parent / "schemas"
 GOOD = ("ticketctl 0.42.2\n", "agent-spawn 0.38.3\n")
+CLEAN_PROBE = {
+    "probe": True,
+    "valid": True,
+    "warnings": [],
+    "sites": [{"site": "main", "account_id": None, "problems": [], "queries": []}],
+}
 
 
 def _registry() -> Registry:
@@ -43,8 +49,31 @@ class Setup:
         self.config_home.mkdir()
         self.bin: Path | None = None
 
-    def tools(self, ticketctl: str | None = GOOD[0], agent_spawn: str | None = GOOD[1]) -> None:
+    def tools(
+        self,
+        ticketctl: str | None = GOOD[0],
+        agent_spawn: str | None = GOOD[1],
+        probe: dict[str, Any] | str | None = None,
+        probe_exit: int = 0,
+    ) -> None:
+        """Fake siblings; ``probe`` is what ``ticketctl validate --probe`` prints (a clean
+        report by default; a string is printed as is, for an unreadable answer)."""
         versions(self.sc, ticketctl, agent_spawn)
+        match = ["validate", "--probe"]
+        if isinstance(probe, str):
+            self.sc.add("ticketctl", match=match, stdout=probe, times=None, exit=probe_exit)
+        else:
+            schema = (
+                "ticketctl/cli/validate.json" if probe_exit == 0 else "ticketctl/cli/error.json"
+            )
+            self.sc.add(
+                "ticketctl",
+                match=match,
+                stdout_json=CLEAN_PROBE if probe is None else probe,
+                schema=schema,
+                exit=probe_exit,
+                times=None,
+            )
         self.bin = install_fakes(self.tmp, self.sc)
 
     def config(self, text: str) -> Path:
@@ -122,8 +151,18 @@ def test_offline_validate_runs_no_version_comparison(s: Setup) -> None:
 
 def test_validate_calls_nothing_but_version(s: Setup) -> None:
     s.tools()
-    s.run("--probe")
+    s.run()
     assert [c["argv"] for c in s.sc.calls()] == [["--version"], ["--version"]]
+
+
+def test_validate_probe_adds_only_the_ticketctl_probe_call(s: Setup) -> None:
+    s.tools()
+    s.run("--probe")
+    assert [c["argv"] for c in s.sc.calls()] == [
+        ["--version"],
+        ["--version"],
+        ["validate", "--probe", "--json"],
+    ]
 
 
 def test_a_sibling_probe_receives_no_credentials(s: Setup) -> None:
@@ -374,17 +413,108 @@ def test_version_zero_zero_zero_is_a_warning_with_probe(s: Setup) -> None:
     assert_valid(doc)
 
 
-def test_probe_lists_the_checks_later_issues_wire_as_skipped(s: Setup) -> None:
+def probe_calls(s: Setup) -> list[list[str]]:
+    return [c["argv"] for c in s.sc.calls("ticketctl") if c["argv"][:1] == ["validate"]]
+
+
+def test_probe_runs_ticketctl_validate_and_lists_only_the_kind_check_as_skipped(s: Setup) -> None:
     s.tools()
     code, doc, _, _ = s.run("--probe")
     assert code == 0 and doc["valid"] is True
     assert names(doc) == [
         "config", "siblings", "skill", "templates", "ticketctl", "versions", "kind_check",
     ]  # fmt: skip
-    for c in doc["checks"]:
-        if c["name"] in ("ticketctl", "kind_check"):
-            assert c == {"name": c["name"], "ok": True, "code": None, "skipped": True}
+    by = {c["name"]: c for c in doc["checks"]}
+    assert by["ticketctl"] == {"name": "ticketctl", "ok": True, "code": None}
+    assert by["kind_check"] == {"name": "kind_check", "ok": True, "code": None, "skipped": True}
+    assert probe_calls(s) == [["validate", "--probe", "--json"]]
     assert_valid(doc)
+
+
+def test_offline_validate_never_runs_the_ticketctl_probe(s: Setup) -> None:
+    s.tools()
+    s.run()
+    assert probe_calls(s) == []
+
+
+def test_probe_passes_ticketctls_config_and_site(s: Setup) -> None:
+    s.tools()
+    cfg = s.tmp / "tc.yaml"
+    s.run("--probe", config=f"ticketctl:\n  config: {cfg}\n  site: main\n")
+    assert probe_calls(s) == [["validate", "--probe", "--json", f"--config={cfg}", "--site=main"]]
+
+
+def check_of(doc: dict[str, Any], name: str) -> dict[str, Any]:
+    return next(c for c in doc["checks"] if c["name"] == name)
+
+
+def test_probe_problems_are_data_with_exit_0(s: Setup) -> None:
+    s.tools(probe=load_sample("ticketctl", "validate-probe"))
+    code, doc, _, _ = s.run("--probe")
+    assert code == 0 and doc["valid"] is False  # a failed check makes valid false
+    assert check_of(doc, "ticketctl") == {
+        "name": "ticketctl",
+        "ok": False,
+        "code": "probe_problems",
+    }
+    assert_valid(doc)
+
+
+def test_a_failed_probe_call_is_data_with_the_lower_code(s: Setup) -> None:
+    error = {
+        "error": {
+            "code": "auth_required",
+            "message": "token variable unset",
+            "reason": None,
+            "retryable": False,
+            "retry_after_s": None,
+            "outcome_unknown": False,
+            "site": "main",
+            "key": None,
+            "details": None,
+        }
+    }
+    s.tools(probe=error, probe_exit=12)
+    code, doc, text, _ = s.run("--probe")
+    assert code == 0 and doc["valid"] is False
+    assert check_of(doc, "ticketctl") == {"name": "ticketctl", "ok": False, "code": "auth_required"}
+    assert "token variable unset" not in text
+    assert_valid(doc)
+
+
+def test_an_unusable_probe_answer_is_data_too(s: Setup) -> None:
+    s.tools(probe="not json")
+    code, doc, _, _ = s.run("--probe")
+    assert code == 0
+    assert check_of(doc, "ticketctl") == {"name": "ticketctl", "ok": False, "code": "lower_failed"}
+    assert_valid(doc)
+
+
+def test_a_ticketctl_config_path_the_client_refuses_is_a_failed_check_not_a_crash() -> None:
+    from types import SimpleNamespace
+
+    cfg = SimpleNamespace(
+        credential_env=(), ticketctl_config=Path("/a\nb.yaml"), ticketctl_site=None
+    )
+    ctx = SimpleNamespace(env={"PATH": ""})
+    got = validate._ticketctl_check(ctx, cfg)  # type: ignore[arg-type]
+    assert got["name"] == "ticketctl" and got["ok"] is False
+
+
+def test_a_missing_sibling_skips_the_ticketctl_probe(s: Setup) -> None:
+    versions(s.sc, *GOOD)
+    s.sc.add(
+        "ticketctl",
+        match=["validate", "--probe"],
+        stdout_json=CLEAN_PROBE,
+        schema="ticketctl/cli/validate.json",
+        times=None,
+    )
+    s.bin = install_fakes(s.tmp, s.sc, tools=("ticketctl",))  # no agent-spawn on PATH
+    code, doc, _, _ = s.run("--probe")
+    assert code == 12
+    assert check_of(doc, "ticketctl").get("skipped") is True
+    assert probe_calls(s) == []
 
 
 # --- skill and templates (#20) ----------------------------------------------------------
