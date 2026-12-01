@@ -7,6 +7,7 @@ the real renderer in ``pty_child.py`` (mode ``rv-screen``) with the real prompt.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -34,6 +35,10 @@ from .terminal import Emulator
 CHILD = str(Path(__file__).parent / "pty_child.py")
 Pty = Callable[..., PtySession]
 
+ROOT = Path(__file__).parent.parent
+
+# todo(#35): build prompt_for from the closed prompt table in screen_state; these copies are the
+# renderer's test fixtures and test_the_closed_prompt_lines_are_the_interface_table guards drift.
 READY = "Create this ticket? [y/N]"
 CUT = "{k} item(s) are cut. v shows them in full, e edits, anything else cancels:"
 BLOCKED = "Cannot create (see above). e edits the title and body; anything else stops:"
@@ -65,7 +70,7 @@ def values(**over: object) -> FactValues:
         "fields": 1,
         "sprint_id": None,
         "sprint_board": None,
-        "origin": None,
+        "origin": "interactive",
         "overridden": (),
         "warnings": (),
         "plan": "ab" * 8,
@@ -144,10 +149,13 @@ def test_the_facts_are_one_row_each_in_the_documented_order() -> None:
 
 def test_absent_optional_facts_are_left_out() -> None:
     rows = build_facts(values(), 80)
-    assert len(rows) == 9
-    assert not any(
-        r.startswith(("parent", "sprint", "origin", "warnings", "earlier")) for r in rows
-    )
+    assert len(rows) == 10
+    assert not any(r.startswith(("parent", "sprint", "warnings", "earlier")) for r in rows)
+
+
+def test_the_origin_row_is_always_shown() -> None:
+    for origin in ("interactive", "headless"):
+        assert f"origin: {origin}" in build_facts(values(origin=origin), 80)
 
 
 def test_type_and_title_are_quoted_and_escaped() -> None:
@@ -163,6 +171,62 @@ def test_a_long_title_is_clipped_to_one_row_and_keeps_its_length() -> None:
     assert cell_width(row) <= 39
     assert row.endswith('" (500 chars)')
     assert "<...>" in row
+
+
+def title_row(title: str, cols: int) -> str:
+    return next(r for r in build_facts(values(title=title), cols) if r.startswith("title:"))
+
+
+@pytest.mark.parametrize("cols", [40, 80])
+@pytest.mark.parametrize(
+    "title",
+    ['"' * 500, "\\" * 500, "中" * 3 + '"' * 40 + "中\\" * 200, '"中' * 300],
+    ids=["quotes", "backslashes", "mixed-wide-start", "mixed-wide-quotes"],
+)
+def test_an_escape_heavy_title_is_refit_to_one_row(title: str, cols: int) -> None:
+    row = title_row(title, cols)
+    assert cell_width(row) <= cols - 1
+    assert row.endswith(f'" ({len(title)} chars)')
+    assert "<...>" in row
+    body = row[len('title: "') : -len(f'" ({len(title)} chars)')]
+    assert not re.search(r'(?<!\\)(\\\\)*"', body.replace("<...>", ""))  # every quote is escaped
+
+
+def test_a_two_megabyte_title_is_fitted_from_a_prefix_and_keeps_its_length(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cols = 80
+    big = '"a\\' * 700_000
+    same_prefix = big[:cols] + "z" * (len(big) - cols)  # the same length, the same first row
+    measured: list[int] = []
+    real = review.sanitize
+
+    def spy(text: str, **kw: bool) -> str:
+        measured.append(len(text))
+        return real(text, **kw)
+
+    monkeypatch.setattr(review, "sanitize", spy)
+    row = title_row(big, cols)
+    # the whole title is sanitized once; the refit loop works on a prefix of at most one row
+    assert sum(1 for n in measured if n > cols) == 1
+    assert row.endswith(f"({len(big)} chars)")
+    assert row == title_row(same_prefix, cols)
+
+
+def test_the_closed_prompt_lines_are_the_interface_table() -> None:
+    doc = (ROOT / "docs" / "interface.md").read_text(encoding="utf-8")
+    closed = [
+        READY,
+        CUT.format(k=3).replace("3", "K", 1),
+        BLOCKED,
+        EXISTS_KEY.replace("KEY-1", "KEY"),
+        EXISTS_NOKEY,
+        ESCALATION,
+        SPRINT.replace("KEY-1", "KEY"),
+        REFUSED_PROMPT,
+    ]
+    for line in closed:
+        assert f"`{line}`" in doc, line
 
 
 def test_every_fact_row_is_at_most_c_minus_1_cells_and_single_line() -> None:
@@ -251,6 +315,14 @@ def test_gutter_folds_any_text_behind_the_bar() -> None:
     rows = gutter("a\x1b[2J\nb" + "c" * 100, 40)
     assert all(r.startswith(GUTTER) and cell_width(r) <= 40 for r in rows)
     assert not any("\x1b" in r for r in rows)
+
+
+def test_gutter_works_at_five_columns_and_refuses_fewer() -> None:
+    rows = gutter("abcdef", 5)
+    assert rows == [GUTTER + "ab", GUTTER + "cd", GUTTER + "ef"]
+    assert all(cell_width(r) <= 5 for r in rows)
+    with pytest.raises(ValueError):
+        gutter("abc", 4)
 
 
 # --- render_screen on the terminal model ---------------------------------------------------
@@ -413,6 +485,87 @@ def test_a_cut_prompt_with_more_digits_still_fits_the_budget() -> None:
     assert lines[-(len(drawn.prompt) // 40 + 1) - 1] == "site: s"
 
 
+def test_render_screen_clips_a_long_fact_itself() -> None:
+    emu, _, _ = draw_model([Item("title", "T")], ["x" * 200], READY)
+    lines = [ln for ln in emu.lines() if ln]
+    fact = lines[-2]
+    assert cell_width(fact) <= 79
+    assert fact.endswith("<...>")
+
+
+def test_render_screen_neutralizes_an_escape_in_a_fact_itself() -> None:
+    _, _, raw = draw_model([Item("title", "T")], ["site: \x1b[2J forged"], READY)
+    assert raw.count("\x1b") == 4  # home, clear, autowrap off and on; none from the fact
+
+
+def test_render_screen_refuses_no_facts_and_too_many_facts() -> None:
+    tty = RecordingTty()
+    for facts in ([], ["f"] * (MAX_FACTS + 1)):
+        with pytest.raises(ValueError):
+            render_screen(tty, [Item("t", "x")], facts, lambda k: READY, rows=24, cols=80)  # type: ignore[arg-type]
+    assert tty.data == []  # nothing was drawn
+    render_screen(tty, [Item("t", "x")], ["f"] * MAX_FACTS, lambda k: READY, rows=24, cols=80)  # type: ignore[arg-type]
+
+
+def test_drawn_exposes_the_cut_digests_and_the_refused_answers() -> None:
+    _, ready, _ = draw_model([Item("body", "b")], ["site: s"], READY)
+    assert ready.cut_digests == frozenset() and ready.answers is None
+    _, cut, _ = draw_model([Item("body", "x" * 3000)], ["site: s"], CUT.format(k=1))
+    assert len(cut.cut_digests) == 1 and cut.answers is None
+    _, refused, _ = draw_model([Item("t", "x")], ["site: s"], READY, cols=20)
+    assert refused.answers == ("e",) and refused.cut_digests == frozenset()
+
+
+def test_a_prompt_with_a_control_and_a_wide_key_is_measured_as_the_terminal_shows_it() -> None:
+    key = "\x1b[2J" + "中" * 12
+    line = f"A ticket for this draft already exists ({key}). Type accept to record it:"
+    items = [Item(f"f{i}", "z" * 400) for i in range(6)]
+    for cols in (40, 80):
+        tty = RecordingTty()
+        drawn = render_screen(tty, items, ["site: s"] * 5, lambda k: line, rows=24, cols=cols)  # type: ignore[arg-type]
+        assert "\x1b" not in drawn.prompt and "<U+001B>" in drawn.prompt
+        emu = Emulator(24, cols)
+        emu.feed(tty.text + drawn.prompt)
+        lines = emu.lines()
+        assert lines[0].startswith(GUTTER)  # row 0 is still on the screen: nothing scrolled off
+        assert emu.scrollback == []
+        assert "".join(ln for ln in lines if ln).count("site: s") == 5
+
+
+def test_an_interrupted_write_still_turns_autowrap_back_on() -> None:
+    class Interrupting:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def write(self, text: str) -> None:
+            self.calls.append(text)
+            if len(self.calls) == 1:
+                raise KeyboardInterrupt
+
+    tty = Interrupting()
+    with pytest.raises(KeyboardInterrupt):
+        render_screen(tty, [Item("t", "x")], ["site: s"], lambda k: READY, rows=24, cols=80)  # type: ignore[arg-type]
+    assert tty.calls[-1] == "\x1b[?7h"
+
+
+def test_at_one_row_the_refusal_and_the_prompt_share_the_only_row() -> None:
+    emu, drawn, _ = draw_model([Item("t", "x")], ["site: s"], READY, rows=1, cols=80)
+    assert drawn.refused
+    lines = emu.lines()
+    assert len(lines) == 1
+    assert lines[0].startswith("terminal too small")
+    assert lines[0].endswith(REFUSED_PROMPT)
+    assert emu.scrollback == []
+    assert emu.row == 0
+
+
+def test_at_one_row_a_narrow_prompt_line_alone_is_what_stays() -> None:
+    emu, drawn, _ = draw_model([Item("t", "x")], ["site: s"], READY, rows=1, cols=40)
+    assert drawn.refused
+    assert emu.lines() == [REFUSED_PROMPT]
+    assert emu.scrollback == []
+
+
 # --- pseudo-terminal -------------------------------------------------------------------------
 
 
@@ -441,7 +594,9 @@ def run(
         encoding="utf-8",
     )
     s = pty(child(str(spec)), rows=rows, cols=cols)
-    want = "".join((expect or prompt).split())
+    shown_facts = ["site: s1", "plan: abc"] if facts is None else facts
+    # the last fact row then the prompt: forged text in an item cannot satisfy this wait early
+    want = "".join((expect or shown_facts[-1] + prompt).split())
     s.wait_for(lambda e: want in "".join(e.text().split()))
     return s
 

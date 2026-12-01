@@ -64,12 +64,24 @@ def normalize_size(rows: int, cols: int) -> tuple[int, int]:
 
 
 def prompt_rows(text: str, cols: int) -> int:
-    """Rows the closed prompt line takes at ``cols`` columns, counting the answer's cursor row.
+    """Rows the prompt line takes at ``cols`` columns, counting the answer's cursor row.
 
     A line that fills the last column leaves the cursor waiting to wrap, so the answer is typed
-    on the next row: ``len // cols + 1``. The prompt is closed ASCII text (1 cell a character).
+    on the next row: ``len // cols + 1`` for ASCII (1 cell a character). A 2-cell code point that
+    does not fit the rest of a row starts the next one, as a terminal with autowrap on does it.
+    The text is measured as given: sanitize it first (the prompt writer does).
     """
-    return len(text) // max(cols, 1) + 1
+    cols = max(cols, 1)
+    if text.isascii() and text.isprintable():
+        return len(text) // cols + 1
+    row = used = 0
+    for ch in text:
+        w = 1 if 0x20 <= ord(ch) <= 0x7E else 2
+        if used + w > cols:
+            row += 1
+            used = 0
+        used += w
+    return row + used // cols + 1
 
 
 def _single_line(text: str) -> str:
@@ -289,14 +301,20 @@ MAX_FACTS = 15
 REFUSED_PROMPT = "e edits, anything else cancels:"
 """The closed line of a refused screen (too narrow or too small): only ``e`` and cancel."""
 
+_MIN_REFUSAL_CELLS = 12
+"""At one row the refusal is shown only when at least this many cells are left beside the prompt."""
+
 _HOME_CLEAR = "\x1b[H\x1b[2J"
 _AUTOWRAP_OFF = "\x1b[?7l"
 _AUTOWRAP_ON = "\x1b[?7h"
 
 
 def gutter(text: str, cols: int) -> list[str]:
-    """``text`` folded behind the bar for a screen of ``cols`` columns: the one way provider, hook
-    and model text reaches a row outside the allocator (the viewer uses it)."""
+    """``text`` folded behind the bar for a screen of ``cols`` columns (the viewer uses it).
+
+    The screen's own rows come from ``allocate_rows``, which shares this fold. ``cols`` must be at
+    least 5 (a 2-cell code point beside the 3-cell bar); a narrower value raises ``ValueError``.
+    """
     return fold(text, cols - 3)
 
 
@@ -384,7 +402,9 @@ class FactValues:
 
 
 def _title_row(title: str, width: int) -> str:
-    raw = _single_line(sanitize(title))
+    # Sanitize the whole title once. Each remaining character takes at least one cell and an
+    # escape only adds more, so a row never shows more than ``width`` of them: refit on that head.
+    raw = _single_line(sanitize(title))[: max(width, 0)]
     prefix = 'title: "'
     suffix = f'" ({len(title)} chars)'
     room = width - len(prefix) - len(suffix)
@@ -445,6 +465,11 @@ class Drawn:
         return len(self.layout.cut_items)
 
     @property
+    def cut_digests(self) -> frozenset[str]:
+        """The digests of the items that lost rows: ``y`` waits until the viewer showed each."""
+        return self.layout.cut_digests
+
+    @property
     def answers(self) -> tuple[str, ...] | None:
         """``("e",)`` when refused (no ``y``, ``accept`` or ``v``); None: ask the screen state."""
         return ("e",) if self.refused else None
@@ -466,23 +491,44 @@ def render_screen(
     holds whatever count the layout ends with. Everything model-written goes through the
     allocator; fact rows are clipped to ``cols - 1`` cells here again. Only four sequences are
     ever written: home, clear, autowrap off (items and facts) and autowrap on (before the prompt).
-    A refused layout draws the refusal line, clipped, and asks ``REFUSED_PROMPT``.
+    A refused layout draws the refusal line, clipped, and asks ``REFUSED_PROMPT``; on a one-row
+    terminal the refusal and the prompt share the row (the refusal is left out when under 12
+    cells fit beside the prompt). ``prompt_for`` text is sanitized once here and measured by cells
+    (what ``terminal.prompt`` writes), so ``Drawn.prompt`` is the exact text of the question.
+    ``ValueError`` when ``facts`` is empty or holds more than ``MAX_FACTS`` rows. A write that is
+    interrupted (a signal) turns autowrap back on before the exception goes on.
     """
+    if not facts or len(facts) > MAX_FACTS:
+        raise ValueError(f"a screen has 1 to {MAX_FACTS} fact rows, got {len(facts)}")
     rows, cols = normalize_size(rows, cols)
-    fact_rows = [clip(f, cols - 1) for f in facts[:MAX_FACTS]]
-    longest = max(prompt_for(0), prompt_for(len(items)), key=len) + " "
-    layout = allocate_rows(
-        list(items), rows, cols, fact_rows=len(fact_rows), prompt_rows=prompt_rows(longest, cols)
-    )
+    fact_rows = [clip(f, cols - 1) for f in facts]
+
+    def closed(cut: int) -> str:  # what terminal.prompt will write: sanitized, plus one space
+        return sanitize(prompt_for(cut)) + " "
+
+    reserved = max(prompt_rows(closed(0), cols), prompt_rows(closed(len(items)), cols))
+    layout = allocate_rows(list(items), rows, cols, fact_rows=len(fact_rows), prompt_rows=reserved)
     out = [_HOME_CLEAR, _AUTOWRAP_OFF]
     if layout.refusal is not None:
-        out.append(clip(layout.refusal, cols - 1) + "\r\n")
         prompt = REFUSED_PROMPT + " "
+        if rows >= 2:
+            out.append(clip(layout.refusal, cols - 1) + "\r\n")
+        else:  # one row: the refusal shares it with the prompt, or is left out when it cannot fit
+            room = cols - 1 - len(prompt) - 1
+            if room >= _MIN_REFUSAL_CELLS:
+                out.append(clip(layout.refusal, room) + " ")
     else:
         for placed in layout.items:
             out += [row + "\r\n" for row in placed.rows]
         out += [row + "\r\n" for row in fact_rows]
-        prompt = prompt_for(len(layout.cut_items)) + " "
+        prompt = closed(len(layout.cut_items))
     out.append(_AUTOWRAP_ON)
-    tty.write("".join(out))
+    try:
+        tty.write("".join(out))
+    except BaseException:  # a signal while the write blocks: never leave autowrap off
+        try:
+            tty.write(_AUTOWRAP_ON)
+        except OSError:
+            pass
+        raise
     return Drawn(layout, prompt)
