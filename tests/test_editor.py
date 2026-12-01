@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import re
 import shlex
 import signal
 import sys
@@ -11,11 +13,15 @@ from pathlib import Path
 
 import pytest
 
+from ticket_create import editor as editor_module
 from ticket_create.config import Config, load_config
 from ticket_create.editor import (
+    ABORT_REASONS,
     EditorCommandError,
     resolve_command,
+    run_editor,
 )
+from ticket_create.terminal import SignalExit, Tty
 
 from .pty_session import PtySession
 
@@ -139,7 +145,13 @@ def test_credential_env_is_scrubbed_and_other_variables_are_kept(pty: Pty, tmp_p
     assert "not-printed" not in out
 
 
-def test_the_edit_text_round_trips_the_title_and_body_into_the_file(tmp_path: Path) -> None:
+def test_the_file_starts_with_the_title_a_blank_line_and_the_body(pty: Pty, tmp_path: Path) -> None:
+    s = start(pty, tmp_path, fake("inspect"))
+    out = finish(s)
+    assert "init=Old title||old body " in out  # title, blank line, body
+
+
+def test_render_puts_a_blank_line_between_the_title_and_the_body() -> None:
     from ticket_create.editor import render
 
     assert render("A title", "body\nmore") == "A title\n\nbody\nmore"
@@ -165,6 +177,7 @@ def test_the_edit_text_round_trips_the_title_and_body_into_the_file(tmp_path: Pa
         (fake("ctrltitle"), "title_invalid"),
         (fake("write", "\\nbody only\\n"), "title_invalid"),
         ("/nonexistent/editor-binary", "editor_not_started"),
+        ("   ", "editor_command_invalid"),
     ],
 )
 def test_abort_cases_keep_the_draft_and_restore_the_terminal(
@@ -176,6 +189,25 @@ def test_abort_cases_keep_the_draft_and_restore_the_terminal(
     assert "edited" not in out
     assert "restored=True fg-after=True" in out
     assert "leftover=0" in out
+
+
+@pytest.mark.parametrize(
+    "char", ["\t", "\x0b", "\x0c", "\x1f", "\x85", "\u00a0", "\u3000", "\u2028"]
+)
+@pytest.mark.parametrize("where", ["before", "after"])
+def test_a_title_with_a_control_or_exotic_space_at_its_edge_aborts(
+    pty: Pty, tmp_path: Path, char: str, where: str
+) -> None:
+    title = char + "Title" if where == "before" else "Title" + char
+    s = start(pty, tmp_path, fake("write", title + "\\n\\nbody"))
+    out = finish(s)
+    assert "aborted title_invalid" in out
+    assert "edited" not in out
+
+
+def test_ascii_spaces_around_the_title_are_trimmed(pty: Pty, tmp_path: Path) -> None:
+    s = start(pty, tmp_path, fake("write", "  Spaced title  \\n\\nbody"))
+    assert "edited title='Spaced title' body='body'" in finish(s)
 
 
 def test_an_unusable_command_aborts_without_starting_anything(pty: Pty, tmp_path: Path) -> None:
@@ -227,6 +259,34 @@ def test_sigint_sent_to_us_is_ignored_while_the_editor_runs(pty: Pty, tmp_path: 
     assert s.wait_exit() == 0
 
 
+def test_the_editor_does_not_inherit_an_ignored_sigint(pty: Pty, tmp_path: Path) -> None:
+    s = start(pty, tmp_path, fake("sigint-disp"))
+    s.wait_for("sigint-ignored=")
+    assert "sigint-ignored=False" in s.screen
+    s.interrupt()  # an editor with no handler of its own dies of Ctrl-C; we survive it
+    out = finish(s)
+    assert "aborted editor_signaled" in out  # Python dies of the SIGINT it re-raises
+    assert "restored=True fg-after=True" in out
+    assert s.wait_exit() == 0
+
+
+def test_an_editor_that_stops_itself_is_resumed(pty: Pty, tmp_path: Path) -> None:
+    s = start(pty, tmp_path, fake("stop"))
+    out = finish(s)
+    assert "edited title='After stop'" in out
+    assert "restored=True fg-after=True" in out
+
+
+def test_a_background_child_left_in_the_editor_group_is_killed(pty: Pty, tmp_path: Path) -> None:
+    # the path is $1: the editor command gets it as its last argument
+    script = '/bin/sleep 300 & echo $! > "$HOME/sleeper.pid"; printf "T\\n\\nb\\n" > "$1"'
+    s = start(pty, tmp_path, shlex.join(["/bin/sh", "-c", script, "sh"]))
+    out = finish(s)
+    assert "edited title='T'" in out
+    pid = int((tmp_path / "home" / "sleeper.pid").read_text())
+    assert not _alive(pid)
+
+
 @pytest.mark.parametrize(
     ("sig", "name", "code"), [(signal.SIGTERM, "SIGTERM", 143), (signal.SIGHUP, "SIGHUP", 129)]
 )
@@ -266,6 +326,82 @@ def _alive(pid: int) -> bool:
     return stat.rsplit(")", 1)[1].split()[0] != "Z"
 
 
+# --- the wait loop with a fake process -------------------------------------------
+
+
+class FakeProc:
+    """Stands in for the interactive process: ``script(self)`` is its ``wait``."""
+
+    def __init__(self, script: Callable[[FakeProc], bool]) -> None:
+        self.script = script
+        self.returncode: int | None = None
+        self.sent: list[int] = []
+        self.clock = 0.0
+        self.closed_at: float | None = None
+        self.calls = 0
+
+    def wait(self, timeout: float) -> bool:
+        self.clock += timeout
+        self.calls += 1
+        return self.script(self)
+
+    def send_signal(self, sig: int) -> bool:
+        self.sent.append(sig)
+        return True
+
+    def close(self) -> None:
+        if self.closed_at is None:
+            self.closed_at = self.clock
+        if self.returncode is None:
+            self.returncode = -9
+
+
+def run_with_fake(
+    monkeypatch: pytest.MonkeyPatch, base_config: Config, tmp_path: Path, proc: FakeProc
+) -> None:
+    path = tmp_path / "file.md"
+    path.write_text("T\n\nb\n")
+    monkeypatch.setattr(editor_module, "start_interactive", lambda *a, **k: proc)
+    master, slave = os.openpty()
+    tty = Tty(slave)
+    try:
+        run_editor(replace(base_config, editor="x"), path, tty=tty, env={}, grace=5.0)
+    finally:
+        tty.close()
+        os.close(master)
+
+
+def test_a_signal_that_arrives_as_the_editor_exits_is_not_lost(
+    monkeypatch: pytest.MonkeyPatch, base_config: Config, tmp_path: Path
+) -> None:
+    def script(p: FakeProc) -> bool:
+        signal.raise_signal(signal.SIGTERM)
+        p.returncode = 0
+        return True
+
+    with pytest.raises(SignalExit) as caught:
+        run_with_fake(monkeypatch, base_config, tmp_path, FakeProc(script))
+    assert caught.value.code == 143
+
+
+def test_a_second_signal_during_the_grace_kills_the_group_at_once(
+    monkeypatch: pytest.MonkeyPatch, base_config: Config, tmp_path: Path
+) -> None:
+    def script(p: FakeProc) -> bool:
+        if p.calls == 1:
+            signal.raise_signal(signal.SIGTERM)
+        elif p.clock >= 0.2 and len(p.sent) == 1:
+            signal.raise_signal(signal.SIGHUP)
+        return False  # the editor never ends by itself
+
+    proc = FakeProc(script)
+    with pytest.raises(SignalExit) as caught:
+        run_with_fake(monkeypatch, base_config, tmp_path, proc)
+    assert caught.value.code == 143  # the first signal gives the code
+    assert proc.sent == [signal.SIGTERM]
+    assert proc.closed_at is not None and proc.closed_at < 2.0  # not after the 5 second grace
+
+
 # --- the gateway entry point ------------------------------------------------------
 
 
@@ -282,3 +418,66 @@ def test_start_interactive_refuses_bad_arguments_before_starting_anything() -> N
         start_interactive(["no-such-program"], env={"PATH": ""}, tty_fd=0)
     with pytest.raises(InteractiveStartError):
         start_interactive(["/nonexistent/prog"], env={}, tty_fd=0)
+
+
+def test_a_failed_sigcont_after_the_hand_over_takes_the_terminal_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ticket_create import gateway
+
+    real = gateway._signal_group
+    handovers: list[int] = []
+
+    def fake_group(pid: int, sig: int) -> None:
+        if sig == signal.SIGCONT:
+            raise OSError("no")
+        real(pid, sig)
+
+    monkeypatch.setattr(gateway, "_signal_group", fake_group)
+    monkeypatch.setattr(
+        gateway, "_set_foreground_group", lambda _fd, pgid, **_k: handovers.append(pgid)
+    )
+    master, slave = os.openpty()
+    try:
+        with pytest.raises(gateway.InteractiveStartError):
+            gateway.start_interactive(
+                [sys.executable, "-I", "-c", "import time; time.sleep(60)"],
+                env={"PATH": ""},
+                tty_fd=slave,
+            )
+    finally:
+        os.close(master)
+        os.close(slave)
+    assert len(handovers) == 2 and handovers[1] == os.getpgrp()
+
+
+def test_the_foreground_hand_over_works_without_sigtimedwait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ticket_create import gateway
+
+    monkeypatch.delattr(signal, "sigtimedwait", raising=False)
+    master, slave = os.openpty()
+    before = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+    try:
+        gateway._set_foreground_group(slave, os.getpgrp())  # not our terminal: refused, ignored
+        after = signal.pthread_sigmask(signal.SIG_BLOCK, set())
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
+        os.close(master)
+        os.close(slave)
+    assert signal.SIGTTOU not in after
+
+
+# --- the closed set of abort reasons ----------------------------------------------
+
+
+def test_the_abort_reasons_are_the_documented_closed_set() -> None:
+    root = Path(__file__).parent.parent
+    doc = (root / "docs" / "interface.md").read_text()
+    line = next(x for x in doc.splitlines() if x.startswith("Abort reasons"))
+    documented = set(re.findall(r"`(\w+)`", line))
+    assert documented == set(ABORT_REASONS)
+    source = (root / "src" / "ticket_create" / "editor.py").read_text()
+    used = set(re.findall(r'EditorAbort\("(\w+)"', source))
+    assert used == set(ABORT_REASONS)

@@ -662,7 +662,8 @@ class InteractiveProcess:
     the child can read the keyboard and its Ctrl-C reaches it and never the caller.
     Every wait is bounded. Signals go only to the process group this object created, and
     only while its leader is unreaped (so the group id cannot have been recycled). A
-    descendant that leaves the group with ``setsid`` is out of reach.
+    descendant that leaves the group with ``setsid`` is out of reach. A child that
+    stops itself (Ctrl-Z) is continued by :meth:`wait`: there is no shell to resume it.
     """
 
     def __init__(self, proc: subprocess.Popen[bytes], tty_fd: int) -> None:
@@ -694,6 +695,7 @@ class InteractiveProcess:
                 if self.returncode is not None or self._exited():
                     self._take_terminal_back()
                     return True
+                self._resume_if_stopped()
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return False
@@ -713,6 +715,21 @@ class InteractiveProcess:
         self.returncode = status
         _kill_group(self.pid)
         return True
+
+    def _resume_if_stopped(self) -> None:
+        """With the lock held: if the leader stopped itself (Ctrl-Z), continue the group.
+
+        There is no shell to resume it, so a stop would hang the caller and the terminal.
+        Without ``waitid`` (no stop report) the stop goes unnoticed.
+        """
+        if not _HAS_WAITID:
+            return
+        try:
+            stopped = os.waitid(os.P_PID, self.pid, os.WSTOPPED | os.WNOHANG)
+        except ChildProcessError:
+            return
+        if stopped is not None:
+            _signal_group(self.pid, signal.SIGCONT)
 
     def close(self) -> None:
         """Kill the group, reap the leader and hand the terminal back; safe to call twice."""
@@ -782,6 +799,7 @@ def start_interactive(
         _set_foreground_group(tty_fd, proc.pid, strict=True)
         _signal_group(proc.pid, signal.SIGCONT)
     except BaseException as exc:
+        _set_foreground_group(tty_fd, os.getpgrp())  # never leave the terminal with a dead group
         _kill_group(proc.pid)  # the leader is unreaped, so the group id is still ours
         proc.wait()
         if isinstance(exc, OSError):
@@ -794,12 +812,26 @@ def _set_foreground_group(tty_fd: int, pgid: int, *, strict: bool = False) -> No
     """Make ``pgid`` the terminal's foreground group (SIGTTOU blocked: the caller may not be)."""
     old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTTOU})
     try:
-        os.tcsetpgrp(tty_fd, pgid)
-    except OSError:
-        if strict:
-            raise
+        try:
+            os.tcsetpgrp(tty_fd, pgid)
+        except OSError:
+            if strict:
+                raise
+        finally:
+            _drop_pending_sigttou(old)
     finally:
-        if signal.SIGTTOU not in old:
-            # A SIGTTOU that arrived while blocked would stop us at the unblock; drop it.
-            signal.sigtimedwait({signal.SIGTTOU}, 0)
         signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+
+def _drop_pending_sigttou(old_mask: set[signal.Signals] | set[int]) -> None:
+    """Discard a SIGTTOU that arrived while it was blocked (it would stop us at the unblock)."""
+    if signal.SIGTTOU in old_mask:
+        return  # it was blocked before we started: the caller's own business
+    if hasattr(signal, "sigtimedwait"):
+        signal.sigtimedwait({signal.SIGTTOU}, 0)
+    elif signal.SIGTTOU in signal.sigpending() and threading.current_thread() is (
+        threading.main_thread()
+    ):
+        # No sigtimedwait (macOS): ignoring a signal discards it when it is pending.
+        previous = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+        signal.signal(signal.SIGTTOU, signal.SIG_DFL if previous is None else previous)

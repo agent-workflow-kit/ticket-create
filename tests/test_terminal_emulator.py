@@ -172,6 +172,15 @@ def test_alternate_screen_and_mouse_modes_are_tracked() -> None:
     assert emu.unhandled == []
 
 
+def test_the_legacy_mouse_encodings_and_focus_reporting_are_tracked() -> None:
+    emu = Emulator(3, 10)
+    emu.feed("\x1b[?9h\x1b[?1005h\x1b[?1015h\x1b[?1004h")
+    assert emu.mouse_modes == {9, 1005, 1015, 1004}
+    emu.feed("\x1b[?9l\x1b[?1005l\x1b[?1015l\x1b[?1004l")
+    assert emu.mouse_modes == set()
+    assert emu.unhandled == []
+
+
 def test_colours_titles_and_charset_selection_are_swallowed() -> None:
     emu = Emulator(2, 20)
     emu.feed("\x1b[1;31mred\x1b[0m\x1b]0;title\x07\x1b]2;t2\x1b\\\x1b(Bok")

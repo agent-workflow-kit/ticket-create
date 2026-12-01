@@ -9,10 +9,9 @@ the review screen (issues #31 and #32); this module writes only the text it is g
 
 from __future__ import annotations
 
-import fcntl
 import os
+import select
 import signal
-import struct
 import termios
 import threading
 from collections.abc import Iterator
@@ -32,7 +31,9 @@ _PASTE_OFF = "\x1b[?2004l"
 
 RESET_SEQUENCE = (
     "\x1b[?2004l"  # bracketed paste off
-    "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l"  # mouse tracking off
+    "\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l"  # mouse tracking off
+    "\x1b[?1005l\x1b[?1006l\x1b[?1015l"  # mouse encodings off
+    "\x1b[?1004l"  # focus reporting off
     "\x1b[?1049l"  # leave the alternate screen
     "\x1b[?25h"  # show the cursor
     "\x1b[?7h"  # autowrap on
@@ -155,8 +156,27 @@ def _restore(tty: Tty, snapshot: list[Any]) -> None:
         pass
 
 
-def _pending(fd: int) -> int:
-    return struct.unpack("i", fcntl.ioctl(fd, termios.FIONREAD, b"\0\0\0\0"))[0]
+_TRAILING_WAIT = 0.05
+"""Seconds the prompt waits for input typed after the answer line."""
+
+
+def _left_over(fd: int) -> bool:
+    """True when any byte is still waiting after the answer line, a partial line included.
+
+    A partial line sits in the line editor and is invisible in canonical mode, so the
+    terminal goes non-canonical (``VMIN`` and ``VTIME`` 0) to show it. Any trouble reads
+    as input left over, so the answer declines.
+    """
+    try:
+        attrs = termios.tcgetattr(fd)
+        attrs[3] &= ~termios.ICANON
+        attrs[6][termios.VMIN] = 0
+        attrs[6][termios.VTIME] = 0
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        ready, _, _ = select.select([fd], [], [], _TRAILING_WAIT)
+        return bool(ready) and bool(os.read(fd, 4096))
+    except (OSError, termios.error, ValueError):
+        return True
 
 
 def prompt(tty: Tty, question: str) -> bool:
@@ -165,10 +185,11 @@ def prompt(tty: Tty, question: str) -> bool:
     The terminal is put in canonical mode with echo and signal generation, pending input
     is dropped before the question is shown (stale typed-ahead input never answers it) and
     again after the read. Declined: EOF, a partial line, a line over
-    :data:`PROMPT_LINE_CAP` characters, a bracketed paste, input left pending after the
-    line, anything that is not exactly ``y`` or ``yes`` (spaces and tabs around it, any
-    letter case). Ctrl-C raises :class:`SignalExit` (130) after the terminal is restored;
-    the prompt line is always closed with a newline.
+    :data:`PROMPT_LINE_CAP` characters, a bracketed paste, any input left after the line
+    (a second line or a partial one, looked for during 50 ms), a terminal that hangs up,
+    anything that is not exactly ``y`` or ``yes`` (spaces and tabs around it, any letter
+    case). Ctrl-C raises :class:`SignalExit` (130) after the terminal is restored; the
+    prompt line is always closed with a newline.
     """
     fd = tty.fd
     with terminal_session(tty):
@@ -177,22 +198,28 @@ def prompt(tty: Tty, question: str) -> bool:
         attrs[3] |= termios.ICANON | termios.ECHO | termios.ISIG | termios.ECHOE
         termios.tcsetattr(fd, termios.TCSAFLUSH, attrs)  # also drops pending input
         termios.tcflush(fd, termios.TCIFLUSH)
-        tty.write(_PASTE_ON + sanitize(question))
+        try:
+            tty.write(_PASTE_ON + sanitize(question))
+        except OSError:
+            return False
         try:
             data = os.read(fd, 4096)
         except KeyboardInterrupt:
-            tty.write("\n")
+            _close_line(tty)
             raise SignalExit(130, signal.SIGINT) from None
         except SignalExit:  # the caller's handlers (raise_on_signals) got there first
-            tty.write("\n")
+            _close_line(tty)
             raise
         except OSError:
             data = b""
-        extra = _pending(fd)
+        extra = data.endswith(b"\n") and _left_over(fd)
         termios.tcflush(fd, termios.TCIFLUSH)
-        tty.write(_PASTE_OFF)
-        if not data.endswith(b"\n"):  # EOF ended the line: the echo did not close it
-            tty.write("\n")
+        try:
+            tty.write(_PASTE_OFF)
+            if not data.endswith(b"\n") or extra:  # the echo did not close the line
+                tty.write("\n")
+        except OSError:
+            return False
     if extra or not data.endswith(b"\n") or BRACKETED_PASTE_START in data:
         return False
     line = data[:-1].rstrip(b"\r")
@@ -203,3 +230,10 @@ def prompt(tty: Tty, question: str) -> bool:
     except UnicodeDecodeError:
         return False
     return text.strip(" \t").lower() in ("y", "yes")
+
+
+def _close_line(tty: Tty) -> None:
+    try:
+        tty.write("\n")
+    except OSError:
+        pass

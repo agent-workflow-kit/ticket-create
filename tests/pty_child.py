@@ -135,7 +135,10 @@ def mode_exit() -> None:
 
 # --- terminal prompt, restore and editor (issue #30) ----------------------------------
 
-DIRTY_TERMINAL = "\x1b[?2004h\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?25l\x1b[?7l"
+DIRTY_TERMINAL = (
+    "\x1b[?2004h\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?25l\x1b[?7l"
+    "\x1b[?9h\x1b[?1005h\x1b[?1015h\x1b[?1004h"
+)
 
 
 def pending_bytes() -> int:
@@ -162,6 +165,9 @@ def mode_tc_prompt() -> None:
 
     flags = set(sys.argv[2:])
     tty = open_tty()
+    question = "Create? [y/N] "
+    if "wide" in flags:  # a question exactly as wide as the terminal
+        question = "Q" * os.get_terminal_size(tty.fd).columns
     if "raw" in flags:  # no canonical mode, no echo, no signal keys; output stays cooked
         attrs = termios.tcgetattr(tty.fd)
         attrs[3] &= ~(termios.ICANON | termios.ECHO | termios.ISIG)
@@ -173,7 +179,7 @@ def mode_tc_prompt() -> None:
     code = 0
     try:
         with raise_on_signals():
-            accepted = prompt(tty, "Create? [y/N] ")
+            accepted = prompt(tty, question)
         out(f"accepted={accepted}\n")
         out(f"pending-after={pending_bytes()}\n")
     except SignalExit as exc:
@@ -266,8 +272,10 @@ def mode_editor() -> None:
             f"file={mode} dir={dmode} cred={'TC_SECRET' in os.environ} "
             f"keep={'TC_KEEP' in os.environ} fg={fg} own={own} tty={os.isatty(0)}"
         )
+        with open(path, encoding="utf-8") as f:
+            initial = f.read().replace("\n", "|")
         with open(path, "w", encoding="utf-8") as f:
-            f.write("Inspected\n\n" + body + "\n")
+            f.write("Inspected\n\n" + f"init={initial} " + body + "\n")
     elif how == "exit":
         sys.exit(int(arg))
     elif how == "die":
@@ -334,6 +342,13 @@ def mode_editor() -> None:
         out(f"editing pid={os.getpid()}\n")
         while True:
             signal.pause()
+    elif how == "sigint-disp":
+        out(f"sigint-ignored={signal.getsignal(signal.SIGINT) is signal.SIG_IGN}\n")
+        sys.stdin.readline()
+    elif how == "stop":  # Ctrl-Z in an editor: the whole group stops until a SIGCONT
+        signal.raise_signal(signal.SIGTSTP)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("After stop\n\nbody\n")
     elif how == "hold-stubborn":
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, signal.SIG_IGN)

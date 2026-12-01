@@ -6,6 +6,8 @@ modes ``tc-*``); the child prints what it saw and the test waits on the screen.
 
 from __future__ import annotations
 
+import errno
+import os
 import signal
 import sys
 from collections.abc import Callable
@@ -14,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from ticket_create import gateway
+from ticket_create.terminal import Tty, prompt
 
 from .pty_session import BACKSPACE, ENTER, PtySession, base_env
 
@@ -28,7 +31,7 @@ def child(mode: str, *args: str) -> list[str]:
 
 def prompt_session(pty: Pty, *flags: str, rows: int = 24, cols: int = 80) -> PtySession:
     s = pty(child("tc-prompt", *flags), rows=rows, cols=cols)
-    s.wait_for(PROMPT)
+    s.wait_for("Q" * cols if "wide" in flags else PROMPT)
     return s
 
 
@@ -130,9 +133,10 @@ def test_prompt_declines_a_paste_that_carries_its_own_newline(pty: Pty) -> None:
     assert "accepted=False" in s.screen
 
 
-def test_prompt_declines_extra_pending_input_and_drops_it(pty: Pty) -> None:
+@pytest.mark.parametrize("typed", ["y\nextra\n", "y\nn\n", "y\nfoo", "yes\nx"])
+def test_prompt_declines_extra_pending_input_and_drops_it(pty: Pty, typed: str) -> None:
     s = prompt_session(pty)
-    s.send("y\nextra\n")
+    s.send(typed)
     s.wait_for("restored=")
     assert "accepted=False" in s.screen
     assert "pending-after=0" in s.screen
@@ -158,6 +162,33 @@ def test_prompt_forces_canonical_mode_echo_and_signals_and_restores_them(pty: Pt
     s.wait_for("restored=")
     assert "accepted=True" in s.screen
     assert "restored=True" in s.screen  # the raw mode it arrived in is back
+
+
+class HangUpTty(Tty):
+    """A terminal whose answer arrives with the question and whose later writes fail (EIO)."""
+
+    def __init__(self, fd: int, master: int, answer: bytes) -> None:
+        super().__init__(fd)
+        self._master = master
+        self._answer = answer
+        self.writes = 0
+
+    def write(self, text: str) -> None:
+        self.writes += 1
+        if self.writes > 1:
+            raise OSError(errno.EIO, "hung up")
+        super().write(text)
+        os.write(self._master, self._answer)  # typed after the question is shown
+
+
+def test_prompt_declines_when_the_terminal_hangs_up_after_the_answer() -> None:
+    master, slave = os.openpty()
+    tty = HangUpTty(slave, master, b"y\n")
+    try:
+        assert prompt(tty, "Create? [y/N] ") is False
+    finally:
+        tty.close()
+        os.close(master)
 
 
 # --- the prompt: signals ----------------------------------------------------------
@@ -187,10 +218,18 @@ def test_a_signal_at_the_prompt_exits_with_its_code_and_restores(
     assert s.wait_exit() == code
 
 
-@pytest.mark.parametrize("outcome", ["y", "n", "eof", "ctrl-c"])
 @pytest.mark.parametrize(("rows", "cols"), [(24, 80), (10, 40)])
+@pytest.mark.parametrize(
+    ("outcome", "echo", "result"),
+    [
+        ("y", "y", "accepted=True"),
+        ("n", "n", "accepted=False"),
+        ("eof", "", "accepted=False"),
+        ("ctrl-c", "^C", "signal-exit 130"),
+    ],
+)
 def test_the_prompt_line_is_closed_whatever_the_answer(
-    pty: Pty, outcome: str, rows: int, cols: int
+    pty: Pty, outcome: str, echo: str, result: str, rows: int, cols: int
 ) -> None:
     s = prompt_session(pty, rows=rows, cols=cols)
     if outcome == "eof":
@@ -200,8 +239,22 @@ def test_the_prompt_line_is_closed_whatever_the_answer(
     else:
         s.line(outcome)
     s.wait_for("restored=")
-    result = [line for line in s.lines if line.startswith(("accepted=", "signal-exit"))]
-    assert len(result) == 1  # the child's report starts on a row of its own, not after the prompt
+    lines = [line for line in s.lines if line]  # the screen is padded with empty rows
+    assert lines[0] == "booted"
+    assert lines[1] == f"{PROMPT} {echo}".rstrip()  # the answer stays on the question's row
+    assert lines[2] == result  # the child's report starts on a row of its own
+    assert lines[-1] == "restored=True"
+
+
+@pytest.mark.parametrize(("rows", "cols"), [(24, 80), (10, 40)])
+def test_a_question_as_wide_as_the_terminal_still_closes_its_line(
+    pty: Pty, rows: int, cols: int
+) -> None:
+    s = prompt_session(pty, "wide", rows=rows, cols=cols)
+    s.line("y")
+    s.wait_for("restored=")
+    assert s.lines[:3] == ["booted", "Q" * cols, "y"]  # the echo wraps; nothing is lost
+    assert s.lines[3] == "accepted=True"
 
 
 # --- the terminal session ---------------------------------------------------------

@@ -16,15 +16,17 @@ import shutil
 import signal
 import tempfile
 import threading
+import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
+from typing import NoReturn
 
 from . import artifact
 from .config import Config, scrub_credential_env
-from .gateway import InteractiveStartError, start_interactive
+from .gateway import InteractiveProcess, InteractiveStartError, start_interactive
 from .sanitize import sanitize
 from .slot import MAX_BODY_CHARS, bad_text
 from .terminal import SignalExit, Tty, terminal_session
@@ -33,6 +35,21 @@ DEFAULT_GRACE = 5.0
 """Seconds an editor gets to end after a forwarded SIGTERM or SIGHUP before SIGKILL."""
 _POLL = 0.05
 _SIGNAL_CODES = {signal.SIGHUP: 129, signal.SIGTERM: 143}
+
+
+ABORT_REASONS = frozenset(
+    {
+        "editor_command_invalid",
+        "editor_not_started",
+        "editor_failed",
+        "editor_signaled",
+        "file_unusable",
+        "empty",
+        "title_invalid",
+        "body_invalid",
+    }
+)
+"""The closed set of :attr:`EditorAbort.reason` values (interface: Editor)."""
 
 
 class EditorCommandError(ValueError):
@@ -81,8 +98,8 @@ def parse(text: str, title_chars: int) -> Edited | EditorAbort:
     if not text.strip():
         return EditorAbort("empty", "the edited file is empty")
     first, _, rest = text.replace("\r\n", "\n").partition("\n")
-    title = first.strip()
-    if not title or len(title) > title_chars or bad_text(title, "", title_chars + len(first)):
+    title = first.strip(" ")  # only ASCII spaces are trimmed; tabs and other spaces abort
+    if not title or bad_text(title, "", title_chars):
         return EditorAbort("title_invalid", "the first line is not a valid title")
     body = rest[1:] if rest.startswith("\n") else rest
     if bad_text(body, "\n\t", MAX_BODY_CHARS):
@@ -95,7 +112,10 @@ def _forwarded_signals() -> Iterator[list[int]]:
     """Collect SIGHUP and SIGTERM for forwarding to the editor and ignore SIGINT.
 
     The editor owns the terminal, so a Ctrl-C reaches it and not us; a SIGINT sent to us
-    is ignored (interface: Signals). The previous handlers come back on exit.
+    is ignored (interface: Signals). The ignore is a no-op Python handler, not ``SIG_IGN``:
+    ``SIG_IGN`` survives an exec and would make an editor with no handler of its own deaf
+    to Ctrl-C, while a Python handler is reset to the default across the exec. The
+    previous handlers come back on exit.
     """
     pending: list[int] = []
     if threading.current_thread() is not threading.main_thread():
@@ -105,8 +125,11 @@ def _forwarded_signals() -> Iterator[list[int]]:
     def note(signum: int, _frame: FrameType | None) -> None:
         pending.append(signum)
 
+    def ignore(_signum: int, _frame: FrameType | None) -> None:
+        pass
+
     previous = {
-        signal.SIGINT: signal.signal(signal.SIGINT, signal.SIG_IGN),
+        signal.SIGINT: signal.signal(signal.SIGINT, ignore),
         signal.SIGHUP: signal.signal(signal.SIGHUP, note),
         signal.SIGTERM: signal.signal(signal.SIGTERM, note),
     }
@@ -115,6 +138,23 @@ def _forwarded_signals() -> Iterator[list[int]]:
     finally:
         for sig, old in previous.items():
             signal.signal(sig, old)
+
+
+def _end_for_signal(proc: InteractiveProcess, pending: list[int], grace: float) -> NoReturn:
+    """Forward the first signal, give the editor ``grace`` seconds, then raise the signal exit.
+
+    A second signal while the editor is still running ends the wait at once (the group is
+    killed); the exit code stays the one of the first signal.
+    """
+    first = pending[0]
+    seen = len(pending)
+    proc.send_signal(first)
+    deadline = time.monotonic() + grace
+    while not proc.wait(_POLL):
+        if len(pending) > seen or time.monotonic() >= deadline:
+            proc.close()
+            break
+    raise SignalExit(_SIGNAL_CODES[signal.Signals(first)], first)
 
 
 def run_editor(
@@ -131,7 +171,8 @@ def run_editor(
     ``credential_env`` and its own process group as the terminal's foreground group. The
     terminal is restored afterwards on every exit. A SIGTERM or SIGHUP sent to us while it
     runs is forwarded to the editor (SIGKILL after ``grace`` seconds), the terminal is
-    restored and :class:`SignalExit` (143 or 129) is raised; SIGINT is ignored.
+    restored and :class:`SignalExit` (143 or 129) is raised, also when the editor ended
+    first; a second signal during the grace kills the group at once; SIGINT is ignored.
     """
     source = os.environ if env is None else env
     try:
@@ -145,13 +186,12 @@ def run_editor(
         except InteractiveStartError as exc:
             return EditorAbort("editor_not_started", sanitize(str(exc)))
         try:
-            while not proc.wait(_POLL):
-                if pending:
-                    sig = pending[0]
-                    proc.send_signal(sig)
-                    if not proc.wait(grace):
-                        proc.close()
-                    raise SignalExit(_SIGNAL_CODES[signal.Signals(sig)], sig)
+            while True:
+                exited = proc.wait(_POLL)
+                if pending:  # also when the editor ended first: a signal is never lost
+                    _end_for_signal(proc, pending, grace)
+                if exited:
+                    break
         finally:
             proc.close()
     code = proc.returncode
