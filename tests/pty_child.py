@@ -407,6 +407,79 @@ def mode_rv_size() -> None:
     sys.stdin.readline()
 
 
+def mode_rv_viewer() -> None:
+    """A stand-in for the review loop (issue #35) that drives the viewer API (issue #33).
+
+    Draws the screen from a JSON spec, reads one command line (``y`` accept, ``v`` viewer, ``e``
+    and ``o`` clear the seen set, ``w`` the viewer on a layout built for 24x80 whatever the
+    terminal is, anything else cancels) and logs what happened to the file ``log``. The answer
+    is checked against the size before it counts, as the interface says.
+    """
+    import json
+    import termios
+
+    from ticket_create.review import Item, allocate_rows, render_screen
+    from ticket_create.terminal import SignalExit, open_tty, raise_on_signals, window_size
+    from ticket_create.viewer import Seen, may_accept, size_guard, view_cut
+
+    with open(sys.argv[2], encoding="utf-8") as f:
+        spec = json.load(f)
+
+    def log(text: str) -> None:
+        with open(spec["log"], "a", encoding="utf-8") as fh:
+            fh.write(text + "\n")
+
+    tty = open_tty()
+    attrs = termios.tcgetattr(tty.fd)
+    attrs[3] &= ~termios.ECHO  # a state the viewer changes and must put back
+    termios.tcsetattr(tty.fd, termios.TCSANOW, attrs)
+    snapshot = termios.tcgetattr(tty.fd)
+    items = [Item(label, text) for label, text in spec["items"]]
+    seen = Seen()
+    last: tuple[int, int] | None = None
+    try:
+        with raise_on_signals():
+            while True:
+                rows, cols = window_size(tty)
+                size_guard(last, (rows, cols), seen)  # a resize since the last draw clears seen
+                last = (rows, cols)
+
+                def closed(k: int) -> str:
+                    return f"{k} item(s) are cut. v shows them in full, e edits: " if k else "Ok? "
+
+                drawn = render_screen(tty, items, spec["facts"], closed, rows=rows, cols=cols)
+                out(drawn.prompt)  # the caller of render_screen writes the closed line
+                log(f"drawn {rows}x{cols} cut={drawn.cut}")
+                answer = sys.stdin.readline().strip()
+                if not size_guard(last, window_size(tty), seen):
+                    log("stale")  # the answer is dropped and the screen is drawn again
+                    continue
+                if answer == "y":
+                    if drawn.answers is None and may_accept(drawn.layout, seen):
+                        log("accepted")
+                        return
+                    log("refused")
+                elif answer in ("v", "w"):
+                    layout = drawn.layout
+                    if answer == "w":
+                        layout = allocate_rows(items, 24, 80, fact_rows=3, prompt_rows=1)
+                    end = view_cut(tty, layout, seen, rows=rows, cols=cols)
+                    log(f"view {end} seen={len(seen)}")
+                    if termios.tcgetattr(tty.fd) == snapshot:
+                        log("termios-restored")
+                elif answer in ("e", "o"):
+                    seen.clear()
+                    log("cleared")
+                else:
+                    log("cancelled")
+                    return
+    except SignalExit as exc:
+        log(f"signal-exit {exc.code}")
+        if termios.tcgetattr(tty.fd) == snapshot:
+            log("termios-restored")
+        sys.exit(exc.code)
+
+
 MODES = {
     "size": mode_size,
     "lines": mode_lines,
@@ -425,6 +498,7 @@ MODES = {
     "editor": mode_editor,
     "rv-screen": mode_rv_screen,
     "rv-size": mode_rv_size,
+    "rv-viewer": mode_rv_viewer,
 }
 
 if __name__ == "__main__":
