@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from ticket_create import artifact as artifact_mod
 from ticket_create import drafts, gateway, outcomes, session, state, transitions
 from ticket_create.drafts import ArtifactRef, Failure, Seed
 from ticket_create.errors import CliError
@@ -118,17 +119,30 @@ def done_run(path: Path, **over: Any) -> Run:
 class Teardowns:
     """A recording double of the gateway's ``run`` for ``agent-spawn teardown``."""
 
-    def __init__(self, returncode: int | None = 0, timed_out: bool = False) -> None:
+    def __init__(
+        self,
+        returncode: int | None = 0,
+        timed_out: bool = False,
+        stdout: str = "{}",
+        not_found: bool = False,
+    ) -> None:
         self.calls: list[tuple[str, ...]] = []
         self.returncode = returncode
         self.timed_out = timed_out
+        self.stdout = stdout
+        self.not_found = not_found
 
     def __call__(self, argv: list[str], **kw: Any) -> gateway.GatewayResult:
         self.calls.append(tuple(argv))
         assert set(kw) <= {"env", "timeout", "max_output"}
         assert kw["env"] == {}
         return gateway.GatewayResult(
-            tuple(argv), self.returncode, "{}", "", timed_out=self.timed_out
+            tuple(argv),
+            self.returncode,
+            self.stdout,
+            "",
+            timed_out=self.timed_out,
+            not_found=self.not_found,
         )
 
     def spawn(self) -> AgentSpawn:
@@ -236,6 +250,26 @@ def test_row_done_with_an_implicit_report_is_implicit_done_exit_22(
     assert got.failure == Failure("implicit_done", "done")
     assert not got.read_artifact
     assert got.error_code == "artifact_missing"
+
+
+@pytest.mark.parametrize("headless", [True, False])
+def test_an_implicit_done_without_an_artifact_is_implicit_done_not_artifact_missing(
+    headless: bool,
+) -> None:
+    report = AgentReport("done", True, None, None, None)
+    got = outcomes.classify(launched(run_of("done", report=report)), headless=headless)
+    assert (got.action, got.status, got.exit_code) == ("fail", "failed", 22)
+    assert got.failure == Failure("implicit_done", "done")
+
+
+def test_the_implicit_done_row_says_the_session_did_not_report(tmp_path: Path) -> None:
+    for run in (
+        done_run(write_artifact(tmp_path), implicit=True),
+        run_of("done", report=AgentReport("done", True, None, None, None)),
+    ):
+        err = outcomes.classify(launched(run), headless=True).error()
+        assert err is not None and err.message == "the session did not report"
+        assert (err.code, err.reason) == ("artifact_missing", "artifact_missing")
 
 
 def test_row_done_whose_report_status_is_not_done_is_invalid(tmp_path: Path) -> None:
@@ -637,19 +671,42 @@ def test_the_row_of_another_run_is_a_lost_race_and_nothing_is_written(
     assert row(store) == before
 
 
-def test_a_lease_check_that_fails_writes_nothing(store: Store, tmp_path: Path) -> None:
-    new_draft(store)
+class Gone(Exception):
+    pass
+
+
+def lost_lease(conn: sqlite3.Connection) -> None:
+    raise Gone
+
+
+@pytest.mark.parametrize("transition", ["T2", "T3", "T4", "T5", "T6"])
+def test_a_lease_check_that_fails_writes_nothing_and_tears_nothing_down(
+    store: Store, tmp_path: Path, transition: str
+) -> None:
+    """Every transition call checks the lease; a lost lease also means zero teardown calls."""
+    if transition == "T4":
+        stored(store)
+    else:
+        new_draft(store)
     before = row(store)
-
-    class Gone(Exception):
-        pass
-
-    def check(conn: sqlite3.Connection) -> None:
-        raise Gone
-
+    td = Teardowns()
+    err = LaunchError("lower_failed", "x", no_run=True, agent_id="ag-zzzzzzzz")
     with pytest.raises(Gone):
-        settle(store, launched(done_run(write_artifact(tmp_path))), check_lease=check)
+        if transition == "T3":
+            outcomes.record_launch(
+                store.conn, DRAFT, run_token=OTHER_TOKEN, headless=True, check_lease=lost_lease
+            )
+        elif transition == "T5":
+            result = launched(done_run(write_artifact(tmp_path)))
+            settle(store, result, check_lease=lost_lease, spawn=td.spawn())
+        elif transition == "T6":
+            settle(store, launched(run_of("killed")), check_lease=lost_lease, spawn=td.spawn())
+        else:
+            settle(
+                store, err, check_lease=lost_lease, spawn=td.spawn(), new_draft=transition == "T2"
+            )
     assert row(store) == before and not store.conn.in_transaction
+    assert td.calls == []
 
 
 def test_an_implicit_done_fails_the_draft_and_parks_the_agent(store: Store, tmp_path: Path) -> None:
@@ -973,3 +1030,195 @@ def test_the_stored_failure_of_every_outcome_is_accepted_by_the_data_layer(
         assert got.failure is not None
         drafts._failure_to_json(got.failure)
     assert re.fullmatch(r"[0-9a-f]{32}", TOKEN)
+
+
+# --- review round 1 ----
+
+
+def test_the_pre_run_error_text_and_details_reach_the_cli_error() -> None:
+    lower = {"code": "refused", "message": "no"}
+    details = {"hook": "pre-launch", "lower_error": lower}
+    err = LaunchError("vetoed", "a hook vetoed it", no_run=True, details=details)
+    got = outcomes.classify(err, headless=True).error()
+    assert got is not None and (got.code, got.exit_code) == ("vetoed", 11)
+    assert got.message == "a hook vetoed it"
+    assert got.details == {"hook": "pre-launch", "lower_error": lower}
+
+
+def test_an_orphan_error_keeps_its_message_and_details() -> None:
+    err = LaunchError(
+        "lower_failed", "agent-spawn ended", no_run=False, details={"tool": "agent-spawn"}
+    )
+    got = outcomes.classify(err, headless=True).error()
+    assert got is not None and got.message == "agent-spawn ended"
+    assert got.details == {"tool": "agent-spawn"}
+
+
+def test_the_details_of_an_outcome_are_not_shared_with_the_launch_error() -> None:
+    err = LaunchError("lower_failed", "m", no_run=True, details={"tool": "agent-spawn"})
+    got = outcomes.classify(err, headless=True)
+    err.details["tool"] = "termctl"
+    assert got.details == {"tool": "agent-spawn"}
+
+
+def test_a_continued_draft_never_tears_down_the_agent_it_resumes(store: Store) -> None:
+    stored(store, agent_id=AGENT)
+    before = row(store)
+    td = Teardowns()
+    err = LaunchError("lower_failed", "x", no_run=True, agent_id=AGENT)
+    got = settle(store, err, new_draft=False, spawn=td.spawn())
+    assert td.calls == [] and got.warnings == ()
+    assert row(store) == before
+
+
+def test_a_continued_draft_tears_down_an_agent_this_launch_created(store: Store) -> None:
+    stored(store, agent_id=AGENT)
+    td = Teardowns()
+    err = LaunchError("lower_failed", "x", no_run=True, agent_id="ag-zzzzzzzz")
+    got = settle(store, err, new_draft=False, spawn=td.spawn())
+    assert [c[:3] for c in td.calls] == [("agent-spawn", "teardown", "ag-zzzzzzzz")]
+    assert got.warnings == ()
+
+
+def test_a_new_draft_tears_down_whatever_agent_the_launch_made(store: Store) -> None:
+    new_draft(store)
+    td = Teardowns()
+    settle(store, LaunchError("vetoed", "x", no_run=True, agent_id=AGENT), spawn=td.spawn())
+    assert [c[:3] for c in td.calls] == [("agent-spawn", "teardown", AGENT)]
+
+
+TORN_DOWN = json.dumps({"error": {"code": "not_found", "details": {"status": "torn_down"}}})
+
+
+def test_teardown_of_an_agent_that_is_already_torn_down_is_done() -> None:
+    td = Teardowns(returncode=10, stdout=TORN_DOWN)
+    assert outcomes.teardown(td.spawn(), AGENT) is True
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "{}",
+        "",
+        "not json",
+        "[1]",
+        '{"error": null}',
+        '{"error": {"details": null}}',
+        '{"error": {"details": {"status": "session_missing"}}}',
+        '{"error": {"details": {"status": ["torn_down"]}}}',
+        '{"error": {"details": {"status": "torn_down"}}',
+    ],
+)
+def test_teardown_exit_10_without_torn_down_is_a_failure(stdout: str) -> None:
+    assert outcomes.teardown(Teardowns(returncode=10, stdout=stdout).spawn(), AGENT) is False
+
+
+@pytest.mark.parametrize("code", [1, 12, 20])
+def test_only_exit_10_counts_a_torn_down_envelope_as_done(code: int) -> None:
+    assert outcomes.teardown(Teardowns(returncode=code, stdout=TORN_DOWN).spawn(), AGENT) is False
+
+
+def test_a_new_draft_is_deleted_when_the_agent_was_already_torn_down(store: Store) -> None:
+    new_draft(store)
+    td = Teardowns(returncode=10, stdout=TORN_DOWN)
+    got = settle(store, LaunchError("vetoed", "x", no_run=True, agent_id=AGENT), spawn=td.spawn())
+    assert drafts.get_draft(store.conn, DRAFT) is None and got.warnings == ()
+
+
+def test_a_stored_artifact_with_an_already_torn_down_agent_has_no_warning(
+    store: Store, tmp_path: Path
+) -> None:
+    new_draft(store)
+    td = Teardowns(returncode=10, stdout=TORN_DOWN)
+    got = settle(store, launched(done_run(write_artifact(tmp_path))), spawn=td.spawn())
+    assert got.warnings == () and row(store).status == "ready"
+
+
+@pytest.mark.parametrize("bad", [dict(timed_out=True), dict(not_found=True)])
+def test_a_teardown_that_exits_0_but_timed_out_or_was_not_found_is_a_failure(
+    bad: dict[str, Any],
+) -> None:
+    assert outcomes.teardown(Teardowns(returncode=0, **bad).spawn(), AGENT) is False
+
+
+def test_read_content_gives_run_token_only_for_a_string_that_differs(tmp_path: Path) -> None:
+    assert failure_of(read(write_artifact(tmp_path, run_token=OTHER_TOKEN))).detail == "run_token"
+    doc = artifact_doc()
+    del doc["run_token"]
+    assert failure_of(read(write_artifact(tmp_path, json.dumps(doc)))).detail == "schema"
+    for token in (7, None, ["x"]):
+        assert failure_of(read(write_artifact(tmp_path, run_token=token))).detail == "schema"
+
+
+def test_a_bad_title_with_a_wrong_token_is_still_a_run_token_failure(tmp_path: Path) -> None:
+    got = read(write_artifact(tmp_path, title="", run_token=OTHER_TOKEN))
+    assert failure_of(got).detail == "run_token"
+
+
+def test_a_run_token_mismatch_on_the_fail_row_is_a_lost_race_and_nothing_is_written(
+    store: Store,
+) -> None:
+    new_draft(store, token=OTHER_TOKEN)
+    before = row(store)
+    with pytest.raises(LostRace):
+        settle(store, launched(run_of("killed")))
+    assert row(store) == before and not store.conn.in_transaction
+
+
+def test_a_reader_that_raises_hostile_text_gives_a_closed_failure_without_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*args: Any, **kw: Any) -> Any:
+        raise RuntimeError(HOSTILE)
+
+    monkeypatch.setattr(artifact_mod, "read_artifact", boom)
+    got = read(write_artifact(tmp_path))
+    assert isinstance(got, Outcome) and got.text is None
+    assert failure_of(got).detail == "frozen_file"
+    assert HOSTILE not in repr(got) and "secret" not in repr(got)
+
+
+def table_rows() -> list[list[str]]:
+    section = INTERFACE.split("## Session outcomes", 1)[1].split("\n## ", 1)[0]
+    lines = [ln for ln in section.splitlines() if ln.startswith("| ") and "---" not in ln][1:]
+    return [[cell.strip() for cell in ln.strip("|").split("|")] for ln in lines]
+
+
+def drift_result(index: int, tmp_path: Path) -> tuple[Launched, bool, int | None]:
+    """The launch result and mode of table row ``index``, and the exit the row names (None when
+    the row says "the same code")."""
+    report = AgentReport("blocked", False, None, "why", None)
+    cases: list[tuple[Launched, bool]] = [
+        (launched(done_run(write_artifact(tmp_path))), True),
+        (launched(run_of("done", report=None)), True),
+        (launched(run_of("done", report=AgentReport("done", True, None, None, None))), True),
+        (launched(run_of("exited-unreported")), False),
+        (launched(run_of("exited-unreported", first_working_at=None)), False),
+        (launched(run_of("exited-unreported")), True),
+        (launched(run_of("blocked", report=report)), False),
+        (launched(run_of("killed")), True),
+    ]
+    result, headless = cases[index]
+    return result, headless, None if index == 7 else int(table_rows()[index][3])
+
+
+@pytest.mark.parametrize("index", range(8))
+def test_each_row_of_the_interface_table_matches_what_settle_does(
+    store: Store, tmp_path: Path, index: int
+) -> None:
+    cells = table_rows()[index]
+    result, headless, exit_code = drift_result(index, tmp_path)
+    new_draft(store)
+    td = Teardowns()
+    got = settle(store, result, headless=headless, spawn=td.spawn())
+    status = re.match(r"`(\w+)`", cells[1])
+    assert status is not None and row(store).status == status.group(1)
+    assert got.outcome.exit_code == (exit_code if exit_code is not None else result.run.exit_code)
+    if cells[2] == "torn down":
+        assert [c[:3] for c in td.calls] == [("agent-spawn", "teardown", AGENT)]
+    else:
+        assert cells[2] == "parked" and td.calls == [] and row(store).agent_id == AGENT
+    code = re.search(r"failure\.code: (\w+)", cells[1]) or re.search(r"\(`(\w+)`\)", cells[1])
+    if code is not None:
+        failure = row(store).failure
+        assert failure is not None and failure.code == code.group(1)

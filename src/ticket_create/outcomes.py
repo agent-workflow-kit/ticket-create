@@ -27,11 +27,12 @@ omitted, and numbers in ``fields`` are stored as their canonical decimal text
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sqlite3
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any, Final, Literal
 
@@ -89,15 +90,22 @@ class Outcome:
     hint: str | None = None
     text: str | None = None
     agent_id: str | None = None
+    message: str | None = None
+    details: Mapping[str, Any] | None = None
 
     def error(self) -> CliError | None:
         """The error the command exits with, or ``None`` for a stored artifact."""
         if self.error_code is None:
             return None
-        message = self.text or _MESSAGES.get(self.error_code, "the draft session did not finish")
-        return CliError(self.error_code, message, reason=self.reason)
+        message = (
+            self.message
+            or self.text
+            or _MESSAGES.get(self.error_code, "the draft session did not finish")
+        )
+        return CliError(self.error_code, message, reason=self.reason, details=self.details)
 
 
+_IMPLICIT_MESSAGE: Final = "the session did not report"
 _MESSAGES: Final = {
     "artifact_missing": "the session did not leave a draft; continue with draft --continue",
     "artifact_invalid": "the session's draft is not valid; continue with draft --continue",
@@ -138,13 +146,13 @@ def _artifact_failure(code: str, detail: str | None, message: str | None = None)
 
 def _classify_done(run: Run) -> Outcome:
     report = run.report
-    if report is None or report.artifact is None:
-        return _artifact_failure("artifact_missing", "frozen_file")
-    if report.implicit:
+    if report is not None and report.implicit:
         return Outcome(
             "fail", "failed", 22, "artifact_missing", "artifact_missing",
-            Failure("implicit_done", "done"),
+            Failure("implicit_done", "done"), message=_IMPLICIT_MESSAGE,
         )  # fmt: skip
+    if report is None or report.artifact is None:
+        return _artifact_failure("artifact_missing", "frozen_file")
     if report.status != "done":
         return _artifact_failure("artifact_invalid", "frozen_file")
     return Outcome("store", "ready", 0, read_artifact=True, teardown=True)
@@ -156,11 +164,11 @@ def classify(result: Launched | LaunchError, *, headless: bool) -> Outcome:
         if result.no_run:
             return Outcome(
                 "pre_run", "deleted", result.exit_code, result.code, result.reason,
-                agent_id=result.agent_id,
+                agent_id=result.agent_id, message=result.message, details=dict(result.details),
             )  # fmt: skip
         return Outcome(
             "orphan", "drafting", result.exit_code, result.code, result.reason,
-            agent_id=result.agent_id,
+            agent_id=result.agent_id, message=result.message, details=dict(result.details),
         )  # fmt: skip
     run = result.run
     name = run.outcome
@@ -195,10 +203,7 @@ def classify(result: Launched | LaunchError, *, headless: bool) -> Outcome:
 
 
 def _with_agent(out: Outcome, agent_id: str) -> Outcome:
-    return Outcome(
-        out.action, out.status, out.exit_code, out.error_code, out.reason, out.failure,
-        out.read_artifact, out.teardown, out.hint, out.text, agent_id,
-    )  # fmt: skip
+    return replace(out, agent_id=agent_id)
 
 
 # --- the artifact -------------------------------------------------------------------------
@@ -235,6 +240,11 @@ def read_content(
 
     Returns the content to store, or the failing ``Outcome`` (exit 22, a closed failure). Never
     raises for a bad file. ``cap`` is ``limits.artifact_bytes``.
+
+    The artifact controls its own ``run_token``: a failure with detail ``run_token`` means only
+    "a string token that differs" (a missing or non-string one is ``schema``). Adoption (#29)
+    must decide from this result BEFORE any :func:`settle`, because ``settle`` writes whatever
+    failure it is given (T6 ``artifact_invalid``) permanently.
     """
     try:
         return _read_content(run, draft_id, run_token, cap, title_chars)
@@ -271,8 +281,20 @@ def _read_content(
 # --- teardown -----------------------------------------------------------------------------
 
 
+def _already_torn_down(stdout: str) -> bool:
+    """True for agent-spawn's error envelope of a torn-down agent (``details.status``)."""
+    try:
+        doc = json.loads(stdout)
+    except ValueError:
+        return False
+    error = doc.get("error") if isinstance(doc, dict) else None
+    details = error.get("details") if isinstance(error, dict) else None
+    return isinstance(details, dict) and details.get("status") == "torn_down"
+
+
 def teardown(spawn: AgentSpawn, agent_id: str, *, actor: str | None = None) -> bool:
-    """``agent-spawn teardown AGENT_ID``; true only for exit 0. Never raises for a failure."""
+    """``agent-spawn teardown AGENT_ID``; true for exit 0, and for exit 10 with
+    ``details.status: torn_down`` (the agent is already gone). Never raises for a failure."""
     if not re.fullmatch(drafts.AGENT_ID_RE, agent_id):
         return False
     argv = [spawn.program, "teardown", agent_id]
@@ -281,9 +303,13 @@ def teardown(spawn: AgentSpawn, agent_id: str, *, actor: str | None = None) -> b
     argv.append("--json")
     try:
         done = spawn.run(argv, env=spawn.env, timeout=TEARDOWN_TIMEOUT, max_output=TEARDOWN_OUTPUT)
+        if done.timed_out or done.not_found:
+            return False
+        if done.returncode == 0:
+            return True
+        return done.returncode == 10 and _already_torn_down(done.stdout)
     except Exception:
         return False
-    return bool(done.returncode == 0 and not done.timed_out and not done.not_found)
 
 
 # --- applying the table -------------------------------------------------------------------
@@ -325,7 +351,9 @@ def settle(
     ``spawn`` tears the agent down after a stored artifact (a failure is the warning
     ``teardown_failed``) and tears down the record of a refused launch; without one a refused
     launch's row is kept so that ``discard`` can retry. The transition's own transaction is the
-    only database write; the teardown runs after it commits.
+    only database write; the teardown runs after it commits. The result is applied as read:
+    an adopter that must tell a stale run from a bad artifact calls :func:`read_content` first
+    and settles only afterwards, because a ``run_token`` failure written here is permanent.
     """
     outcome = classify(result, headless=headless)
     content: transitions.ArtifactContent | None = None
@@ -391,8 +419,18 @@ def _pre_run(
     actor: str | None,
     warnings: list[str],
 ) -> transitions.Applied:
-    """The pre-run error rule: tear down the record the launch made, then T2 or T4."""
+    """The pre-run error rule: tear down the record the launch made, then T2 or T4.
+
+    The lease is checked first, so a lost lease means no teardown at all. A continued draft's
+    own agent (the one a resume would have used) is never torn down here: only an agent id the
+    draft row does not hold is a record this launch made.
+    """
+    check_lease(conn)
     agent_id = outcome.agent_id
+    if not new_draft:
+        row = drafts.get_draft(conn, draft_id)
+        if row is not None and agent_id == row.agent_id:
+            agent_id = None
     torn = True
     if agent_id is not None:
         torn = spawn is not None and teardown(spawn, agent_id, actor=actor)
