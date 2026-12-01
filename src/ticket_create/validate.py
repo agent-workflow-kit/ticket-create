@@ -73,6 +73,21 @@ def _document(
     }
 
 
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """An object whose keys are unique, as the claude-session loader requires."""
+    out: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in out:
+            raise ValueError("duplicate key")
+        out[key] = value
+    return out
+
+
+def _no_constant(name: str) -> Any:
+    """``NaN`` and the infinities are not JSON; the claude-session loader refuses them."""
+    raise ValueError(f"non-finite constant {name}")
+
+
 def _read_profile(path: str) -> object | None:
     """The profile's JSON, following symlinks (a dotfile setup), or ``None`` when unusable."""
     # O_NONBLOCK so a FIFO cannot hang the open; only a regular file is read.
@@ -95,7 +110,9 @@ def _read_profile(path: str) -> object | None:
     if len(raw) > PROFILE_CAP:
         return None
     try:
-        return json.loads(raw.decode("utf-8"))
+        return json.loads(
+            raw.decode("utf-8"), object_pairs_hook=_unique_keys, parse_constant=_no_constant
+        )
     except (UnicodeDecodeError, ValueError, RecursionError):
         return None
 
@@ -146,20 +163,21 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
         warnings.append({"code": "credential_env_empty", "message": CREDENTIAL_ENV_EMPTY})
 
     denies: list[str] = []
-    if config.permission_profile is not None:
-        # TODO(#24): list the bundled profile's denies when no profile is replaced.
-        denies, problem = read_denies(str(config.permission_profile))
-        missing = missing_denies(denies)
-        if missing:
-            why = f" ({problem})" if problem else ""
-            warnings.append(
-                {
-                    "code": "profile_missing_deny",
-                    "message": "permission_profile has no deny rule for: "
-                    + ", ".join(missing)
-                    + why,
-                }
-            )
+    # The replaced profile, else the bundled one (a missing bundled file reads as no denies).
+    profile_path = resolve.permission_profile(config)
+    if profile_path is None:
+        denies, problem = [], "the bundled profile is missing"
+    else:
+        denies, problem = read_denies(str(profile_path))
+    missing = missing_denies(denies)
+    if missing:
+        why = f" ({problem})" if problem else ""
+        warnings.append(
+            {
+                "code": "profile_missing_deny",
+                "message": "permission_profile has no deny rule for: " + ", ".join(missing) + why,
+            }
+        )
 
     found = siblings.check_siblings(ctx.env, versions=probe)
     error = siblings.first_error(found)

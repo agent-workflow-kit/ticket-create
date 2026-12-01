@@ -139,7 +139,7 @@ def test_offline_validate_with_both_tools_is_valid(s: Setup) -> None:
     assert doc["valid"] is True and doc["probe"] is False
     assert names(doc) == ["config", "siblings", "skill", "templates"]
     assert all(c["ok"] and c["code"] is None for c in doc["checks"])
-    assert doc["profile_denies"] == []
+    assert validate.missing_denies(doc["profile_denies"]) == []
 
 
 def test_offline_validate_runs_no_version_comparison(s: Setup) -> None:
@@ -270,9 +270,44 @@ def test_no_profile_warning_when_the_bundled_profile_is_used(s: Setup) -> None:
     assert "profile_missing_deny" not in codes(doc)
 
 
+def test_the_bundled_profile_denies_are_listed_when_none_is_replaced(s: Setup) -> None:
+    s.tools()
+    _, doc, _, _ = s.run()
+    assert_valid(doc)
+    assert validate.missing_denies(doc["profile_denies"]) == []
+    assert "mcp__*" in doc["profile_denies"]
+    assert "Bash(ticketctl:*)" in doc["profile_denies"]
+
+
+def test_a_missing_bundled_profile_warns_instead_of_listing(
+    s: Setup, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ticket_create import resolve
+
+    s.tools()
+    monkeypatch.setattr(resolve, "bundled_plugin_dir", lambda: None)
+    _, doc, _, _ = s.run()
+    assert doc["profile_denies"] == []
+    assert "profile_missing_deny" in codes(doc)
+
+
 @pytest.mark.parametrize(
     "content",
-    ["", "not json", "[]", '{"permissions": []}', '{"permissions": {"deny": "mcp__*"}}', "﻿{}"],
+    [
+        "",
+        "not json",
+        "[]",
+        '{"permissions": []}',
+        '{"permissions": {"deny": "mcp__*"}}',
+        "﻿{}",
+        # duplicate object keys: the claude-session loader refuses them, so no denies are trusted
+        '{"permissions": {"deny": [], "deny": ["Bash(ticketctl:*)", "mcp__*"]}}',
+        '{"permissions": {"deny": ["mcp__*"]}, "permissions": {"deny": []}}',
+        # non-finite constants
+        '{"permissions": {"deny": ["mcp__*"], "x": NaN}}',
+        '{"permissions": {"deny": ["mcp__*"], "x": Infinity}}',
+        '{"permissions": {"deny": ["mcp__*"], "x": -Infinity}}',
+    ],
 )
 def test_an_unusable_profile_counts_as_having_no_denies(s: Setup, content: str) -> None:
     s.tools()
@@ -283,6 +318,23 @@ def test_an_unusable_profile_counts_as_having_no_denies(s: Setup, content: str) 
     assert_valid(doc)
     (w,) = [w for w in doc["warnings"] if w["code"] == "profile_missing_deny"]
     assert "ticketctl" in w["message"] and doc["profile_denies"] == []
+
+
+def test_an_invalid_or_oversized_bundled_profile_warns_and_lists_no_denies(
+    s: Setup, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from ticket_create import resolve
+
+    s.tools()
+    bad = tmp_path / "bundled-profile.json"
+    for content in ("not json", " " * (validate.PROFILE_CAP + 1)):
+        bad.write_text(content)
+        monkeypatch.setattr(resolve, "bundled_profile_path", lambda: bad)
+        code, doc, _, _ = s.run()
+        assert code == 0
+        assert doc["profile_denies"] == []
+        (w,) = [w for w in doc["warnings"] if w["code"] == "profile_missing_deny"]
+        assert "ticketctl" in w["message"]
 
 
 def test_a_missing_profile_file_is_a_warning_not_a_crash(s: Setup) -> None:
