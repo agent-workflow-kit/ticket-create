@@ -420,9 +420,10 @@ def _t2(ctx: _Ctx, *, run_token: str, agent_id: str | None = None) -> Applied:
 # --- T3, T4, T7, T8 ---------------------------------------------------------------------
 
 
-def _t3(ctx: _Ctx, *, run_token: str, headless: bool = False) -> Applied:
+def _t3(ctx: _Ctx, *, run_token: str, headless: bool = False, clear_agent: bool = False) -> Applied:
     token = _token(run_token)
     _flag(headless, "headless")
+    _flag(clear_agent, "clear_agent")
     row = _row(ctx)
     if token == row.run_token:
         raise ValueError("a continuation needs a new run token")
@@ -431,6 +432,8 @@ def _t3(ctx: _Ctx, *, run_token: str, headless: bool = False) -> Applied:
         changes["status"] = "drafting"
     if headless and row.origin != "headless":  # sticky: interactive never replaces headless
         changes["origin"] = "headless"
+    if clear_agent:  # the parked agent was torn down; a new session finds its own by label
+        changes["agent_id"] = None
     _write(ctx, changes)
     return _done(ctx)
 
@@ -966,6 +969,55 @@ def apply(
         result = spec.run(_Ctx(conn, draft_id, row, spec.id), **inputs)
         conn.execute("COMMIT")
         return result
+    except BaseException as exc:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        if isinstance(exc, sqlite3.Error):
+            raise StateError("internal", 1, "state.db refused the transition") from None
+        raise
+
+
+def undo_continue(
+    conn: sqlite3.Connection,
+    draft_id: str,
+    *,
+    check_lease: Callable[[sqlite3.Connection], None],
+    before: Draft,
+    run_token: str,
+) -> bool:
+    """Undo T3 for a run that never existed (the T4 outcome: the draft is as it was).
+
+    The ``origin`` goes back to what ``before`` had, and a ``failed`` or ``abandoned`` draft
+    without an artifact gets its stored status and failure back. The run token stays the new
+    one (it is never printed) and a cleared agent id stays cleared. Returns True when the
+    status went back (the caller logs the reverse ``draft_state`` event). Conditional on the
+    run token ``run_token`` T3 wrote; the lease is checked in the same transaction.
+    """
+    if conn.in_transaction:
+        raise StateError("internal", 1, "a transition needs a connection with no open transaction")
+    _begin(conn)
+    try:
+        check_lease(conn)
+        row = drafts.get_draft(conn, draft_id)
+        if row is None:
+            raise NoSuchDraft()
+        if row.run_token != run_token:
+            raise LostRace("the draft belongs to another run")
+        changes: dict[str, object] = {}
+        if row.origin != before.origin:
+            changes["origin"] = before.origin
+        status_back = before.artifact is None and before.status in ("failed", "abandoned")
+        if status_back and row.status == "drafting":
+            changes["status"] = before.status
+            changes["failure"] = before.failure
+        else:
+            status_back = False
+        if changes:
+            expect = {"status": row.status, "generation": row.generation}
+            if not drafts.update_draft(conn, draft_id, changes, expect=expect):
+                raise LostRace("the draft changed while the transition ran")
+        conn.execute("COMMIT")
+        return status_back
     except BaseException as exc:
         if conn.in_transaction:
             conn.execute("ROLLBACK")

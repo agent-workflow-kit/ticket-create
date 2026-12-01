@@ -996,15 +996,6 @@ def test_dry_run_calls_no_write_and_no_hook(h: Harness, tmp_path: Path) -> None:
     assert all("--yes" not in c for c in h.argvs("ticketctl"))
 
 
-# --- --continue is #29's ---------------------------------------------------------------------
-
-
-def test_continue_is_not_implemented_here_and_changes_nothing(h: Harness) -> None:
-    r = h.draft("--continue", DRAFT[:8], std=())
-    assert (r.code, r.error["code"]) == (1, "internal")
-    assert h.ids() == [] and h.launches() == []
-
-
 # --- the audit record and the log ------------------------------------------------------------
 
 
@@ -1411,6 +1402,9 @@ DRAFT_CASES = (
     "dry-run",
     "artifact-missing",
     "dry-run-kind-check-failed",
+    "continue-adopted",
+    "continue-resumed",
+    "continue-dry-run",
 )
 
 

@@ -767,6 +767,17 @@ def test_t3_refuses_to_reuse_the_old_token(store: Store) -> None:
     unchanged(store, before)
 
 
+def test_t3_clears_the_stored_agent_only_when_asked(store: Store) -> None:
+    build(store, "failed")
+    update_draft(store.conn, D0, {"agent_id": "ag-abcdefgh"})
+    kept = apply(store.conn, D0, "T3", run_token=TOK_NEW).draft
+    assert kept is not None and kept.agent_id == "ag-abcdefgh"
+    cleared = apply(store.conn, D0, "T3", run_token="9" * 32, clear_agent=True).draft
+    assert cleared is not None and cleared.agent_id is None
+    with pytest.raises(ValueError):
+        apply(store.conn, D0, "T3", run_token="8" * 32, clear_agent="yes")
+
+
 def test_origin_goes_from_interactive_to_headless_at_t3(store: Store) -> None:
     build(store, "failed")
     row = apply(store.conn, D0, "T3", run_token=TOK_NEW, headless=True).draft

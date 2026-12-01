@@ -6,7 +6,7 @@ Public API:
     new_hex(), stdio_is_terminal(), open_tty(), stdin_fd()
                             the four seams of the outside world; tests replace them
 
-The order, for a new draft (``--continue`` is ``TODO(#29)``):
+The order, for a new draft (``--continue`` is ``draft_continue.py``):
 
 1. Prepare: siblings, then the project, site, type and repo chain, the template check and the
    skill preflight, then the seed (``missing_seed``) and, for an interactive draft, the terminal
@@ -209,6 +209,15 @@ def _prepare(ctx: Context, args: argparse.Namespace) -> Prepared:
 
 
 @dataclass(frozen=True)
+class Continuation:
+    """What a continuation adds to the prompt: ``refused`` is ``code/detail`` of a refused
+    artifact's stored failure, ``previous`` the stored draft's JSON text (a new session only)."""
+
+    refused: str | None = None
+    previous: str | None = None
+
+
+@dataclass(frozen=True)
 class Staged:
     prefetch: prefetch.Prefetch
     prompt: prompt.PromptFile
@@ -217,8 +226,9 @@ class Staged:
 
 
 def _stage(
-    work: ExitStack, prep: Prepared, paths: state.StatePaths, draft_id: str, run_token: str
-) -> Staged:
+    work: ExitStack, prep: Prepared, paths: state.StatePaths, draft_id: str, run_token: str,
+    continuation: Continuation | None = None,
+) -> Staged:  # fmt: skip
     """Prefetch, the staged template and the prompt file; ``work`` deletes both files."""
     config = prep.config
     tmp = paths.subdir("tmp")
@@ -247,8 +257,15 @@ def _stage(
         repo=prep.repo,
         ticket_labels=prep.ticket_labels,
         template=prep.template is not None,
+        continuation=continuation is not None,
+        refused=continuation.refused if continuation is not None else None,
     )
-    built = prompt.build_prompt(header, idea=prep.seed, prefetch=found)
+    built = prompt.build_prompt(
+        header,
+        idea=prep.seed,
+        prefetch=found,
+        previous=continuation.previous if continuation is not None else None,
+    )
     path = work.enter_context(prompt.write_prompt(paths, draft_id, built))
     return Staged(found, built, path, input_file)
 
@@ -722,10 +739,11 @@ def _launch(
 def _record(
     ctx: Context, prep: Prepared, auditor: audit.AuditWriter, logger: log.LogWriter,
     trace: _Trace, draft_id: str, result: Launched | LaunchError,
-    settled: outcomes.Settled, row: drafts.Draft | None,
+    settled: outcomes.Settled, row: drafts.Draft | None, prior: str = "drafting",
 ) -> str:  # fmt: skip
     """The audit record and the ``draft_state`` event of a stored outcome (nothing for a refused
-    launch whose row is gone: no draft exists to record)."""
+    launch whose row is gone: no draft exists to record). ``prior`` is the status the run began
+    from (``ready`` for a continued ready draft)."""
     out = settled.outcome
     if row is not None and row.artifact is not None:
         trace.artifact_sha256 = row.artifact.sha256
@@ -741,7 +759,7 @@ def _record(
     else:
         verdict, code = "failed", out.error_code
     if row is not None:
-        _log_state(logger, draft_id, "drafting", row.status, out.error_code or "done")
+        _log_state(logger, draft_id, prior, row.status, out.error_code or "done")
     return _audit(auditor, ctx, prep, draft_id, agent_id, verdict, code)
 
 
@@ -845,6 +863,16 @@ def _post_draft_fields(row: drafts.Draft, result: Launched | LaunchError) -> dic
 
 
 def _real_run(ctx: Context, args: argparse.Namespace, prep: Prepared) -> Outcome:
+    return _logged(
+        ctx, lambda paths, logger, trace: _run_new(ctx, args, prep, paths, logger, trace)
+    )
+
+
+def _logged(
+    ctx: Context, body: Callable[[state.StatePaths, log.LogWriter, _Trace], Outcome]
+) -> Outcome:
+    """Run ``body`` with the state directory open, a state error as its exit, and the ``command``
+    log event written however the call ends."""
     started = time.monotonic()
     try:
         paths = _paths(ctx)
@@ -855,7 +883,7 @@ def _real_run(ctx: Context, args: argparse.Namespace, prep: Prepared) -> Outcome
     code = 1
     try:
         try:
-            out = _run_new(ctx, args, prep, paths, logger, trace)
+            out = body(paths, logger, trace)
         except StateError as exc:
             raise _cli_error(exc) from None
         code = 0
@@ -883,11 +911,12 @@ def _real_run(ctx: Context, args: argparse.Namespace, prep: Prepared) -> Outcome
 
 
 def run(ctx: Context, args: argparse.Namespace) -> Outcome:
-    """``draft`` (the Draft order). ``--continue`` is ``TODO(#29)``."""
+    """``draft`` (the Draft order), or ``draft --continue`` (the Continue order)."""
     with raise_on_signals():
         if args.continue_id is not None:
-            # TODO(#29): the Continue order (enter the gate, adopt, resume or start anew).
-            raise CliError("internal", "draft --continue is not implemented yet")
+            from . import draft_continue  # a late import: that module builds on this one
+
+            return draft_continue.run(ctx, args)
         prep = _prepare(ctx, args)
         if args.dry_run:
             return _dry_run(ctx, prep)
