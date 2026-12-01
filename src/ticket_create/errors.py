@@ -180,7 +180,8 @@ class CliError(Exception):
 
     ``message`` is shown to the human and, as untrusted text, printed through the
     sanitizer. ``result`` is the result object of an exit that adopted a run or built a
-    plan: with ``--json`` it is printed with this error as its ``error`` member.
+    plan: with ``--json`` it is printed with this error as its ``error`` member. ``text`` is the
+    human output such an exit prints on stdout before the error line (a dry-run's facts).
     """
 
     def __init__(
@@ -194,6 +195,7 @@ class CliError(Exception):
         retryable: bool | None = None,
         outcome_unknown: bool | None = None,
         result: Mapping[str, Any] | None = None,
+        text: str = "",
     ) -> None:
         if code not in EXIT_CODES:
             raise ValueError(f"unknown error code {code!r}")
@@ -221,6 +223,7 @@ class CliError(Exception):
             code == "outcome_unknown" if outcome_unknown is None else outcome_unknown
         )
         self.result = dict(result) if result is not None else None
+        self.text = text
 
 
 def usage_error(reason: str, message: str, **kwargs: Any) -> CliError:

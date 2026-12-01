@@ -328,6 +328,27 @@ class _GetClient(Protocol):
     ) -> tc.Ticket | None: ...
 
 
+def plan_and_screen(
+    client: _PlanClient,
+    request: tc.CreateRequest,
+    draft: Draft,
+    *,
+    again: bool = False,
+) -> tuple[tc.CreatePlan, ScreenState]:
+    """Run ``create --dry-run`` with this round's key; the answer and the screen state it gives.
+
+    The key is always ours (a key on ``request`` is replaced) and the request must name the
+    draft's own site and project, the scope ticketctl looks the key up in. A non-screen answer
+    (exit 21 ambiguity, exit 12) is the client's ``CliError``. The screen needs the answer's plan
+    too (the body as ticketctl will send it, the hash), so the review loop calls this.
+    """
+    inputs = dedupe_inputs(draft, again=again)
+    if (request.site, request.project) != (inputs.site, inputs.project):
+        raise ValueError("the request names another site or project than the draft")
+    answer = client.create_plan(replace(request, dedupe_key=inputs.key))
+    return answer, derive_screen(answer, draft, generation=inputs.generation)
+
+
 def plan_round(
     client: _PlanClient,
     request: tc.CreateRequest,
@@ -335,17 +356,8 @@ def plan_round(
     *,
     again: bool = False,
 ) -> ScreenState:
-    """Run ``create --dry-run`` with this round's key and derive the screen state.
-
-    The key is always ours (a key on ``request`` is replaced) and the request must name the
-    draft's own site and project, the scope ticketctl looks the key up in. A non-screen answer
-    (exit 21 ambiguity, exit 12) is the client's ``CliError``.
-    """
-    inputs = dedupe_inputs(draft, again=again)
-    if (request.site, request.project) != (inputs.site, inputs.project):
-        raise ValueError("the request names another site or project than the draft")
-    answer = client.create_plan(replace(request, dedupe_key=inputs.key))
-    return derive_screen(answer, draft, generation=inputs.generation)
+    """``plan_and_screen`` without the answer."""
+    return plan_and_screen(client, request, draft, again=again)[1]
 
 
 def existing_ticket(client: _GetClient, screen: ScreenState, *, site: str) -> tc.Ticket | None:

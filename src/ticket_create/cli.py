@@ -35,6 +35,7 @@ from .errors import (
 from .result_file import render, write_result_file
 from .runtime import Context, Outcome
 from .sanitize import sanitize
+from .terminal import SignalExit
 from .terminal import human_present as tty_present
 
 PROG = "ticket-create"
@@ -240,6 +241,8 @@ def _report_error(
     if json_mode:
         _emit(sys.stdout, text)
     else:
+        if err.text and not (ctx and ctx.quiet):
+            _emit(sys.stdout, sanitize(err.text))
         _emit(sys.stderr, _error_text(err, bool(ctx and ctx.verbose)))
     return err.exit_code
 
@@ -307,6 +310,8 @@ def main(
         return _report_success(command.run(ctx, args), ctx, result_file)
     except CliError as err:
         return _report_error(err, ctx, ctx.json if ctx else wants_json, result_file)
+    except SignalExit as exit_:  # Ctrl-C at a prompt, SIGHUP, SIGTERM: nothing was written
+        return exit_.code
     except KeyboardInterrupt:
         return EXIT_SIGINT  # TODO(#36): signal handling and the exit-code rule of create
     except Exception as exc:
