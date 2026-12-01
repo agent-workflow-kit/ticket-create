@@ -1096,24 +1096,36 @@ def _landed(
 
 
 def _sprint_partial(
-    key: str, why: str, extra: Mapping[str, Any] | None = None, stage: str = "sprint_add"
+    key: str,
+    why: str,
+    extra: Mapping[str, Any] | None = None,
+    stage: str = "sprint_add",
+    accepted: bool = False,
 ) -> CliError:
     """Exit 12 ``partial``: the ticket exists and only the sprint step failed (``stage`` is the
-    call that failed: ``sprint_dry_run`` or ``sprint_add``)."""
+    call that failed: ``sprint_dry_run`` or ``sprint_add``). After an ``accept`` nothing was
+    created, so the message says the existing ticket was recorded."""
     details: dict[str, Any] = {"key": key, "step": stage}
     # not `hook`: the schema names ticket-create's own hooks there, and this one is ticketctl's
     for name in ("lower_error", "hook_stderr", "candidates"):
         if extra is not None and name in extra:
             details[name] = extra[name]
+    subject = (
+        f"the existing ticket {sanitize(key)} was recorded"
+        if accepted
+        else f"the ticket {sanitize(key)} was created"
+    )
     return CliError(
         "partial",
-        f"the ticket {sanitize(key)} was created but adding it to the sprint failed ({why}); "
+        f"{subject} but adding it to the sprint failed ({why}); "
         "run create again to retry the sprint step",
         details=details,
     )
 
 
-def sprint_after_create(call: CreateCall, review: Review, key: str, url: str) -> CliError | None:
+def sprint_after_create(
+    call: CreateCall, review: Review, key: str, url: str, accepted: bool = False
+) -> CliError | None:
     """The sprint step after a create (and after ``accept``, issue #38): ``None`` when the ticket is
     in the sprint, else the exit 12 ``partial`` error that carries the key.
 
@@ -1124,7 +1136,7 @@ def sprint_after_create(call: CreateCall, review: Review, key: str, url: str) ->
     lease = review.entered.lease
     if resolved is None:
         call.sprint_ran, call.sprint_step = True, "failed"
-        return _sprint_partial(key, "no sprint was resolved")
+        return _sprint_partial(key, "no sprint was resolved", accepted=accepted)
     session = sprint.Session(
         call=call,
         client=review.client,
@@ -1140,14 +1152,16 @@ def sprint_after_create(call: CreateCall, review: Review, key: str, url: str) ->
         ended = sprint.after_create(session, target)
     except Exception:  # noqa: BLE001 - the ticket exists: never lose its key to a sprint bug
         call.sprint_ran, call.sprint_step = True, "failed"
-        return _sprint_partial(key, "unexpected error")
+        return _sprint_partial(key, "unexpected error", accepted=accepted)
     if ended.step == "done":
         if ended.recorded:
             return None
-        return _sprint_partial(key, "the draft could not be updated")
+        return _sprint_partial(key, "the draft could not be updated", accepted=accepted)
     err = ended.error
     why = (err.reason or err.code) if err is not None else "failed"
-    return _sprint_partial(key, why, err.details if err is not None else None, ended.stage)
+    return _sprint_partial(
+        key, why, err.details if err is not None else None, ended.stage, accepted=accepted
+    )
 
 
 def _override_question(review: Review, planned: Planned, escalation: tc.Escalation) -> bool:
@@ -1346,7 +1360,7 @@ def accept_step(call: CreateCall, review: Review, chosen: AcceptChosen) -> Outco
         # The sprint step (issue #39). It never raises for a failed step (a sprint bug is a
         # `partial` too); a failure here is exit 12 `partial` with the key, never a signal exit
         # (`CreateCall.final_exit`) and never lost to the fallback below.
-        failed = sprint_after_create(call, review, ticket.key, ticket.url or "")
+        failed = sprint_after_create(call, review, ticket.key, ticket.url or "", accepted=True)
     try:
         doc = _result_doc(review, planned, ticket=shown)
     except Exception:  # noqa: BLE001 - the accept was applied

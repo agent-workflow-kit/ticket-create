@@ -737,6 +737,19 @@ def test_accept_then_a_failed_sprint_is_a_partial_with_the_key(
     assert_clean(e)
 
 
+def test_accept_then_a_failed_sprint_words_the_partial_as_recorded_not_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = sprint_env(tmp_path, monkeypatch, status="unknown", specs=[(0, "unknown")])
+    add_plan(e)
+    add_fail(e, 11, "vetoed", details={"hook": "pre-sprint"})
+    code, out, _ = go(e, "--json")
+    assert code == 12
+    message = json.loads(out)["error"]["message"]
+    assert message.startswith(f"the existing ticket {EXISTING} was recorded but adding it")
+    assert "created" not in message
+
+
 def test_accept_then_a_failed_sprint_plan_is_a_partial_with_nothing_sent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
