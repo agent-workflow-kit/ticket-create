@@ -4,7 +4,7 @@ The in-process tests stand in for the human (``Review.interactive`` returns ``Ap
 sprint screen's answer comes from a patched ``read_answer``) and run everything else for real:
 the gate, the resolution of the sprint, the plan round and the writes against the fake
 ``ticketctl``, the lease, the audit and log files, the ``post-create`` hook and ``cli.main``'s
-output. The prompt itself, the kill between the create and the sprint step and a signal in the
+output. The prompt itself, the death between the create and the sprint step and a signal in the
 sprint write run the real command in a child on a pseudo-terminal.
 """
 
@@ -1301,7 +1301,7 @@ def test_a_signal_during_a_definitely_failed_sprint_only_write_ends_the_call(
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline and not sprint_writes(e):
         time.sleep(0.05)
-    os.kill(s.pid, signal.SIGTERM)
+    s.send_signal(signal.SIGTERM)
     assert s.wait_exit() == 143
     assert e.row().sprint.step == "failed" and lease_count(e) == 0
     assert pairs(e)[-1] == ("outcome", "sprint_add", "failed")
@@ -1320,7 +1320,7 @@ marker = sys.argv[1]
 def stop(*args, **kwargs):
     with open(marker, "w") as fh:
         fh.write(str(os.getpid()))
-    time.sleep(30)  # bounded: the test kills this process long before
+    time.sleep(30)  # bounded: the test ends this process long before
 
 
 sprint.after_create = stop
@@ -1451,7 +1451,7 @@ def test_a_signal_in_the_sprint_write_never_changes_a_landed_ticket(
     while time.monotonic() < deadline and not sprint_writes(e):
         time.sleep(0.05)
     assert sprint_writes(e)  # the write is in flight (the fake sleeps before it answers)
-    os.kill(s.pid, signal.SIGTERM)  # the process this test started, not the fake
+    s.send_signal(signal.SIGTERM)  # the program's own process group, not the fake's
     assert s.wait_exit() == 0  # the write's own result, never 143
     row = e.row()
     assert row.status == "created" and row.sprint.step == "done"
@@ -1481,7 +1481,7 @@ def test_a_signal_during_a_failed_sprint_write_still_reports_the_key(
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline and not sprint_writes(e):
         time.sleep(0.05)
-    os.kill(s.pid, signal.SIGINT)
+    s.send_signal(signal.SIGINT)
     assert s.wait_exit() == 12  # partial with the key: not 130
     assert e.row().created_key == KEY and e.row().status == "sprint_failed"
     assert [p["result"] for p in hook_payloads(out)] == ["partial"]

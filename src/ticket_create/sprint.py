@@ -360,7 +360,7 @@ def _write_loop(s: Session, t: Target, plan: tc.Plan, *, full: bool) -> Ended:
             recorded = _record(s, t, "failed", full=full)
             call.end_write(record)
             return Ended("failed", exc, recorded=recorded)
-        _log_lower_call(s, started)
+        _log_lower_call(s, started, written.step == "done")
         if written.step == "done":
             call.answer(
                 record, "done", key=t.key, ticketctl_attempt_id=written.ticketctl_attempt_id
@@ -413,7 +413,7 @@ def _write_loop(s: Session, t: Target, plan: tc.Plan, *, full: bool) -> Ended:
     return Ended("failed", CliError("internal", "the sprint step ended without a result"))
 
 
-def _log_lower_call(s: Session, started: float) -> None:
+def _log_lower_call(s: Session, started: float, done: bool) -> None:
     logger = s.call.logger
     if logger is None:
         return
@@ -423,7 +423,7 @@ def _log_lower_call(s: Session, started: float) -> None:
             level="info",
             tool="ticketctl",
             call="sprint_add",
-            exit_code=0,
+            exit_code=0 if done else None,  # the client maps the answer: no raw exit code here
             duration_ms=int((time.monotonic() - started) * 1000),
             draft_id=s.draft_id,
         )
