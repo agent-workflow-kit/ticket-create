@@ -16,7 +16,7 @@ import shlex
 import signal
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -24,10 +24,9 @@ import pytest
 
 from tests import golden
 from tests.test_hooks import PROBE
-from ticket_create import drafts, sprint
+from ticket_create import audit, drafts, sprint
 from ticket_create import ticketctl_client as tc
 from ticket_create.errors import CliError
-from ticket_create.state import open_store
 from ticket_create.terminal import Tty
 
 from .create_support import D0, KEY0, Env, plan_doc
@@ -45,7 +44,6 @@ from .test_create_finish import (
 from .test_create_write import (  # noqa: F401
     answer_ok,
     approve,
-    pty_tty,
     start,
     writes,
 )
@@ -194,6 +192,17 @@ def make_env(tmp_path: Path, out: Path | None = None, *, status: str = "ready", 
 
 
 @pytest.fixture
+def pty_tty() -> Iterator[Tty]:
+    master, slave = os.openpty()
+    tty = Tty(slave)
+    try:
+        yield tty
+    finally:
+        tty.close()  # the command closes it too; close is idempotent
+        os.close(master)
+
+
+@pytest.fixture
 def out(tmp_path: Path) -> Path:
     d = tmp_path / "probe"
     d.mkdir()
@@ -201,7 +210,7 @@ def out(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def env(tmp_path: Path, out: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch) -> Env:  # noqa: F811
+def env(tmp_path: Path, out: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch) -> Env:
     """A ready draft that asked for the open sprint, the human saying yes to the create plan."""
     e = make_env(tmp_path, out, sprint=drafts.Sprint(selector="open"))
     monkeypatch.setattr("ticket_create.create.open_tty", lambda: pty_tty)
@@ -546,7 +555,7 @@ def test_every_definite_failure_is_a_partial_and_closes_the_pair(
     assert_clean(env)
 
 
-def test_a_failed_sprint_plan_is_a_partial_with_nothing_sent(env: Env) -> None:
+def test_a_failed_sprint_plan_is_a_partial_with_nothing_sent(env: Env, out: Path) -> None:
     open_sprint(env)
     answer_ok(env)
     env.scenario.add(
@@ -556,13 +565,15 @@ def test_a_failed_sprint_plan_is_a_partial_with_nothing_sent(env: Env) -> None:
         schema=ERR_SCHEMA,
         exit=20,
     )
-    code, out, _ = go(env, "--json")
-    error = json.loads(out)["error"]
+    code, stdout, _ = go(env, "--json")
+    error = json.loads(stdout)["error"]
     assert code == 12 and error["code"] == "partial"
     assert error["details"]["step"] == "sprint_dry_run"
     assert sprint_writes(env) == []
     assert [r["action"] for r in audit_records(env)] == ["create", "create"]
     assert env.row().sprint.step == "failed" and env.row().status == "sprint_failed"
+    [payload] = hook_payloads(out)
+    assert payload["result"] == "partial" and payload["sprint_step"] == "failed"
 
 
 def test_an_unknown_sprint_outcome_is_a_partial_that_is_never_repeated(env: Env, out: Path) -> None:
@@ -805,13 +816,13 @@ def sprint_only_env(
 
 
 @pytest.fixture
-def only_env(tmp_path: Path, out: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch) -> Env:  # noqa: F811
+def only_env(tmp_path: Path, out: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch) -> Env:
     """A created draft with no sprint: ``create --sprint open`` is the sprint-only run."""
     return sprint_only_env(tmp_path, out, pty_tty, monkeypatch)
 
 
 @pytest.fixture
-def failed_env(tmp_path: Path, out: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch) -> Env:  # noqa: F811
+def failed_env(tmp_path: Path, out: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch) -> Env:
     """A ``sprint_failed`` draft that asked for the open sprint on board B."""
     return sprint_only_env(
         tmp_path,
@@ -965,7 +976,7 @@ def test_a_created_draft_with_no_sprint_and_no_flag_is_already_created(only_env:
     assert code == 20 and json.loads(out)["error"]["reason"] == "already_created"
 
 
-def test_a_closed_sprint_is_exit_20_sprint_closed(only_env: Env) -> None:
+def test_a_sprint_only_run_on_a_closed_sprint_is_exit_20_sprint_closed(only_env: Env) -> None:
     show(only_env, sprint_row(1, "Sprint one", "closed"))
     code, out, _ = go(only_env, "--sprint", "1", "--json")
     assert code == 20 and json.loads(out)["error"]["reason"] == "sprint_closed"
@@ -973,7 +984,7 @@ def test_a_closed_sprint_is_exit_20_sprint_closed(only_env: Env) -> None:
     assert_clean(only_env)
 
 
-def test_no_sprint_is_exit_20_no_sprint(only_env: Env) -> None:
+def test_a_sprint_only_run_with_no_sprint_is_exit_20_no_sprint(only_env: Env) -> None:
     listing(only_env, [], state="active")
     code, out, _ = go(only_env, "--sprint", "open", "--json")
     assert code == 20 and json.loads(out)["error"]["reason"] == "no_sprint"
@@ -1142,7 +1153,7 @@ def test_again_with_a_sprint_resolves_it_for_the_new_generation(
     tmp_path: Path,
     out: Path,
     pty_tty: Tty,
-    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     e = Env(tmp_path)
     e.seed(
@@ -1169,10 +1180,38 @@ def test_again_with_a_sprint_resolves_it_for_the_new_generation(
     assert (row.sprint.selector, row.sprint.id, row.sprint.step) == ("5", "5", "done")
 
 
+def test_again_with_the_stored_selector_still_asks_for_the_sprint(
+    tmp_path: Path,
+    pty_tty: Tty,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``--sprint open`` equals the stored selector, so it is no override; ``--again`` resets the
+    sprint to what the call gave, which is that selector."""
+    e = Env(tmp_path)
+    e.seed(
+        status="created",
+        created_key="PROJ-1",
+        created_url="https://x.example/PROJ-1",
+        sprint=drafts.Sprint(selector="open", id="2", name="Sprint two", step="done"),
+    )
+    e.plan(plan_doc(key=f"{KEY0}:1"), times=None)
+    monkeypatch.setattr("ticket_create.create.open_tty", lambda: pty_tty)
+    approve(monkeypatch)
+    open_sprint(e, 9, "Sprint nine")
+    answer_ok(e)
+    add_plan(e)
+    add_ok(e)
+    code, _, _ = go(e, "--again", "--sprint", "open")
+    assert code == 0
+    assert "--sprint=9" in sprint_writes(e)[0]
+    row = e.row()
+    assert (row.generation, row.sprint.id, row.sprint.step) == (1, "9", "done")
+
+
 def test_again_without_a_sprint_does_not_carry_the_old_sprint_over(
     tmp_path: Path,
     pty_tty: Tty,
-    monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     e = Env(tmp_path)
     e.seed(
@@ -1189,6 +1228,83 @@ def test_again_without_a_sprint_does_not_carry_the_old_sprint_over(
     assert code == 0
     assert [a for a in e.calls() if a[0] in ("sprint", "sprints")] == []
     assert e.row().sprint == drafts.Sprint()
+
+
+# --- the audit record before the call -----------------------------------------------------
+
+
+def refuse_sprint_records(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = audit.AuditWriter.append
+
+    def append(self: audit.AuditWriter, entry: audit.AuditEntry) -> dict[str, Any]:
+        if entry.action == "sprint_add":
+            raise audit.AuditWriteError("audit.jsonl", "disk full")
+        return real(self, entry)
+
+    monkeypatch.setattr(audit.AuditWriter, "append", append)
+
+
+def test_a_sprint_audit_record_that_cannot_be_written_sends_nothing(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    done_env(env)
+    refuse_sprint_records(monkeypatch)
+    code, out, _ = go(env, "--json")
+    assert code == 12 and json.loads(out)["error"]["code"] == "partial"
+    assert sprint_writes(env) == []  # no record, so no call
+    assert pairs(env) == [("attempted", "create", "attempted"), ("outcome", "create", "created")]
+    assert env.row().created_key == KEY and env.row().status == "sprint_failed"
+    assert_clean(env)
+
+
+def test_a_sprint_only_audit_failure_is_exit_1_and_changes_nothing(
+    only_env: Env, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = only_env
+    open_sprint(e)
+    add_plan(e)
+    refuse_sprint_records(monkeypatch)
+    answers(monkeypatch, "y")
+    code, stdout, _ = go(e, "--sprint", "open", "--json")
+    assert code == 1 and json.loads(stdout)["error"]["code"] == "internal"
+    assert sprint_writes(e) == [] and e.row().status == "created"
+    assert e.row().sprint == drafts.Sprint()
+    assert hook_payloads(out) == []
+    assert_clean(e)
+
+
+def test_a_signal_during_a_definitely_failed_sprint_only_write_ends_the_call(
+    pty: Pty, tmp_path: Path, out: Path
+) -> None:
+    """Nothing landed, so the remembered signal is the exit (the write window ends)."""
+    e = make_env(
+        tmp_path,
+        out,
+        status="sprint_failed",
+        created_key=KEY,
+        created_url=URL,
+        sprint=drafts.Sprint(selector="open", step="failed"),
+    )
+    open_sprint(e)
+    add_plan(e)
+    e.scenario.add(
+        "ticketctl",
+        match=["sprint", "add", "--yes"],
+        stdout_json=envelope("vetoed"),
+        schema=ERR_SCHEMA,
+        exit=11,
+        delay=1.5,
+    )
+    s = start(pty, e)
+    s.wait_for(f"Add {KEY} to sprint? [y/N]")
+    s.line("y")
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline and not sprint_writes(e):
+        time.sleep(0.05)
+    os.kill(s.pid, signal.SIGTERM)
+    assert s.wait_exit() == 143
+    assert e.row().sprint.step == "failed" and lease_count(e) == 0
+    assert pairs(e)[-1] == ("outcome", "sprint_add", "failed")
 
 
 # --- processes -----------------------------------------------------------------------------

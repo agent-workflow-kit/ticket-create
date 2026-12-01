@@ -363,6 +363,7 @@ class Review:
     ) -> None:
         self.ctx = ctx
         self.again: bool = args.again
+        self.flags = flags
         self.dry_run: bool = args.dry_run
         self.store = store
         self.entered = entered
@@ -431,6 +432,20 @@ class Review:
             dedupe_key=inputs.key,
         )
 
+    def call_sprint(self) -> drafts.Sprint | None:
+        """The sprint this call's flags ask for, or ``None`` (``--again`` plans with this one, T10
+        resets the sprint to its selector). A selector equal to the stored one is no override, so
+        the edits cannot tell: the flags can.
+        """
+        given, board = self.flags.sprint, self.flags.board
+        if given is None and board is None:
+            return None
+        stored = self.entered.row.sprint
+        return drafts.Sprint(
+            selector=given if given is not None else stored.selector,
+            board=board if board is not None else stored.board,
+        )
+
     def _with_sprint(self, draft: Draft) -> Draft:
         """The draft as this call plans it: the sprint of the call, resolved (Create order, 2).
 
@@ -439,10 +454,7 @@ class Review:
         step records them).
         """
         if self.again:
-            given = self.edits.get("sprint")
-            draft = replace(
-                draft, sprint=given if isinstance(given, drafts.Sprint) else drafts.Sprint()
-            )
+            draft = replace(draft, sprint=self.call_sprint() or drafts.Sprint())
         wanted = draft.sprint
         if wanted.selector is None:
             self.sprint = None
@@ -881,7 +893,7 @@ def _write_once(
     except RecordInvalid:
         raise CliError("internal", "the audit record was refused; nothing was sent") from None
     # From here signals are deferred. Until the call starts, a refusal wrote nothing: end_write.
-    selector = review.edits.get("sprint")
+    selector = review.call_sprint()
     try:
         lease.check_fresh()
         applied = transitions.apply(
@@ -893,9 +905,7 @@ def _write_once(
             expect_generation=row.generation,
             plan_sha256=approved.plan_sha256,
             again=again,
-            sprint_selector=selector.selector
-            if again and isinstance(selector, drafts.Sprint)
-            else None,
+            sprint_selector=selector.selector if again and selector is not None else None,
             attempt_id=record.attempt_id,
         )
     except Exception as exc:  # noqa: BLE001 - nothing was written: signals work again
