@@ -363,40 +363,39 @@ def mode_editor() -> None:
 
 
 def mode_rv_screen() -> None:
-    """Draw one review screen from a JSON file the way the interface pseudo-code does.
+    """Draw one review screen with the real renderer from a JSON file (issue #32).
 
-    The file holds ``items`` (``[label, text]`` pairs), ``facts`` and ``prompt``. This is only
-    enough renderer to put the pure layout on a terminal; the real screen is issue #32's.
+    The file holds ``items`` (``[label, text]`` pairs), ``facts`` (rows, clipped by the renderer),
+    ``prompt`` (the state's closed line) and, optionally, ``ask``: ask it through the real prompt
+    and print ``answer=True|False`` (a Ctrl-C prints ``signal-exit 130`` and exits 130).
     """
     import json
 
-    from ticket_create.review import Item, allocate_rows, clip, prompt_rows
-    from ticket_create.sanitize import sanitize
-    from ticket_create.terminal import open_tty, window_size
+    from ticket_create.review import Item, render_screen
+    from ticket_create.terminal import SignalExit, open_tty, prompt, window_size
 
     with open(sys.argv[2], encoding="utf-8") as f:
         spec = json.load(f)
     tty = open_tty()
     rows, cols = window_size(tty)
     items = [Item(label, text) for label, text in spec["items"]]
-    facts = [clip(fact, cols - 1) for fact in spec["facts"]]
-    prompt = spec["prompt"]
-    layout = allocate_rows(
-        items, rows, cols, fact_rows=len(facts), prompt_rows=prompt_rows(prompt, cols)
-    )
-    if layout.refusal is not None:
-        out(sanitize(layout.refusal) + "\n")
-    else:
-        out("\x1b[?7l")
-        for placed in layout.items:
-            for row in placed.rows:
-                out(row + "\n")
-        for fact in facts:
-            out(fact + "\n")
-        out("\x1b[?7h")
-        out(prompt)
-    out(f"\nsize={rows}x{cols}")  # no final newline: the spare row is the last one
-    sys.stdin.readline()
+    line = spec["prompt"]
+    drawn = render_screen(tty, items, spec["facts"], lambda _k: line, rows=rows, cols=cols)
+    if not spec.get("ask"):
+        out(drawn.prompt)
+        out(f"\nsize={rows}x{cols}")  # no final newline: the spare row is the last one
+        sys.stdin.readline()
+        return
+    if drawn.answers is not None:  # refused: only these answers count, whatever is typed (never y)
+        out(drawn.prompt)
+        out(f"\nanswer={sys.stdin.readline().strip() in drawn.answers}\n")
+        return
+    try:
+        accepted = prompt(tty, drawn.prompt)
+    except SignalExit as exc:
+        out(f"signal-exit {exc.code}\n")
+        sys.exit(exc.code)
+    out(f"answer={accepted}\n")
 
 
 def mode_rv_size() -> None:
