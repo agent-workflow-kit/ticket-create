@@ -1112,7 +1112,8 @@ def _accept_check_row(row: Draft, planned: Planned, again: bool) -> None:
     if (
         row.generation + (1 if again else 0) != planned.generation
         or (row.site, row.project) != (wanted.site, wanted.project)
-        or row.status not in ("ready", "unknown", "created", "sprint_failed")
+        or row.status
+        not in (("ready", "unknown", "created", "sprint_failed") if again else ("ready", "unknown"))
     ):
         raise CliError("internal", "the draft changed after the screen was drawn; nothing recorded")
 
@@ -1225,20 +1226,29 @@ def accept_step(call: CreateCall, review: Review, chosen: AcceptChosen) -> Outco
     assert applied.draft is not None
     call.accepted = True  # the draft is changed: this call's result is now `reused`, whatever comes
     call.ticket_key = ticket.key
-    _log_state(call, draft_id, row.status, applied.draft.status, "accepted")
-    _accept_audit(call, applied.draft, planned, ticket.key)
     shown = {"key": ticket.key, "url": ticket.url, "reused": True}
-    doc = _result_doc(review, planned, ticket=shown)
-    # TODO(#39): the sprint step runs here when the draft has a sprint (step `pending`); it sets
-    #   call.sprint_ran and call.sprint_step and may end the call with exit 12 `partial`.
-    lines = [sanitize(ticket.key)]
-    if ticket.url is not None:
-        lines.append(sanitize(ticket.url))
-    lines.append("an existing ticket was recorded; nothing was created")
-    if applied.draft.sprint.step == "pending":
-        lines.append("sprint: pending")
-    result = doc if doc is not None else {"ticket": shown}
-    return Outcome(result=result, text="\n".join(lines) + "\n")
+    # From here the accept is applied: a failure of anything below (log, audit, the result's
+    # building, the sanitizing) never turns it into exit 1; the plain result is returned instead.
+    fallback = Outcome(
+        result={"ticket": shown},
+        text=f"{ticket.key}\nan existing ticket was recorded; nothing was created\n",
+    )
+    try:
+        _log_state(call, draft_id, row.status, applied.draft.status, "accepted")
+        _accept_audit(call, applied.draft, planned, ticket.key)
+        doc = _result_doc(review, planned, ticket=shown)
+        # TODO(#39): the sprint step runs here when the draft has a sprint (step `pending`); it
+        #   sets call.sprint_ran and call.sprint_step and may end the call with exit 12 `partial`.
+        lines = [sanitize(ticket.key)]
+        if ticket.url is not None:
+            lines.append(sanitize(ticket.url))
+        lines.append("an existing ticket was recorded; nothing was created")
+        if applied.draft.sprint.step == "pending":
+            lines.append("sprint: pending")
+        result = doc if doc is not None else {"ticket": shown}
+        return Outcome(result=result, text="\n".join(lines) + "\n")
+    except Exception:  # noqa: BLE001 - the accept was applied
+        return fallback
 
 
 def _steps(
