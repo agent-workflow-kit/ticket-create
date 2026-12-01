@@ -192,7 +192,8 @@ def _restore(
     """Undo what T3 changed for a run that never existed: the ``origin`` goes back, and a
     ``failed`` or ``abandoned`` draft without an artifact goes back to its stored status and
     failure (the reverse ``draft_state`` event is logged). A failure here never hides the error
-    being handled."""
+    being handled. For a new session the old parked agent was torn down before T3 and stays gone:
+    the artifact is kept, its resumability is lost (a cleared agent id)."""
     try:
         back = transitions.undo_continue(
             conn, before.draft_id, check_lease=check, before=before, run_token=run_token
@@ -339,9 +340,15 @@ def _call(
     """``session.launch`` (or the resume). A failure that means "no session was started" puts the
     draft back as it was and raises; a run that may exist is an orphan result."""
     started = time.monotonic()
+    spawning: list[bool] = []  # set once agent-spawn is about to start: a run may exist from then
+
+    def before_spawn() -> None:
+        pending.raise_if_any()
+        spawning.append(True)
+
     try:
         return session.launch(
-            spec, env.spawn, env.paths, tty=env.tty, before_spawn=pending.raise_if_any,
+            spec, env.spawn, env.paths, tty=env.tty, before_spawn=before_spawn,
             resume_agent=resume_agent, after_run=after_run,
         )  # fmt: skip
     except LaunchError as err:
@@ -353,8 +360,12 @@ def _call(
         raise usage_error(
             "no_terminal", f"the terminal cannot be used for the session: {err}"
         ) from None
-    except (CliError, StateError, ValueError, OSError, SignalExit):  # nothing was spawned
+    except (CliError, StateError, ValueError, SignalExit):  # nothing was spawned
         _restore(env.conn, env.check, env.logger, before, token)
+        raise
+    except OSError:  # restored only when it came before the spawn; after it a run may exist
+        if not spawning:
+            _restore(env.conn, env.check, env.logger, before, token)
         raise
     finally:
         d._log(env.logger, "lower_call", tool="agent-spawn",
