@@ -20,25 +20,20 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
-import termios
 import time
 from typing import Any, Final
 
-from . import drafts, gate, lease, log, siblings, transitions
+from . import drafts, gate, lease, log, siblings, terminal, transitions
 from .draft_ids import resolve_all, resolve_draft_id
 from .drafts import Draft
 from .errors import CliError, not_found, usage_error
 from .gate import Agent, AgentLookupError, AgentSpawn
 from .runtime import Context, Outcome
-from .sanitize import sanitize
 from .state import StateError, Store, open_store
 
 TEARDOWN_MIN_TIMEOUT: Final = 120.0
 TEARDOWN_MAX_OUTPUT: Final = 1024 * 1024
-ANSWER_CAP: Final = 64
-PASTE_START: Final = b"\x1b[200~"
 
 
 # --- seams ------------------------------------------------------------------------------------
@@ -50,40 +45,14 @@ def make_spawn(ctx: Context) -> AgentSpawn:
 
 
 def ask(question: str) -> bool:
-    """One yes-or-no question on ``/dev/tty``: only ``y`` or ``yes`` accepts.
+    """One yes-or-no question on ``/dev/tty`` through the shared prompt (``terminal.prompt``).
 
-    EOF, a partial line, a long line, a paste and anything else decline; Ctrl-C raises
-    ``KeyboardInterrupt`` (exit 130). TODO(#30): replace with ``terminal.prompt`` (the shared
-    prompt with the restore and the trailing-input rules) once the terminal module lands.
+    Only ``y`` or ``yes`` accepts. With no terminal this is exit 13 ``needs_human``; EOF, a
+    paste, extra input and anything else decline; Ctrl-C (and SIGHUP or SIGTERM) raises
+    :class:`~ticket_create.terminal.SignalExit` after the terminal is restored.
     """
-    try:
-        fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY | os.O_CLOEXEC)
-    except OSError:
-        raise CliError("needs_human", "no terminal is available for a human to answer") from None
-    try:
-        saved = termios.tcgetattr(fd)
-        attrs = termios.tcgetattr(fd)
-        attrs[0] |= termios.ICRNL
-        attrs[3] |= termios.ICANON | termios.ECHO | termios.ISIG | termios.ECHOE
-        termios.tcsetattr(fd, termios.TCSAFLUSH, attrs)
-        try:
-            os.write(fd, sanitize(question).encode())
-            data = os.read(fd, 4096)
-        except KeyboardInterrupt:
-            os.write(fd, b"\n")
-            raise
-        finally:
-            termios.tcsetattr(fd, termios.TCSAFLUSH, saved)
-    except (OSError, termios.error):
-        return False
-    finally:
-        os.close(fd)
-    if not data.endswith(b"\n") or PASTE_START in data:
-        return False
-    line = data[:-1].rstrip(b"\r")
-    if len(line) > ANSWER_CAP:
-        return False
-    return line.decode("ascii", "replace").strip(" \t").lower() in ("y", "yes")
+    with terminal.raise_on_signals(), terminal.open_tty() as tty:
+        return terminal.prompt(tty, question)
 
 
 # --- shared helpers ---------------------------------------------------------------------------

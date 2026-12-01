@@ -190,6 +190,21 @@ def mode_tc_prompt() -> None:
     sys.exit(code)
 
 
+def mode_discard() -> None:
+    """The real ``discard`` command with the real prompt; only agent-spawn is a fake (no agent)."""
+    from ticket_create import gate, gateway, manage
+    from ticket_create.cli import main
+
+    def lookup(argv: list[str], **_kw: object) -> gateway.GatewayResult:
+        return gateway.GatewayResult(tuple(argv), 0, '{"agents": []}', "")
+
+    spawn = gate.AgentSpawn(env={}, program="agent-spawn", run=lookup)
+    manage.make_spawn = lambda _ctx: spawn  # type: ignore[assignment]
+    code = main(["discard", *sys.argv[2:]])
+    out(f"exit={code}\n")
+    sys.exit(code)
+
+
 def mode_tc_session() -> None:
     from ticket_create.terminal import SignalExit, open_tty, terminal_session
 
@@ -372,6 +387,7 @@ MODES = {
     "exit": mode_exit,
     "tc-open": mode_tc_open,
     "tc-prompt": mode_tc_prompt,
+    "discard": mode_discard,
     "tc-session": mode_tc_session,
     "tc-edit": mode_tc_edit,
     "editor": mode_editor,
