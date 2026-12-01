@@ -14,7 +14,6 @@ import io
 import json
 import os
 import signal
-import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -30,7 +29,6 @@ from tests.test_session import (
     AGENT,
     DRAFT,
     DRY_SCHEMA,
-    LAUNCH_SCHEMA,
     FakeProc,
     add_launch,
     done_result,
@@ -38,7 +36,6 @@ from tests.test_session import (
 )
 from tests.test_siblings import install_fakes, versions
 from ticket_create import audit, draft, drafts, log, prompt, session, state
-from ticket_create import ticketctl_client as _unused  # noqa: F401  (keeps import order stable)
 from ticket_create.cli import main
 from ticket_create.terminal import Tty
 
@@ -1231,6 +1228,3 @@ def test_draft_goldens_kind_check_failed_dry_run(h: Harness) -> None:
     r = h.headless("--dry-run")
     assert r.code == 12 and r.doc is not None
     golden.assert_golden("cli", "draft", "dry-run-kind-check-failed", r.doc)
-
-
-_ = (sqlite3, LAUNCH_SCHEMA)
