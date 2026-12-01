@@ -13,6 +13,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
 from tests.support import Scenario, load_sample
+from tests.test_session import dry_plan
 from tests.test_siblings import install_fakes, versions
 from ticket_create import siblings, validate
 from ticket_create.cli import main
@@ -55,10 +56,18 @@ class Setup:
         agent_spawn: str | None = GOOD[1],
         probe: dict[str, Any] | str | None = None,
         probe_exit: int = 0,
+        kind_plan: dict[str, Any] | None = None,
     ) -> None:
         """Fake siblings; ``probe`` is what ``ticketctl validate --probe`` prints (a clean
         report by default; a string is printed as is, for an unreadable answer)."""
         versions(self.sc, ticketctl, agent_spawn)
+        self.sc.add(
+            "agent-spawn",
+            match=["launch", "--dry-run"],
+            stdout_json=dry_plan(**(kind_plan or {})),
+            schema="agent-spawn/cli/launch-dry-run.json",
+            times=None,
+        )
         match = ["validate", "--probe"]
         if isinstance(probe, str):
             self.sc.add("ticketctl", match=match, stdout=probe, times=None, exit=probe_exit)
@@ -155,14 +164,12 @@ def test_validate_calls_nothing_but_version(s: Setup) -> None:
     assert [c["argv"] for c in s.sc.calls()] == [["--version"], ["--version"]]
 
 
-def test_validate_probe_adds_only_the_ticketctl_probe_call(s: Setup) -> None:
+def test_validate_probe_adds_the_ticketctl_probe_and_the_kind_check_calls(s: Setup) -> None:
     s.tools()
     s.run("--probe")
-    assert [c["argv"] for c in s.sc.calls()] == [
-        ["--version"],
-        ["--version"],
-        ["validate", "--probe", "--json"],
-    ]
+    calls = [c["argv"] for c in s.sc.calls()]
+    assert calls[:3] == [["--version"], ["--version"], ["validate", "--probe", "--json"]]
+    assert len(calls) == 4 and calls[3][:1] == ["launch"] and "--dry-run" in calls[3]
 
 
 def test_a_sibling_probe_receives_no_credentials(s: Setup) -> None:
@@ -469,7 +476,7 @@ def probe_calls(s: Setup) -> list[list[str]]:
     return [c["argv"] for c in s.sc.calls("ticketctl") if c["argv"][:1] == ["validate"]]
 
 
-def test_probe_runs_ticketctl_validate_and_lists_only_the_kind_check_as_skipped(s: Setup) -> None:
+def test_probe_runs_ticketctl_validate_and_the_kind_check(s: Setup) -> None:
     s.tools()
     code, doc, _, _ = s.run("--probe")
     assert code == 0 and doc["valid"] is True
@@ -478,9 +485,36 @@ def test_probe_runs_ticketctl_validate_and_lists_only_the_kind_check_as_skipped(
     ]  # fmt: skip
     by = {c["name"]: c for c in doc["checks"]}
     assert by["ticketctl"] == {"name": "ticketctl", "ok": True, "code": None}
-    assert by["kind_check"] == {"name": "kind_check", "ok": True, "code": None, "skipped": True}
+    assert by["kind_check"] == {"name": "kind_check", "ok": True, "code": None}
+    dry = [c["argv"] for c in s.sc.calls("agent-spawn") if "--dry-run" in c["argv"]]
+    assert len(dry) == 1 and "--result-file" not in dry[0] and "--mode" in dry[0]
     assert probe_calls(s) == [["validate", "--probe", "--json"]]
     assert_valid(doc)
+
+
+def test_a_failed_kind_check_is_data_with_the_lower_code(s: Setup) -> None:
+    s.tools(kind_plan={"kind": "draft-tickets"})
+    code, doc, _, _ = s.run("--probe")
+    assert code == 0 and doc["valid"] is False
+    assert check_of(doc, "kind_check") == {
+        "name": "kind_check",
+        "ok": False,
+        "code": "lower_failed",
+    }
+    assert_valid(doc)
+
+
+def test_inherited_mcp_in_the_kind_check_is_the_warning_mcp_inherited(s: Setup) -> None:
+    s.tools(kind_plan={"plan_profile": {"mcp": "inherit", "fallback": False}})
+    code, doc, _, _ = s.run("--probe")
+    assert code == 0 and doc["valid"] is True and "mcp_inherited" in codes(doc)
+    assert_valid(doc)
+
+
+def test_the_kind_check_leaves_no_prompt_file_behind(s: Setup) -> None:
+    s.tools()
+    s.run("--probe")
+    assert [p for p in s.tmp.rglob("*.md") if "prompts" in p.parts] == []
 
 
 def test_offline_validate_never_runs_the_ticketctl_probe(s: Setup) -> None:

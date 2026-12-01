@@ -330,6 +330,14 @@ def test_missing_maps_to_tool_missing_naming_the_install_command() -> None:
     assert spec.install in err.message
 
 
+def test_a_missing_agent_spawn_names_the_wtctl_requirement() -> None:
+    """V-8: agent-spawn needs wtctl installed even with ``--worktree none``."""
+    err = siblings.first_error([_check("missing")])
+    assert err is not None and "wtctl" in err.message and "--worktree none" in err.message
+    other = siblings.first_error([siblings.SiblingCheck("ticketctl", "0.30.0", "i", "missing")])
+    assert other is not None and "wtctl" not in other.message
+
+
 def test_too_old_maps_to_tool_too_old_with_minimum_found_and_install() -> None:
     err = siblings.first_error([_check("too_old", found="0.1.0")])
     assert isinstance(err, CliError) and err.code == "tool_too_old" and err.exit_code == 12

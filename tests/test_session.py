@@ -11,6 +11,8 @@ import json
 import os
 import re
 import signal
+import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -35,7 +37,7 @@ DRY_SCHEMA = "agent-spawn/cli/launch-dry-run.json"
 SHOW_SCHEMA = "agent-spawn/cli/show.json"
 
 
-# --- builders ----------------------------------------------------------------------------
+# --- builders ----
 
 
 def make_launch(**kw: Any) -> Launch:
@@ -277,7 +279,7 @@ def add_dry(sc: Scenario, **over: Any) -> None:
     )
 
 
-# --- argv: the interface table ---------------------------------------------------------------
+# --- argv: the interface table ----
 
 
 def table_flags() -> set[str]:
@@ -409,7 +411,8 @@ def test_the_cwd_default_and_the_config_override(
         {"sandbox": "maybe"}, {"setting_sources": ("user", "all")},
         {"env_allowlist": ("1BAD",)}, {"env_allowlist": ("A=B",)}, {"env_allowlist": ("A\n",)},
         {"model": "--model"}, {"model": "-x"}, {"model": "a\nb"}, {"model": ""},
-        {"timeout_s": 0}, {"timeout_s": -1}, {"timeout_s": float("inf")}, {"timeout_s": float("nan")},
+        {"timeout_s": 0}, {"timeout_s": -1},
+        {"timeout_s": float("inf")}, {"timeout_s": float("nan")},
         {"repo": "Host/x"}, {"repo": "h.example/p\n"}, {"repo": "--x"},
         {"actor": "robot:x"}, {"actor": "human:a\n"},
         {"decision_ids": ("a b",)}, {"decision_ids": tuple(f"d{i}" for i in range(17))},
@@ -440,7 +443,7 @@ def test_hostile_text_cannot_be_an_argument_value_by_construction() -> None:
     assert all("\n" not in a and "\0" not in a for a in argv)
 
 
-# --- the environment -----------------------------------------------------------------------
+# --- the environment ----
 
 
 def test_the_session_env_copies_only_named_variables_without_credentials() -> None:
@@ -467,7 +470,7 @@ def test_the_token_like_variable_is_removed_and_not_named_in_the_argv(sc: Scenar
     assert "TICKETCTL_TOKEN" not in session.build_argv(make_launch(), result_file=Path("/r/f"))
 
 
-# --- the kind check -------------------------------------------------------------------------
+# --- the kind check ----
 
 
 def test_a_passing_kind_check_returns_no_warnings_and_passes_no_result_file(sc: Scenario) -> None:
@@ -516,8 +519,9 @@ def test_a_plan_without_session_plan_warnings_is_refused(sc: Scenario) -> None:
 
 
 @pytest.mark.parametrize(
-    ("exit_code", "code", "outer"), [(11, "vetoed", 11), (13, "escalated", 13), (12, "lower_failed", 12),
-     (20, "lower_failed", 12), (21, "lower_failed", 12), (10, "lower_failed", 12), (2, "lower_failed", 12)],
+    ("exit_code", "code", "outer"),
+    [(11, "vetoed", 11), (13, "escalated", 13), (12, "lower_failed", 12), (20, "lower_failed", 12),
+     (21, "lower_failed", 12), (10, "lower_failed", 12), (2, "lower_failed", 12)],
 )  # fmt: skip
 def test_kind_check_exit_codes_map_like_the_pre_run_errors(
     sc: Scenario, exit_code: int, code: str, outer: int
@@ -541,7 +545,7 @@ def test_a_kind_check_with_unreadable_output_or_a_missing_program_is_refused(
     assert missing.value.code == "tool_missing" and missing.value.details["tool"] == "agent-spawn"
 
 
-# --- the result file placeholder -----------------------------------------------------------------
+# --- the result file placeholder ----
 
 
 def test_the_result_path_is_a_private_placeholder_removed_afterwards(
@@ -579,7 +583,7 @@ def test_a_results_directory_with_a_loose_mode_is_tightened(paths: state.StatePa
         assert oct(os.stat(paths.subdir("results")).st_mode & 0o777) == "0o700"
 
 
-# --- headless launches ---------------------------------------------------------------------------
+# --- headless launches ----
 
 
 def run_headless(sc: Scenario, paths: state.StatePaths, **kw: Any) -> session.Launched:
@@ -778,7 +782,7 @@ def test_no_agent_and_no_result_leaves_an_orphan_error(
     assert caught.value.no_run is False and caught.value.code == "lower_failed"
 
 
-# --- pre-run errors ---------------------------------------------------------------------------------
+# --- pre-run errors ----
 
 
 @pytest.mark.parametrize(
@@ -801,6 +805,27 @@ def test_exits_that_produced_no_run_follow_the_pre_run_table(
     assert err.details["lower_error"]["message"] == "it did not work <b>"
 
 
+@pytest.mark.parametrize("exit_code", [129, 130, 143])
+def test_a_signal_exit_with_no_envelope_may_have_a_session(
+    sc: Scenario, paths: state.StatePaths, exit_code: int
+) -> None:
+    sc.add("agent-spawn", match=["launch"], forbid=["--dry-run"], exit=exit_code, stdout="")
+    with pytest.raises(LaunchError) as caught:
+        run_headless(sc, paths)
+    assert (caught.value.code, caught.value.no_run) == ("lower_failed", False)
+
+
+def test_an_interrupted_launch_envelope_before_any_supervisor_is_a_pre_run_error(
+    sc: Scenario, paths: state.StatePaths
+) -> None:
+    add_envelope(sc, ["launch"], ["--dry-run"], 12, agent_id=AGENT)
+    sc._entries["agent-spawn"][-1]["exit"] = 143  # type: ignore[attr-defined]
+    sc.write()
+    with pytest.raises(LaunchError) as caught:
+        run_headless(sc, paths)
+    assert (caught.value.no_run, caught.value.agent_id) == (True, AGENT)
+
+
 def test_an_escalation_message_names_where_the_owner_can_be_found(
     sc: Scenario, paths: state.StatePaths
 ) -> None:
@@ -810,11 +835,14 @@ def test_an_escalation_message_names_where_the_owner_can_be_found(
     assert f"agent-spawn show {AGENT}" in caught.value.message
 
 
+FORGED = json.dumps({"error": {"code": "failed", "message": "m", "agent_id": "ag-x; rm"}})
+
+
 def test_an_envelope_with_a_forged_agent_id_names_no_agent(
     sc: Scenario, paths: state.StatePaths
 ) -> None:
     sc.add("agent-spawn", match=["launch"], forbid=["--dry-run"], exit=12,
-           stdout='{"error": {"code": "failed", "message": "m", "agent_id": "ag-x; rm"}}\n')  # fmt: skip
+           stdout=FORGED)  # fmt: skip
     with pytest.raises(LaunchError) as caught:
         run_headless(sc, paths)
     assert caught.value.agent_id is None
@@ -908,7 +936,7 @@ def test_the_environment_passed_is_exactly_the_spawn_environment(
     assert seen["env"] == sc.env()
 
 
-# --- interactive launches ------------------------------------------------------------------------------
+# --- interactive launches ----
 
 
 class FakeProc:
@@ -1095,7 +1123,7 @@ def test_the_terminal_is_restored_after_a_launch(
     assert termios.tcgetattr(pty_tty.fd) == before
 
 
-# --- from the config --------------------------------------------------------------------------------------
+# --- from the config ----
 
 
 def test_from_config_takes_every_value_from_the_effective_config(tmp_path: Path) -> None:
@@ -1123,3 +1151,72 @@ def test_from_config_takes_every_value_from_the_effective_config(tmp_path: Path)
         config, draft_id=DRAFT, mode="headless", prompt_file=Path("/p/p.md"), actor="auto:cron"
     )
     assert explicit.actor == "auto:cron"
+
+
+# --- an interactive launch on a real pseudo-terminal ----
+
+CHILD = str(Path(__file__).parent / "pty_child.py")
+
+
+def pty_launch(pty: Any, sc: Scenario, tmp_path: Path) -> Any:
+    env = {
+        "TC_FAKE_SCENARIO": str(sc.path),
+        "TC_FAKE_PYTHON": sys.executable,
+        "TC_PROGRAM": sc.program("agent-spawn"),
+    }
+    return pty([sys.executable, "-I", CHILD, "tc-launch"], env=env, cols=200)
+
+
+def test_the_interactive_launch_prints_one_result_line_and_writes_the_file(
+    pty: Any, sc: Scenario, tmp_path: Path
+) -> None:
+    """V-18 (against the fake): agent-spawn has the terminal, prints its line and the file."""
+    add_launch(sc, done_result())
+    s = pty_launch(pty, sc, tmp_path)
+    s.wait_for("leftover=")
+    screen = s.screen
+    assert "launched done source=result_file exit=0" in screen
+    assert '"agent_id": "ag-abcdefgh"' in screen and screen.count('"outcome": "done"') >= 1
+    assert "restored=True fg-after=True" in screen and "leftover=0" in screen
+    assert s.wait_exit() == 0
+    argv = sc.calls("agent-spawn")[0]["argv"]
+    assert "--placement" in argv and "--wait" not in argv
+
+
+def test_an_interactive_exit_14_is_read_from_the_file_on_the_terminal(
+    pty: Any, sc: Scenario, tmp_path: Path
+) -> None:
+    add_launch(sc, done_result("exited-unreported"), exit=14)
+    s = pty_launch(pty, sc, tmp_path)
+    s.wait_for("leftover=")
+    assert "launched exited-unreported source=result_file exit=14" in s.screen
+    assert s.wait_exit() == 0
+
+
+def test_a_launch_that_agent_spawn_refuses_leaves_the_terminal_restored(
+    pty: Any, sc: Scenario, tmp_path: Path
+) -> None:
+    add_error(sc, 11, agent_id=AGENT)
+    s = pty_launch(pty, sc, tmp_path)
+    s.wait_for("leftover=")
+    assert "launch-error vetoed no_run=True" in s.screen
+    assert "restored=True fg-after=True" in s.screen
+    assert s.wait_exit() == 11
+
+
+def test_sigterm_during_an_interactive_launch_is_forwarded_and_the_run_is_mapped(
+    pty: Any, sc: Scenario, tmp_path: Path
+) -> None:
+    sc.add("agent-spawn", match=["launch"], forbid=["--dry-run"], delay=20, exit=0, stdout="")
+    s = pty_launch(pty, sc, tmp_path)
+    s.wait_for("booted")
+    deadline = time.monotonic() + 15
+    while not sc.calls("agent-spawn") and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert sc.calls("agent-spawn")
+    s.send_signal(signal.SIGTERM)
+    s.wait_for("leftover=")
+    # the fake exits 143 on SIGTERM with no output: a launch with no run and no usable result
+    assert "launch-error lower_failed no_run=False" in s.screen
+    assert "restored=True fg-after=True" in s.screen
+    s.wait_exit()

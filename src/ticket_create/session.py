@@ -94,6 +94,7 @@ _OUTCOMES: Final = frozenset(
         "lost", "not-started", "vetoed", "escalated",
     }
 )  # fmt: skip
+_SIGNAL_EXITS: Final = frozenset({129, 130, 143})
 _REPORT_STATUSES: Final = frozenset({"done", "blocked", "needs-input", "failed"})
 _WORD: Final = r"[a-z][a-z0-9_-]{0,63}"
 _ENV_NAME: Final = r"[A-Za-z_][A-Za-z0-9_]{0,127}"
@@ -724,7 +725,7 @@ def launch(
     paths: StatePaths,
     *,
     tty: Tty | None = None,
-    start: Callable[..., gateway.InteractiveProcess] = gateway.start_interactive,
+    start: Callable[..., Any] = gateway.start_interactive,
     grace: float = FORWARD_GRACE,
 ) -> Launched:
     """Run ``agent-spawn launch`` and map the result (Draft order steps 6 and 7).
@@ -776,7 +777,7 @@ def _run_interactive(
     tty: Tty,
     bound: float | None,
     *,
-    start: Callable[..., gateway.InteractiveProcess],
+    start: Callable[..., Any],
     grace: float,
 ) -> tuple[int | None, int | None]:
     """Run on the human's terminal; returns ``(exit code or None, forwarded signal)``.
@@ -879,6 +880,14 @@ def _map(
             inner = parsed.get("error") if parsed is not None else None
             envelope = inner if isinstance(inner, dict) else None  # pyright: ignore[reportUnknownVariableType]
             known_agent = _agent_id(envelope.get("agent_id")) if envelope else None  # pyright: ignore[reportUnknownMemberType]
+        if envelope is None and code in _SIGNAL_EXITS:
+            raise LaunchError(
+                "lower_failed",
+                f"agent-spawn ended on a signal (exit {code}) and said nothing; "
+                "the session may exist",
+                no_run=False,
+                details={"tool": "agent-spawn"},
+            )
         raise _pre_run_error(code, envelope, known_agent)
     if doc is not None and envelope is None and doc.get("dry_run") is None:
         run = _run(doc.get("run"), doc.get("first_working_at"))

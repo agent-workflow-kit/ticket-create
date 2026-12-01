@@ -100,7 +100,7 @@
   ],
   "error": {
     "code": "tool_missing",
-    "message": "not found or not executable on PATH: agent-spawn. Install with: agent-spawn: uv tool install git+https://github.com/agent-workflow-kit/agent-spawn",
+    "message": "not found or not executable on PATH: agent-spawn. Install with: agent-spawn: uv tool install git+https://github.com/agent-workflow-kit/agent-spawn. agent-spawn also needs wtctl installed, even with --worktree none",
     "reason": null,
     "retryable": false,
     "outcome_unknown": false,
