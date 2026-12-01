@@ -87,14 +87,22 @@ def read_seed(
     stdin_fd: int = 0,
     timeout: float = SEED_TIMEOUT,
 ) -> str | None:
-    """The idea text from ``--idea`` or ``--idea-file F|-``; ``None`` when neither is given.
+    """The idea text from ``--idea`` or ``--idea-file F|-``; ``None`` when none is given.
 
-    The text is untrusted and is returned unsanitized (the fence sanitizes it). ``idea_file`` of
-    ``-`` reads ``stdin_fd``. Anything wrong is exit 2 ``invalid_argument``. The caller has
-    already refused ``-`` outside headless mode (``stdin_conflict``) and both flags together.
+    A seed that is blank after ``strip`` counts as not given and is ``None`` too. The text is
+    untrusted and is returned unsanitized (the fence sanitizes it). ``idea_file`` of ``-`` reads
+    ``stdin_fd``. Anything wrong is exit 2 ``invalid_argument``. The caller has already refused
+    ``-`` outside headless mode (``stdin_conflict``) and both flags together.
     """
     if idea is not None and idea_file is not None:
         raise ValueError("--idea and --idea-file cannot be combined")
+    text = _read_seed_text(idea, idea_file, stdin_fd, timeout)
+    return text if text is not None and text.strip() else None
+
+
+def _read_seed_text(
+    idea: str | None, idea_file: str | None, stdin_fd: int, timeout: float
+) -> str | None:
     if idea is not None:
         try:
             size = len(idea.encode("utf-8"))
@@ -139,7 +147,7 @@ def _read_stdin(fd: int, timeout: float) -> str:
         raise invalid_argument("--idea-file -: stdin cannot be read") from None
     if total > IDEA_CAP:
         raise invalid_argument(f"--idea-file -: stdin is larger than the cap of {IDEA_CAP} bytes")
-    decoded = artifact.decode_text(b"".join(chunks))
+    decoded = artifact.decode_text(b"".join(chunks), what="stdin")
     if isinstance(decoded, artifact.Failure):
         raise invalid_argument(f"--idea-file -: {decoded.message}")
     return decoded.text
@@ -147,8 +155,10 @@ def _read_stdin(fd: int, timeout: float) -> str:
 
 # --- the fence ------------------------------------------------------------------------
 
-_OPENERS = "<＜﹤"  # the less-than sign and the characters that normalize to it
-_TAG_START = rf"[{_OPENERS}]\s*/?\s*"
+_OPENERS = "[<＜﹤]"  # the less-than sign and the characters that normalize to it
+# Skipped between the opener and the word: whitespace, combining marks and the solidus (also its
+# full-width form and the two that NFKD leaves alone: the fraction slash and the division slash).
+_SLASHES = "/／⁄∕"
 _LOOKAHEAD = 128
 
 
@@ -165,35 +175,48 @@ def _folded(text: str) -> str:
 def neutralize(text: str) -> str:
     """Turn every opening or closing ``untrusted`` tag look-alike into ``&lt;...``.
 
-    Case, whitespace around the slash, a full-width or small less-than sign, full-width letters
-    and combining marks do not hide a look-alike. Other text, including a bare ``<``, is kept.
+    Case, whitespace, slashes (also full-width and look-alike ones) and combining marks around
+    the slash, a full-width or small less-than sign and full-width letters do not hide a
+    look-alike. Other text, including a bare ``<``, is kept.
     """
-
-    def repl(m: re.Match[str]) -> str:
-        window = m.string[m.end() : m.end() + _LOOKAHEAD]
-        if _folded(window).startswith("untrusted"):
-            return "&lt;" + m.group()[1:]
-        return m.group()
-
-    return re.sub(_TAG_START, repl, text)
-
-
-def _cut(text: str) -> str:
-    data = text.encode("utf-8")
-    if len(data) <= BLOCK_CAP:
-        return text
-    kept = data[:BLOCK_CAP].decode("utf-8", errors="ignore")
-    dropped = len(data) - len(kept.encode("utf-8"))
-    return f"{kept}\n[truncated: {dropped} bytes]"
+    out: list[str] = []
+    last = 0
+    for m in re.finditer(_OPENERS, text):
+        i = m.end()
+        while i < len(text) and (
+            text[i].isspace() or text[i] in _SLASHES or unicodedata.combining(text[i])
+        ):
+            i += 1
+        if _folded(text[i : i + _LOOKAHEAD]).startswith("untrusted"):
+            out.append(text[last : m.start()])
+            out.append("&lt;")
+            last = m.end()
+    out.append(text[last:])
+    return "".join(out)
 
 
 def fence(text: str, source: Source, nonce: str) -> str:
-    """``text`` as an untrusted block: sanitized, neutralized, cut at ``BLOCK_CAP``, fenced."""
+    """``text`` as an untrusted block: sanitized, neutralized, cut at ``BLOCK_CAP``, fenced.
+
+    Only a bounded prefix is neutralized: the kept text ends within ``BLOCK_CAP`` characters of
+    the sanitized text, and a look-alike that starts there ends within ``_LOOKAHEAD`` more.
+    ``N`` of the marker counts the dropped bytes of the neutralized prefix plus those of the
+    rest, which is not neutralized.
+    """
     if source not in _SOURCES:
         raise ValueError(f"unknown block source {source!r}")
     if not re.fullmatch(_HEX32, nonce):
         raise ValueError("the nonce is 32 lowercase hex characters")
-    body = _cut(neutralize(sanitize(text)))
+    clean = sanitize(text)
+    head = clean[: BLOCK_CAP + _LOOKAHEAD]
+    rest = len(clean[len(head) :].encode("utf-8"))
+    data = neutralize(head).encode("utf-8")
+    if rest == 0 and len(data) <= BLOCK_CAP:
+        body = data.decode("utf-8")
+    else:
+        kept = data[:BLOCK_CAP].decode("utf-8", errors="ignore")
+        dropped = len(data) - len(kept.encode("utf-8")) + rest
+        body = f"{kept}\n[truncated: {dropped} bytes]"
     return f'<untrusted source="{source}" id="{nonce}">\n{body}\n</untrusted id="{nonce}">'
 
 
@@ -204,7 +227,8 @@ def fence(text: str, source: Source, nonce: str) -> str:
 class Header:
     """The trusted values of the header; each is checked against its grammar by ``build_prompt``.
 
-    ``refused`` is ``code/detail`` (the two closed values of a refused artifact's ``failure``).
+    ``refused`` is ``code/detail`` (the closed values of a refused artifact's ``failure``), or
+    ``code`` alone when the failure has no detail.
     """
 
     draft_id: str
@@ -272,7 +296,7 @@ def _header_text(h: Header, prefetch: Prefetch | None) -> str:
         labels = [_check(x, grammars.TICKET_LABEL, "ticket label") for x in h.ticket_labels]
         fixed.append(f"- ticket_labels: {json.dumps(labels)}")
     if h.refused is not None:
-        _check(h.refused, r"[a-z_]{1,64}/[a-z_]{1,64}", "refusal")
+        _check(h.refused, r"[a-z_]{1,64}(/[a-z_]{1,64})?", "refusal")
         if not h.continuation:
             raise ValueError("a refusal needs a continuation")
 
@@ -395,6 +419,12 @@ def _random_name() -> str:
     return secrets.token_hex(8)
 
 
+def _write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view) :]
+
+
 @contextmanager
 def write_prompt(paths: StatePaths, draft_id: str, prompt: PromptFile) -> Iterator[Path]:
     """Write the prompt under ``prompts/`` (mode 0600, ``O_EXCL|O_NOFOLLOW``, a random name that
@@ -409,28 +439,28 @@ def write_prompt(paths: StatePaths, draft_id: str, prompt: PromptFile) -> Iterat
     try:
         if os.fstat(dfd).st_uid != os.geteuid():
             raise StateError("internal", 1, "prompts is not owned by the current user")
+        os.fchmod(dfd, 0o700)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
         fd = -1
         for _ in range(8):
-            candidate = f"{draft_id}.{_random_name()}.md"
+            # The name is set before the open so an interrupt right after it still unlinks the file.
+            name = f"{draft_id}.{_random_name()}.md"
             try:
-                fd = os.open(candidate, flags, 0o600, dir_fd=dfd)
+                fd = os.open(name, flags, 0o600, dir_fd=dfd)
             except FileExistsError:
+                name = None  # not ours
                 continue
             except OSError as exc:
+                name = None
                 raise StateError(
                     "internal", 1, f"cannot create a prompt file: {exc.strerror}"
                 ) from None
-            name = candidate
             break
         if name is None:
             raise StateError("internal", 1, "cannot find a free prompt file name")
         try:
             os.fchmod(fd, 0o600)
-            data = prompt.text.encode("utf-8")
-            view = memoryview(data)
-            while view:
-                view = view[os.write(fd, view) :]
+            _write_all(fd, prompt.text.encode("utf-8"))
         except OSError as exc:
             raise StateError(
                 "internal", 1, f"cannot write the prompt file: {exc.strerror}"
@@ -452,9 +482,12 @@ def staged_template(tmp_dir: Path, check: TemplateCheck) -> Iterator[Path]:
     """Copy the template (read through the strict reader, 256 KiB cap) to ``template.md`` in a
     new 0700 directory under ``tmp_dir``; the directory is deleted when the block ends.
 
-    An unreadable template is exit 2 ``invalid_config`` with ``details.config_key`` and nothing
-    is left behind.
+    A template the check rejected, or one the reader cannot read, is exit 2 ``invalid_config``
+    with ``details.config_key`` and nothing is left behind. A ``tmp_dir`` that is missing, is a
+    link or cannot be written is exit 1 ``internal``.
     """
+    if check.problem is not None:
+        raise check.error()
     read = artifact.read_text(check.path, cap=TEMPLATE_CAP)
     if isinstance(read, artifact.Failure):
         key = f"templates.{check.name}"[:256]
@@ -464,13 +497,21 @@ def staged_template(tmp_dir: Path, check: TemplateCheck) -> Iterator[Path]:
             reason="invalid_config",
             details={"config_key": key},
         )
-    folder = Path(tempfile.mkdtemp(prefix="template-", dir=tmp_dir))
+    folder: Path | None = None
     try:
-        target = folder / TEMPLATE_NAME
-        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
-        fd = os.open(target, flags, 0o600)
-        with os.fdopen(fd, "wb") as out:
-            out.write(read.text.encode("utf-8"))
+        try:
+            os.close(os.open(tmp_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC))
+            folder = Path(tempfile.mkdtemp(prefix="template-", dir=tmp_dir))
+            target = folder / TEMPLATE_NAME
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
+            fd = os.open(target, flags, 0o600)
+            try:
+                _write_all(fd, read.text.encode("utf-8"))
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            raise StateError("internal", 1, f"cannot stage the template: {exc.strerror}") from None
         yield target
     finally:
-        shutil.rmtree(folder, ignore_errors=True)
+        if folder is not None:
+            shutil.rmtree(folder, ignore_errors=True)

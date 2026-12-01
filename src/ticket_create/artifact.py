@@ -4,7 +4,7 @@ It reads the frozen artifact, the template, an idea file, the editor's file and 
 ``--set NAME=@FILE`` file. Public API (every function returns a result, none raises):
 
     read_text(path, *, cap)             strict UTF-8 text      -> TextFile | Failure
-    decode_text(data)                   strict UTF-8 of bytes  -> TextFile | Failure
+    decode_text(data, *, what=)         strict UTF-8 of bytes  -> TextFile | Failure
     read_json(path, *, cap)             strict JSON            -> JsonFile | Failure
     read_artifact(path, report, *, cap) frozen draft.json      -> JsonFile | Failure
 
@@ -131,14 +131,14 @@ def _load(path: str | os.PathLike[str], cap: int) -> tuple[bytes, str] | Failure
     return _decode(b"".join(chunks))
 
 
-def _decode(data: bytes) -> tuple[bytes, str] | Failure:
-    """Strict UTF-8 without a byte order mark."""
+def _decode(data: bytes, what: str = "the file") -> tuple[bytes, str] | Failure:
+    """Strict UTF-8 without a byte order mark; ``what`` names the source in the message."""
     if data.startswith(_BOM):
-        return _bad("frozen_file", "the file starts with a byte order mark")
+        return _bad("frozen_file", f"{what} starts with a byte order mark")
     try:
         return data, data.decode("utf-8", errors="strict")
     except UnicodeDecodeError:
-        return _bad("frozen_file", "the file is not valid UTF-8")
+        return _bad("frozen_file", f"{what} is not valid UTF-8")
 
 
 def _scan(text: str) -> str | None:
@@ -279,9 +279,12 @@ def read_text(path: str | os.PathLike[str], *, cap: int) -> TextFile | Failure:
         return _internal(exc)
 
 
-def decode_text(data: bytes) -> TextFile | Failure:
-    """Bytes the caller read (stdin, within its own cap) under the reader's UTF-8 rules."""
-    decoded = _decode(data)
+def decode_text(data: bytes, *, what: str = "the file") -> TextFile | Failure:
+    """Bytes the caller read (stdin, within its own cap) under the reader's UTF-8 rules.
+
+    ``what`` is the subject of the failure message (``"stdin"`` for stdin).
+    """
+    decoded = _decode(data, what)
     if isinstance(decoded, Failure):
         return decoded
     return TextFile(decoded[1], len(data), hashlib.sha256(data).hexdigest())
