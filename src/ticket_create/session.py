@@ -95,6 +95,8 @@ _OUTCOMES: Final = frozenset(
     }
 )  # fmt: skip
 _SIGNAL_EXITS: Final = frozenset({129, 130, 143})
+_SESSION_EXITS: Final = frozenset({0, 14, 15, 16, 17, 18}) | _SIGNAL_EXITS
+"""Exits after which a session may exist: never a pre-run error."""
 _REPORT_STATUSES: Final = frozenset({"done", "blocked", "needs-input", "failed"})
 _WORD: Final = r"[a-z][a-z0-9_-]{0,63}"
 _ENV_NAME: Final = r"[A-Za-z_][A-Za-z0-9_]{0,127}"
@@ -137,7 +139,6 @@ class Launch:
     caller_cwd: Path | None = None
     model: str | None = None
     timeout_s: float | None = None
-    decision_ids: tuple[str, ...] = ()
 
     @classmethod
     def from_config(
@@ -150,7 +151,6 @@ class Launch:
         input_file: Path | None = None,
         repo: str | None = None,
         actor: str | None = None,
-        decision_ids: Sequence[str] = (),
         caller_cwd: Path | None = None,
     ) -> Launch:
         """The launch the effective ``config`` describes.
@@ -189,7 +189,6 @@ class Launch:
             caller_cwd=caller_cwd,
             model=config.model,
             timeout_s=config.timeout_s,
-            decision_ids=tuple(decision_ids),
         )
 
 
@@ -206,8 +205,7 @@ def _abs_path(value: object, key: str) -> str:
         not isinstance(text, str)
         or not 2 <= len(text) <= _PATH_MAX
         or not text.startswith("/")
-        or "\0" in text
-        or "\n" in text
+        or any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in text)
         or ".." in text.split("/")
     ):
         raise _config_error(key, "must be an absolute path")
@@ -222,7 +220,11 @@ def _word(value: str, key: str, allowed: frozenset[str]) -> str:
 
 def _duration(seconds: float) -> str:
     """``timeout_s`` as a duration token (``90s``, or ``1500ms`` when it has a fraction)."""
-    if not math.isfinite(seconds) or not 0 < seconds <= _MAX_DURATION_S:
+    if (
+        isinstance(seconds, bool)
+        or not math.isfinite(seconds)
+        or not 0 < seconds <= _MAX_DURATION_S
+    ):
         raise _config_error("timeout", "must be a positive duration")
     if float(seconds).is_integer():
         return f"{int(seconds)}s"
@@ -303,12 +305,6 @@ def build_argv(
     if not re.fullmatch(grammars.ACTOR, launch.actor):
         raise ValueError("the actor is not valid")
     argv += ["--actor", launch.actor]
-    if len(launch.decision_ids) > grammars.MAX_DECISION_IDS:
-        raise ValueError("too many decision ids")
-    for decision in launch.decision_ids:
-        if not re.fullmatch(grammars.DECISION_ID, decision):
-            raise ValueError("a decision id is not valid")
-        argv += ["--decision-id", decision]
     if result_file is not None:
         argv += ["--result-file", _abs_path(result_file, "result_file")]
     if dry_run:
@@ -546,9 +542,16 @@ def _pre_run_error(
     *,
     escalated: bool = False,
     lower: Mapping[str, str] | None = None,
+    no_run: bool | None = None,
 ) -> LaunchError:
     """The pre-run error table: exit 11 vetoed, exit 13 (or an escalation) escalated, else
-    ``lower_failed``. ``details`` carry ``hook`` and ``lower_error`` only."""
+    ``lower_failed``. ``details`` carry ``hook`` and ``lower_error`` only.
+
+    ``no_run`` is true only for an exit that cannot come after a session started: not 0, not a
+    run outcome (14 to 18) and not an end by a signal (129, 130, 143). A caller that knows better
+    (the kind check never starts a session) passes it."""
+    if no_run is None:
+        no_run = exit_code is not None and exit_code not in _SESSION_EXITS
     lower_error = dict(lower) if lower is not None else _lower_error(envelope or {})
     hook = _clean((envelope or {}).get("hook"), 128)
     if exit_code == 11:
@@ -559,7 +562,12 @@ def _pre_run_error(
         if agent_id is not None:
             text += f" (agent-spawn show {agent_id} names the owner)"
     else:
-        code, text = "lower_failed", f"agent-spawn did not start the session (exit {exit_code})"
+        code = "lower_failed"
+        text = (
+            f"agent-spawn did not start the session (exit {exit_code})"
+            if no_run
+            else f"agent-spawn ended with no usable run (exit {exit_code}); the session may exist"
+        )
     details: dict[str, Any] = {}
     if code == "lower_failed":
         details["tool"] = "agent-spawn"
@@ -567,7 +575,7 @@ def _pre_run_error(
         details["hook"] = hook
     if lower_error:
         details["lower_error"] = lower_error
-    return LaunchError(code, text, no_run=True, agent_id=agent_id, details=details)
+    return LaunchError(code, text, no_run=no_run, agent_id=agent_id, details=details)
 
 
 def _phase_error(run: Run, exit_code: int | None, agent_id: str) -> LaunchError:
@@ -622,7 +630,7 @@ def kind_check(
         envelope = doc.get("error") if doc is not None else None
         envelope = envelope if isinstance(envelope, dict) else None
         agent = _agent_id(envelope.get("agent_id")) if envelope else None  # pyright: ignore[reportUnknownMemberType]
-        raise _pre_run_error(done.returncode, envelope, agent)  # pyright: ignore[reportUnknownArgumentType]
+        raise _pre_run_error(done.returncode, envelope, agent, no_run=True)  # pyright: ignore[reportUnknownArgumentType]
     if doc is None:
         raise _signal_failure("unreadable_output")
     return _judge_plan(doc)
@@ -712,7 +720,10 @@ def result_path(paths: StatePaths, draft_id: str) -> Iterator[Path]:
             try:
                 os.unlink(name, dir_fd=dfd)
             except OSError:
-                pass
+                try:  # a directory put in the file's place (unlink cannot remove it)
+                    os.rmdir(name, dir_fd=dfd)
+                except OSError:
+                    pass
         os.close(dfd)
 
 
@@ -766,6 +777,7 @@ def launch(
             if done.not_found:
                 raise _missing_tool()
             code, stdout, timed_out = done.returncode, done.stdout, done.timed_out
+            forwarded = done.forwarded_signal
         doc = _read_result_file(rpath)
     return _map(launch, spawn, code, doc, stdout, timed_out, forwarded)
 
@@ -875,11 +887,12 @@ def _map(
             details={"tool": "agent-spawn"},
         )
     if code not in _OUTCOME_EXITS and not _has_run(doc):
-        if envelope is None and doc is None:
+        if envelope is None:  # the file gave none (missing, unusable or no error in it)
             parsed = _parse_stdout(stdout) if stdout else None
             inner = parsed.get("error") if parsed is not None else None
             envelope = inner if isinstance(inner, dict) else None  # pyright: ignore[reportUnknownVariableType]
-            known_agent = _agent_id(envelope.get("agent_id")) if envelope else None  # pyright: ignore[reportUnknownMemberType]
+            if envelope:
+                known_agent = _agent_id(envelope.get("agent_id")) or known_agent  # pyright: ignore[reportUnknownMemberType]
         if envelope is None and code in _SIGNAL_EXITS:
             raise LaunchError(
                 "lower_failed",
@@ -896,7 +909,7 @@ def _map(
                 raise _phase_error(run, code, known_agent)
             return Launched(known_agent, run, code, "result_file", forwarded)
     if envelope is not None and code in _OUTCOME_EXITS:
-        raise _pre_run_error(code if code == 13 else 12, envelope, known_agent)
+        raise _pre_run_error(code, envelope, known_agent)
     return _from_show(spec, spawn, code, known_agent, forwarded)
 
 

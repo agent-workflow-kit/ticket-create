@@ -13,7 +13,7 @@ import re
 import signal
 import sys
 import time
-from dataclasses import replace
+from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -332,7 +332,6 @@ def test_the_interactive_argv_is_the_golden_list_with_every_optional_flag() -> N
             env_allowlist=("MY_VAR", "PATH"),
             model="some-model",
             timeout_s=90,
-            decision_ids=("d1", "d2"),
             plugin_dirs=(Path("/opt/p"),),
         ),
         result_file=Path("/r/f.json"),
@@ -352,7 +351,7 @@ def test_the_interactive_argv_is_the_golden_list_with_every_optional_flag() -> N
         "--env-allowlist-only", "LC_ALL", "--env-allowlist-only", "MY_VAR",
         "--model", "some-model", "--timeout", "90s", "--no-promote",
         "--label", "owner=ticket-create", "--label", f"draft={DRAFT}",
-        "--actor", "human:me", "--decision-id", "d1", "--decision-id", "d2",
+        "--actor", "human:me",
         "--result-file", "/r/f.json", "--json",
     ]  # fmt: skip
 
@@ -368,7 +367,7 @@ def test_the_launch_flags_equal_the_interface_table() -> None:
             session.build_argv(make_launch(mode=mode, **full), result_file=Path("/r/f.json"))
         )
     expected = table_flags()
-    assert used - {"--decision-id"} == expected
+    assert used == expected
     for never in ("--ephemeral", "--wait-timeout", "--yes", "--force", "--override-escalation"):
         assert never not in used
 
@@ -415,7 +414,8 @@ def test_the_cwd_default_and_the_config_override(
         {"timeout_s": float("inf")}, {"timeout_s": float("nan")},
         {"repo": "Host/x"}, {"repo": "h.example/p\n"}, {"repo": "--x"},
         {"actor": "robot:x"}, {"actor": "human:a\n"},
-        {"decision_ids": ("a b",)}, {"decision_ids": tuple(f"d{i}" for i in range(17))},
+        {"timeout_s": True}, {"prompt_file": Path("/a/b\rc")}, {"prompt_file": Path("/a/b\x1bc")},
+        {"prompt_file": Path("/a/b\x7fc")}, {"plugin_dirs": (Path("/a/\tb"),)},
         {"draft_id": "abc"}, {"mode": "window"},
         {"cwd": "caller"}, {"cwd": "elsewhere"}, {"caller_cwd": Path("-x"), "cwd": "caller"},
     ],
@@ -815,15 +815,92 @@ def test_a_signal_exit_with_no_envelope_may_have_a_session(
     assert (caught.value.code, caught.value.no_run) == ("lower_failed", False)
 
 
-def test_an_interrupted_launch_envelope_before_any_supervisor_is_a_pre_run_error(
-    sc: Scenario, paths: state.StatePaths
+@pytest.mark.parametrize("exit_code", [129, 130, 143])
+def test_a_signal_exit_with_an_envelope_is_never_a_pre_run_error(
+    sc: Scenario, paths: state.StatePaths, exit_code: int
 ) -> None:
+    """The interface: an agent-spawn ended by a signal is never a pre-run error."""
     add_envelope(sc, ["launch"], ["--dry-run"], 12, agent_id=AGENT)
-    sc._entries["agent-spawn"][-1]["exit"] = 143  # type: ignore[attr-defined]
+    sc._entries["agent-spawn"][-1]["exit"] = exit_code  # type: ignore[attr-defined]
     sc.write()
     with pytest.raises(LaunchError) as caught:
         run_headless(sc, paths)
-    assert (caught.value.no_run, caught.value.agent_id) == (True, AGENT)
+    assert (caught.value.no_run, caught.value.agent_id) == (False, AGENT)
+    assert caught.value.code == "lower_failed"
+
+
+@pytest.mark.parametrize("exit_code", [14, 15, 16, 17, 18])
+def test_an_outcome_exit_with_an_error_envelope_may_have_a_session(
+    sc: Scenario, paths: state.StatePaths, exit_code: int
+) -> None:
+    """Exits 14 to 18 are run outcomes: the caller must never delete the draft for them."""
+    add_envelope(sc, ["launch"], ["--dry-run"], exit_code, agent_id=AGENT)
+    with pytest.raises(LaunchError) as caught:
+        run_headless(sc, paths)
+    assert (caught.value.code, caught.value.no_run, caught.value.agent_id) == (
+        "lower_failed",
+        False,
+        AGENT,
+    )
+
+
+@pytest.mark.parametrize("exit_code", [14, 15, 16, 17, 18])
+def test_a_launch_phase_run_with_an_outcome_exit_is_not_a_pre_run_error(
+    sc: Scenario, paths: state.StatePaths, exit_code: int
+) -> None:
+    add_launch(sc, done_result("not-started"), exit=exit_code)
+    with pytest.raises(LaunchError) as caught:
+        run_headless(sc, paths)
+    assert (caught.value.code, caught.value.no_run) == ("lower_failed", False)
+
+
+def _run_returning(code: int, stdout: str = "", doc: dict[str, Any] | None = None) -> Any:
+    """A spawn ``run`` that writes ``doc`` as the result file and returns ``code``, ``stdout``."""
+
+    def run(argv: list[str], **kw: Any) -> gateway.GatewayResult:
+        if doc is not None and "--result-file" in argv:
+            Path(argv[argv.index("--result-file") + 1]).write_text(json.dumps(doc))
+        return gateway.GatewayResult(tuple(argv), code, stdout, "")
+
+    return run
+
+
+def test_the_stdout_envelope_is_read_when_the_file_has_no_error_envelope(
+    sc: Scenario, paths: state.StatePaths
+) -> None:
+    file_doc = done_result()
+    file_doc.update(run=None, phase=None, outcome=None, end_reason=None, exit_code=None)
+    stdout = json.dumps(envelope_for(11, agent_id=AGENT, hook="the-hook"))
+    run = _run_returning(11, stdout, file_doc)
+    with pytest.raises(LaunchError) as caught:
+        session.launch(make_launch(), spawn_for(sc, run=run), paths)
+    err = caught.value
+    assert (err.code, err.no_run, err.agent_id) == ("vetoed", True, AGENT)
+    assert err.details["hook"] == "the-hook"
+
+
+def test_a_headless_launch_reports_the_forwarded_signal(
+    sc: Scenario, paths: state.StatePaths
+) -> None:
+    def run(argv: list[str], **kw: Any) -> gateway.GatewayResult:
+        Path(argv[argv.index("--result-file") + 1]).write_text(json.dumps(done_result()))
+        return gateway.GatewayResult(tuple(argv), 0, "", "", forwarded_signal=signal.SIGTERM)
+
+    got = session.launch(make_launch(), spawn_for(sc, run=run), paths)
+    assert got.forwarded_signal == signal.SIGTERM
+
+
+def test_a_directory_put_in_the_placeholders_place_is_removed(paths: state.StatePaths) -> None:
+    with session.result_path(paths, DRAFT) as path:
+        os.unlink(path)
+        os.mkdir(path)
+    assert not os.path.lexists(path)
+
+
+def test_launch_has_no_decision_ids_and_the_flag_is_never_passed() -> None:
+    assert "decision_ids" not in {f.name for f in fields(Launch)}
+    argv = session.build_argv(make_launch(), result_file=Path("/r/f"))
+    assert "--decision-id" not in argv
 
 
 def test_an_escalation_message_names_where_the_owner_can_be_found(

@@ -575,11 +575,21 @@ def test_an_interrupt_between_the_start_and_the_wrapper_kills_and_reaps_the_chil
 
 
 def _raise_when_ready(ready: Path, *signals: int) -> threading.Thread:
-    """Raise each signal in this process once the child has written ``ready`` (bounded wait)."""
+    """Raise each signal in this process once the child is ready and ``run`` has its handlers in.
+
+    The child writes ``ready`` (its own handlers are in); the test then waits, bounded, until
+    every signal in ``signals`` has a handler other than the one the caller had when this was
+    called, which is how it knows ``run`` installed its routing. Call it from the main thread
+    before ``run``.
+    """
+    before = {sig: signal.getsignal(sig) for sig in signals}
+
+    def routed() -> bool:
+        return all(signal.getsignal(sig) is not before[sig] for sig in signals)
 
     def work() -> None:
         deadline = time.monotonic() + 20
-        while not ready.exists() and time.monotonic() < deadline:
+        while not (ready.exists() and routed()) and time.monotonic() < deadline:
             time.sleep(0.02)
         for sig in signals:
             signal.raise_signal(sig)
@@ -621,6 +631,7 @@ def test_forwarded_signals_reach_the_child_and_the_wait_goes_on(tmp_path: Path) 
             signal.signal(sig, handler)
     assert res.returncode == 7
     assert seen.read_text() == str(int(signal.SIGTERM))
+    assert res.forwarded_signal == signal.SIGTERM
 
 
 def test_an_ignored_signal_is_not_forwarded(tmp_path: Path) -> None:
@@ -643,3 +654,145 @@ def test_signal_options_are_restored_when_the_call_cannot_start() -> None:
     res = gateway.run(["/nonexistent/program"], env={}, forward_signals=(signal.SIGTERM,))
     assert res.not_found
     assert signal.getsignal(signal.SIGTERM) is before
+
+
+def test_no_forwarded_signal_is_none() -> None:
+    assert run_py("pass", forward_signals=(signal.SIGTERM,)).forwarded_signal is None
+
+
+# --- the window between the start and the wait ---
+
+
+class _Children:
+    """Records the process each patched start made and removes it afterwards, by exact pid."""
+
+    def __init__(self) -> None:
+        self.pids: list[int] = []
+
+    def cleanup(self) -> None:
+        for pid in self.pids:
+            try:
+                os.killpg(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
+
+
+@pytest.fixture
+def children() -> Any:
+    seen = _Children()
+    yield seen
+    seen.cleanup()
+
+
+def _raising_handlers(*sigs: int) -> dict[int, Any]:
+    def boom(signum: int, frame: object) -> None:
+        raise RuntimeError(f"signal {signum} reached the caller's own handler")
+
+    return {sig: signal.signal(sig, boom) for sig in sigs}
+
+
+def test_a_signal_right_after_the_start_is_forwarded_not_lost(
+    monkeypatch: pytest.MonkeyPatch, children: _Children
+) -> None:
+    """The routing is in place before the child exists: a signal in the window reaches it."""
+    real = subprocess.Popen
+
+    class Racing(real):  # type: ignore[misc, valid-type]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            children.pids.append(self.pid)
+            os.kill(os.getpid(), signal.SIGTERM)  # the signal lands in the window
+            time.sleep(0.05)
+
+    before = _raising_handlers(signal.SIGTERM)
+    try:
+        monkeypatch.setattr(gateway.subprocess, "Popen", Racing)
+        res = run_py("import time; time.sleep(30)", timeout=15, forward_signals=(signal.SIGTERM,))
+    finally:
+        for sig, handler in before.items():
+            signal.signal(sig, handler)
+    assert res.returncode == -signal.SIGTERM
+    assert res.forwarded_signal == signal.SIGTERM
+    assert not res.timed_out
+
+
+def test_handlers_are_restored_when_installing_them_fails_half_way(
+    monkeypatch: pytest.MonkeyPatch, children: _Children
+) -> None:
+    real_signal = signal.signal
+    calls: list[int] = []
+
+    def flaky(signum: int, handler: Any) -> Any:
+        if handler is not signal.SIG_IGN and callable(handler) and len(calls) == 1:
+            calls.append(signum)
+            raise OSError("cannot install")
+        if callable(handler) or handler is signal.SIG_IGN:
+            calls.append(signum)
+        return real_signal(signum, handler)
+
+    real = subprocess.Popen
+
+    class Recording(real):  # type: ignore[misc, valid-type]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            children.pids.append(self.pid)
+
+    before = _raising_handlers(signal.SIGTERM, signal.SIGHUP)
+    try:
+        monkeypatch.setattr(gateway.subprocess, "Popen", Recording)
+        monkeypatch.setattr(signal, "signal", flaky)
+        with pytest.raises(OSError, match="cannot install"):
+            run_py(
+                "import time; time.sleep(30)",
+                timeout=15,
+                forward_signals=(signal.SIGTERM, signal.SIGHUP),
+            )
+        monkeypatch.setattr(signal, "signal", real_signal)
+        restored = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP)}
+    finally:
+        for sig, handler in before.items():
+            real_signal(sig, handler)
+    assert getattr(restored[signal.SIGTERM], "__name__", None) == "boom"
+    assert getattr(restored[signal.SIGHUP], "__name__", None) == "boom"
+    for pid in children.pids:  # nothing was left running (a zombie is not running)
+        stat = Path(f"/proc/{pid}/stat")
+        assert not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] == "Z"
+
+
+def test_a_signal_after_the_leader_is_reaped_signals_nobody(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Between the reap and the handler restore the group id may be recycled: no signal goes."""
+    real = subprocess.Popen
+    sent: list[tuple[int, int]] = []
+    real_signal_group = gateway._signal_group
+
+    def record(pid: int, sig: int) -> None:
+        sent.append((pid, sig))
+        real_signal_group(pid, sig)
+
+    class Reaping(real):  # type: ignore[misc, valid-type]
+        reaped = False
+
+        def wait(self, timeout: float | None = None) -> int:
+            status = super().wait(timeout)
+            if not Reaping.reaped:
+                Reaping.reaped = True
+                os.kill(os.getpid(), signal.SIGTERM)  # after the reap, before the restore
+                time.sleep(0.05)
+            return status
+
+    before = _raising_handlers(signal.SIGTERM)
+    try:
+        monkeypatch.setattr(gateway.subprocess, "Popen", Reaping)
+        monkeypatch.setattr(gateway, "_signal_group", record)
+        res = run_py("pass", timeout=15, forward_signals=(signal.SIGTERM,))
+    finally:
+        for sig, handler in before.items():
+            signal.signal(sig, handler)
+    assert res.returncode == 0
+    assert [s for _pid, s in sent if s == signal.SIGTERM] == []
