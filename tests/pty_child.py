@@ -133,6 +133,232 @@ def mode_exit() -> None:
     sys.exit(int(sys.argv[2]) if len(sys.argv) > 2 else 0)
 
 
+# --- terminal prompt, restore and editor (issue #30) ----------------------------------
+
+DIRTY_TERMINAL = (
+    "\x1b[?2004h\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?25l\x1b[?7l"
+    "\x1b[?9h\x1b[?1005h\x1b[?1015h\x1b[?1004h"
+)
+
+
+def pending_bytes() -> int:
+    return struct.unpack("i", fcntl.ioctl(0, termios.FIONREAD, b"\0\0\0\0"))[0]
+
+
+def mode_tc_open() -> None:
+    from ticket_create.errors import CliError
+    from ticket_create.terminal import open_tty
+
+    try:
+        tty = open_tty()
+    except CliError as exc:
+        out(f"cli-error {exc.code} {exc.exit_code}\n")
+        sys.exit(exc.exit_code)
+    out("opened\n")
+    tty.close()
+    tty.close()  # closing twice is fine
+    out("closed\n")
+
+
+def mode_tc_prompt() -> None:
+    from ticket_create.terminal import SignalExit, open_tty, prompt, raise_on_signals
+
+    flags = set(sys.argv[2:])
+    tty = open_tty()
+    question = "Create? [y/N] "
+    if "wide" in flags:  # a question exactly as wide as the terminal
+        question = "Q" * os.get_terminal_size(tty.fd).columns
+    if "raw" in flags:  # no canonical mode, no echo, no signal keys; output stays cooked
+        attrs = termios.tcgetattr(tty.fd)
+        attrs[3] &= ~(termios.ICANON | termios.ECHO | termios.ISIG)
+        termios.tcsetattr(tty.fd, termios.TCSANOW, attrs)
+    before = termios.tcgetattr(tty.fd)
+    out("booted\n")
+    if "ahead" in flags:
+        out(f"pending={wait_for_input()}\n")
+    code = 0
+    try:
+        with raise_on_signals():
+            accepted = prompt(tty, question)
+        out(f"accepted={accepted}\n")
+        out(f"pending-after={pending_bytes()}\n")
+    except SignalExit as exc:
+        out(f"signal-exit {exc.code}\n")
+        code = exc.code
+    finally:
+        out(f"restored={termios.tcgetattr(tty.fd) == before}\n")
+    sys.exit(code)
+
+
+def mode_tc_session() -> None:
+    from ticket_create.terminal import SignalExit, open_tty, terminal_session
+
+    how = sys.argv[2]
+    tty = open_tty()
+    before = termios.tcgetattr(tty.fd)
+    code = 0
+    try:
+        with terminal_session(tty):
+            attrs = termios.tcgetattr(tty.fd)
+            attrs[3] &= ~(termios.ICANON | termios.ECHO | termios.ISIG)
+            termios.tcsetattr(tty.fd, termios.TCSANOW, attrs)
+            out(DIRTY_TERMINAL + "inside\n")
+            if how == "raise":
+                raise RuntimeError("boom")
+            if how == "signal":
+                raise SignalExit(143, signal.SIGTERM)
+    except RuntimeError:
+        out("runtime-error\n")
+    except SignalExit as exc:
+        code = exc.code
+    out(f"restored={termios.tcgetattr(tty.fd) == before}\n")
+    sys.exit(code)
+
+
+def mode_tc_edit() -> None:
+    from dataclasses import replace
+    from pathlib import Path
+
+    from ticket_create.config import load_config
+    from ticket_create.editor import Edited, edit_text
+    from ticket_create.terminal import SignalExit, open_tty, raise_on_signals
+
+    home = os.environ["HOME"]
+    base = load_config(env={"HOME": home, "XDG_CONFIG_HOME": home + "/.config"}).resolve(None)
+    config = replace(base, editor=os.environ.get("TC_EDITOR"), credential_env=("TC_SECRET",))
+    tmp_root = Path(os.environ["TC_TMP"])
+    tty = open_tty()
+    before = termios.tcgetattr(tty.fd)
+    out("booted\n")
+    code = 0
+    try:
+        with raise_on_signals():
+            result = edit_text(
+                config,
+                tty=tty,
+                tmp_root=tmp_root,
+                title="Old title",
+                body="old body",
+                grace=float(os.environ.get("TC_GRACE", "5")),
+            )
+        if isinstance(result, Edited):
+            out(f"edited title={result.title!r} body={result.body!r}\n")
+        else:
+            out(f"aborted {result.reason}\n")
+    except SignalExit as exc:
+        out(f"signal-exit {exc.code}\n")
+        code = exc.code
+    finally:
+        fg = os.tcgetpgrp(tty.fd) == os.getpgrp()
+        out(f"restored={termios.tcgetattr(tty.fd) == before} fg-after={fg}\n")
+        out(f"leftover={len(os.listdir(tmp_root))}\n")
+    sys.exit(code)
+
+
+def mode_editor() -> None:
+    """A fake editor: ``editor MODE [ARG...] PATH`` (the path is always the last argument)."""
+    how = sys.argv[2]
+    path = sys.argv[-1]
+    arg = sys.argv[3] if len(sys.argv) > 4 else ""
+    if how == "write":
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(arg.replace("\\n", "\n"))
+    elif how == "inspect":
+        mode = oct(os.stat(path).st_mode & 0o777)
+        dmode = oct(os.stat(os.path.dirname(path)).st_mode & 0o777)
+        fg = os.tcgetpgrp(0) == os.getpgrp()
+        own = os.getpgrp() == os.getpid()
+        body = (
+            f"file={mode} dir={dmode} cred={'TC_SECRET' in os.environ} "
+            f"keep={'TC_KEEP' in os.environ} fg={fg} own={own} tty={os.isatty(0)}"
+        )
+        with open(path, encoding="utf-8") as f:
+            initial = f.read().replace("\n", "|")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("Inspected\n\n" + f"init={initial} " + body + "\n")
+    elif how == "exit":
+        sys.exit(int(arg))
+    elif how == "die":
+        attrs = termios.tcgetattr(0)
+        attrs[3] &= ~(termios.ICANON | termios.ECHO | termios.ISIG)
+        termios.tcsetattr(0, termios.TCSANOW, attrs)
+        out(DIRTY_TERMINAL + "editing\n")
+        signal.raise_signal(signal.SIGKILL)
+    elif how == "delete":
+        os.unlink(path)
+    elif how == "truncate":
+        open(path, "w").close()
+    elif how == "spaces":
+        with open(path, "w") as f:
+            f.write("   \n\n")
+    elif how == "big":
+        from ticket_create.artifact import EDITOR_FILE_CAP
+
+        with open(path, "w") as f:
+            f.write("T\n\n" + "x" * EDITOR_FILE_CAP)
+    elif how == "symlink":
+        real = path + ".real"
+        with open(real, "w") as f:
+            f.write("Linked\n\nbody\n")
+        os.unlink(path)
+        os.symlink(real, path)
+    elif how == "fifo":
+        os.unlink(path)
+        os.mkfifo(path)
+    elif how == "longtitle":
+        with open(path, "w") as f:
+            f.write("x" * 300 + "\n\nbody\n")
+    elif how == "ctrltitle":
+        with open(path, "w") as f:
+            f.write("bad\x07title\n\nbody\n")
+    elif how == "badutf8":
+        with open(path, "wb") as f:
+            f.write(b"T\n\n\xff\xfe")
+    elif how == "bom":
+        with open(path, "wb") as f:
+            f.write(b"\xef\xbb\xbfT\n\nbody")
+    elif how == "wait-line":
+        out("editing\n")
+        sys.stdin.readline()
+        with open(path, "w") as f:
+            f.write("After wait\n\nbody\n")
+    elif how == "hold":
+
+        def on_term(_s: int, _f: FrameType | None) -> None:
+            out("got SIGTERM\n")
+            sys.exit(0)
+
+        def on_hup(_s: int, _f: FrameType | None) -> None:
+            out("got SIGHUP\n")
+            sys.exit(0)
+
+        def on_int(_s: int, _f: FrameType | None) -> None:
+            out("got SIGINT\n")
+            sys.exit(130)
+
+        signal.signal(signal.SIGTERM, on_term)
+        signal.signal(signal.SIGHUP, on_hup)
+        signal.signal(signal.SIGINT, on_int)
+        out(f"editing pid={os.getpid()}\n")
+        while True:
+            signal.pause()
+    elif how == "sigint-disp":
+        out(f"sigint-ignored={signal.getsignal(signal.SIGINT) is signal.SIG_IGN}\n")
+        sys.stdin.readline()
+    elif how == "stop":  # Ctrl-Z in an editor: the whole group stops until a SIGCONT
+        signal.raise_signal(signal.SIGTSTP)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("After stop\n\nbody\n")
+    elif how == "hold-stubborn":
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
+        out(f"editing pid={os.getpid()}\n")
+        while True:
+            signal.pause()
+    else:
+        raise SystemExit(f"unknown editor mode {how}")
+
+
 MODES = {
     "size": mode_size,
     "lines": mode_lines,
@@ -144,6 +370,11 @@ MODES = {
     "signals": mode_signals,
     "stubborn": mode_stubborn,
     "exit": mode_exit,
+    "tc-open": mode_tc_open,
+    "tc-prompt": mode_tc_prompt,
+    "tc-session": mode_tc_session,
+    "tc-edit": mode_tc_edit,
+    "editor": mode_editor,
 }
 
 if __name__ == "__main__":
