@@ -1,0 +1,1 @@
+{"default_site": "main", "sites": [{"default": true, "name": "main", "projects": ["DEMO"], "provider": "jira", "url": "https://tracker.example.test"}]}

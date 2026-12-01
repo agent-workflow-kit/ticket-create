@@ -16,7 +16,7 @@ import stat
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from . import resolve, siblings
+from . import resolve, siblings, ticketctl_client
 from .config import Config
 from .errors import CliError
 from .runtime import Context, Outcome
@@ -177,9 +177,9 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
             checks.append(_skipped("versions"))
         else:
             checks.append(_check("versions", error is None, error.code if error else None))
-        # TODO(#21): ``ticketctl validate --probe --json``; TODO(#25): the kind check and the
-        # ``mcp_inherited`` warning. Both are listed as skipped until those issues wire them.
-        checks.insert(4, _skipped("ticketctl"))
+        # TODO(#25): the kind check and the ``mcp_inherited`` warning are listed as skipped until
+        # that issue wires them.
+        checks.insert(4, _skipped("ticketctl") if any_missing else _ticketctl_check(ctx, config))
         checks.append(_skipped("kind_check"))
         if any(c.status == "unverified" for c in found):
             tools = ", ".join(c.tool for c in found if c.status == "unverified")
@@ -201,6 +201,21 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
     if error is not None:
         raise CliError(error.code, error.message, details=error.details, result=result)
     return Outcome(result, _text(result, notes))
+
+
+def _ticketctl_check(ctx: Context, config: Any) -> dict[str, Any]:
+    """``ticketctl validate --probe --json``: problems it finds are data (``ok: false``)."""
+    try:
+        client = ticketctl_client.Client(
+            ticketctl_client.build_env(ctx.env, config.credential_env),
+            config=config.ticketctl_config,
+        )
+        report = client.validate_probe(site=config.ticketctl_site)
+    except CliError as err:
+        lower = err.details.get("lower_error")
+        code = lower.get("code") if isinstance(lower, Mapping) else None
+        return _check("ticketctl", False, code if isinstance(code, str) else err.code)
+    return _check("ticketctl", report.ok, None if report.ok else "probe_problems")
 
 
 def _scope(repo_id: str | None, text: str) -> str:
