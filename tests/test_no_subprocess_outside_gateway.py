@@ -6,16 +6,25 @@ the allow-list below, importing a module that can start a process, naming a
 function that can start or signal one, or reaching for a dynamic-import or
 dynamic-attribute escape hatch (``eval``, ``exec``, ``getattr``, ``__import__``,
 ``import_module``, ``resolve_name``) is a violation unless the call passes a
-literal string that names nothing banned. The scan is by name, wherever the name
-appears, so an alias (``x = os; x.system(...)``) is caught too. Namespace
-reflection (``__dict__``, ``vars``, ``globals``, ``locals``, ``__getattribute__``,
-``attrgetter``) and source loading (``compile``, ``importlib.util`` and
-``importlib.machinery``, ``find_spec``, ``module_from_spec``, ``exec_module``,
-``load_module``, ``spec_from_file_location``) are banned names too.
+literal string that names nothing banned. Names that only start or signal a process
+(``Popen``, ``execv``, ``subprocess_exec`` and so on) are banned wherever they appear.
+Names that are also common in harmless code (``system``, ``kill``, ``fork``, ``popen``,
+``modules``, ``compile``, ``__dict__``) are banned where they are reached through a module:
+the scan follows imports, ``import ... as``, ``from ... import``, plain aliases
+(``x = os; x.system(...)``) and ``import_module('literal')`` to the real module, so
+``re.compile``, ``args.system`` and a variable named ``kill`` are fine while
+``os.system`` and its aliases are not. A dangerous module
+(``os``, ``sys``, ``builtins``, ``asyncio``, ``importlib``) passed around as a value is a
+violation, because the scan cannot follow it. The builtins ``compile``, ``vars``,
+``globals`` and ``locals`` are banned as bare names. Namespace reflection (``attrgetter``)
+and source loading (``importlib.util`` and ``importlib.machinery``, ``find_spec``,
+``module_from_spec``, ``exec_module``, ``load_module``, ``spec_from_file_location``)
+are banned names too.
 
-This is a deny-by-default name scan, not a proof. It cannot see a name built at
-run time by a route that is not listed, so it raises the cost of an accidental or
-lazy bypass; code review covers the rest.
+This is a deny-by-default scan, not a proof. A weak name on an object whose origin the
+scan cannot tell (a parameter, the result of an arbitrary call) is let through, and it
+cannot see a name built at run time by a route that is not listed, so it raises the cost
+of an accidental or lazy bypass; code review covers the rest.
 
 The allow-list is ``gateway.py``, this file (its snippets are strings, and it is
 the detector) and ``tests/test_gateway.py`` (which must signal the exact process
@@ -46,20 +55,36 @@ BANNED_MODULES = {
     "pexpect", "asyncio.subprocess", "importlib.util", "importlib.machinery", "operator",
 }  # fmt: skip
 
-# Names that start, replace or signal a process, banned wherever they appear as an
-# attribute (``anything.system``), a bare name or an imported name.
-BANNED_NAMES = {
-    "system", "popen", "fork", "forkpty", "startfile", "kill", "killpg",
-    "posix_spawn", "posix_spawnp",
+# Names that start, replace or signal a process, or reach one by reflection. A STRONG
+# name is specific enough to be banned wherever it appears: as an attribute of anything,
+# a bare name or an imported name. A WEAK name also occurs in harmless code (``re.compile``,
+# ``args.system``, ``x.modules``, a variable ``kill``), so it is banned only where it is
+# provably a reference into a module (see ``_Scope``), plus the four builtins below.
+STRONG_NAMES = {
+    "forkpty", "posix_spawn", "posix_spawnp",
     "execl", "execle", "execlp", "execlpe", "execv", "execve", "execvp", "execvpe",
     "spawnl", "spawnle", "spawnlp", "spawnlpe", "spawnv", "spawnve", "spawnvp", "spawnvpe",
     "Popen", "ProcessPoolExecutor", "CDLL", "PyDLL", "cdll", "pydll",
     "create_subprocess_exec", "create_subprocess_shell", "subprocess_exec", "subprocess_shell",
-    "subprocess", "modules",
-    # reflection and code loading that can reach a banned name through a computed string
-    "__dict__", "__getattribute__", "vars", "globals", "locals", "attrgetter", "compile",
+    "subprocess", "attrgetter",
     "load_module", "exec_module", "module_from_spec", "find_spec", "spec_from_file_location",
 }  # fmt: skip
+WEAK_NAMES = {
+    "system", "popen", "fork", "startfile", "kill", "killpg", "modules",
+    "__dict__", "__getattribute__", "vars", "globals", "locals", "compile",
+}  # fmt: skip
+BANNED_NAMES = STRONG_NAMES | WEAK_NAMES
+# Weak names that are builtins: banned as a bare name too (``compile(...)``, ``vars(x)``).
+BUILTIN_WEAK = {"vars", "globals", "locals", "compile"}
+# (module, name) pairs that are harmless although the name is weak.
+HARMLESS_PAIRS = {("re", "compile"), ("regex", "compile")}
+# Modules that own process-starting, signalling or code-loading names. A reference to one
+# of these that is not the base of an attribute access (``use(os)``, ``[os]``, ``return os``)
+# lets the module travel where this scan cannot follow, so it is a violation. A plain alias
+# (``x = os``) is followed instead.
+# Calls that replace one attribute of their first argument; allowed for a literal harmless name.
+PATCHERS = {"setattr", "object"}  # monkeypatch.setattr, unittest.mock.patch.object
+DANGEROUS_MODULES = {"os", "posix", "nt", "sys", "builtins", "asyncio", "importlib", "pkgutil"}
 
 # Escape hatches: allowed only as a call with a literal string argument that names
 # nothing banned. The value says which argument is the literal.
@@ -113,13 +138,87 @@ def _ref_name(node: ast.AST) -> str | None:
     return None
 
 
+_ALIAS_ROUNDS = 8
+
+
+class _Scope:
+    """Which names in one file are bound to a module, found by following imports and aliases.
+
+    The map is by name for the whole file, not per scope: a name bound to a module anywhere
+    is treated as that module everywhere (more violations, never fewer). Bindings come from
+    ``import a.b``, ``import a.b as x``, ``from a import b [as x]`` (``b`` may be a module),
+    plain aliases (``x = os``, ``x: T = os``), and ``import_module('lit')`` / ``__import__('lit')``
+    with a literal name. A name that is only ever a parameter, a loop variable or the result of
+    some other call is opaque: a weak name on it (``args.system``) is not a violation.
+    """
+
+    def __init__(self, nodes: list[ast.AST]) -> None:
+        self.modules: dict[str, set[str]] = {}
+        self.from_imports: dict[str, tuple[str, str]] = {}
+        assigns: list[tuple[list[ast.expr], ast.expr]] = []
+        for node in nodes:
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    if a.asname:
+                        self.modules.setdefault(a.asname, set()).add(a.name)
+                    else:
+                        top = a.name.split(".")[0]
+                        self.modules.setdefault(top, set()).add(top)
+            elif isinstance(node, ast.ImportFrom):
+                mod = ("." * node.level) + (node.module or "")
+                for a in node.names:
+                    if a.name != "*":
+                        bound = a.asname or a.name
+                        self.modules.setdefault(bound, set()).add(f"{mod}.{a.name}")
+                        self.from_imports[bound] = (mod, a.name)
+            elif isinstance(node, ast.Assign):
+                assigns.append((node.targets, node.value))
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                assigns.append(([node.target], node.value))
+        for _ in range(_ALIAS_ROUNDS):  # follow chains of aliases (bounded: ``x = x.y`` grows)
+            changed = False
+            for targets, value in assigns:
+                resolved = self.resolve(value)
+                for t in targets:
+                    if isinstance(t, ast.Name) and not resolved <= self.modules.get(t.id, set()):
+                        self.modules.setdefault(t.id, set()).update(resolved)
+                        changed = True
+            if not changed:
+                break
+
+    def resolve(self, node: ast.AST) -> set[str]:
+        """The dotted modules (or module members) ``node`` may refer to; empty when opaque."""
+        if isinstance(node, ast.Name):
+            return self.modules.get(node.id, set())
+        if isinstance(node, ast.Attribute):
+            return {f"{base}.{node.attr}" for base in self.resolve(node.value)}
+        if isinstance(node, ast.Call) and _ref_name(node.func) in {"import_module", "__import__"}:
+            literal = _literal_arg(node, _ref_name(node.func) or "")
+            if literal is not None and not _banned_word(literal):
+                return {literal}
+        return set()
+
+    def harmless_import(self, name: str) -> bool:
+        origin = self.from_imports.get(name)
+        return origin is not None and origin in HARMLESS_PAIRS
+
+
 def violations(source: str) -> list[str]:
     """Process-starting or process-hiding constructs in ``source``, as short descriptions."""
     found: list[str] = []
     tree = ast.parse(source)
+    nodes: list[ast.AST] = []  # one walk gives the nodes and each node's parent
+    parents: dict[int, ast.AST] = {}
+    todo: list[ast.AST] = [tree]
+    while todo:
+        node = todo.pop()
+        nodes.append(node)
+        for child in ast.iter_child_nodes(node):
+            parents[id(child)] = node
+            todo.append(child)
+    scope = _Scope(nodes)
     harmless_calls: set[int] = set()  # id() of the func node of an allowed literal call
-
-    for node in ast.walk(tree):
+    for node in nodes:
         if isinstance(node, ast.Call):
             name = _ref_name(node.func)
             if name in DYNAMIC:
@@ -127,7 +226,29 @@ def violations(source: str) -> list[str]:
                 if literal is not None and not _banned_word(literal):
                     harmless_calls.add(id(node.func))
 
-    for node in ast.walk(tree):
+    def escapes(node: ast.Name) -> bool:
+        """A dangerous module used as a value rather than as the base of an attribute."""
+        if not scope.modules.get(node.id, set()) & DANGEROUS_MODULES:
+            return False
+        parent = parents.get(id(node))
+        if isinstance(parent, ast.Attribute) and parent.value is node:
+            return False
+        if (
+            isinstance(parent, ast.Call)
+            and _ref_name(parent.func) in PATCHERS
+            and parent.args[:1] == [node]
+            and len(parent.args) > 1
+            and isinstance(parent.args[1], ast.Constant)
+            and isinstance(parent.args[1].value, str)
+            and not _banned_word(parent.args[1].value)
+        ):
+            return False  # ``monkeypatch.setattr(os, "read", spy)`` swaps one harmless name
+        if isinstance(parent, ast.Assign | ast.AnnAssign) and parent.value is node:
+            targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
+            return not all(isinstance(t, ast.Name) for t in targets)  # a plain alias is followed
+        return True
+
+    for node in nodes:
         line = getattr(node, "lineno", 0)
         if isinstance(node, ast.Import):
             for a in node.names:
@@ -143,18 +264,29 @@ def violations(source: str) -> list[str]:
                     continue
                 if _module_banned(f"{mod}.{a.name}" if mod else a.name):
                     found.append(f"from {mod or '.'} import {a.name} (line {line})")
+                elif (mod, a.name) in HARMLESS_PAIRS:
+                    continue
                 elif a.name in BANNED_NAMES or a.name in DYNAMIC:
                     found.append(f"from {mod or '.'} import {a.name} (line {line})")
         elif isinstance(node, ast.Attribute):
-            if node.attr in BANNED_NAMES or node.attr in ALWAYS_BANNED_REFERENCES:
+            if node.attr in STRONG_NAMES or node.attr in ALWAYS_BANNED_REFERENCES:
                 found.append(f".{node.attr} (line {line})")
+            elif node.attr in WEAK_NAMES:
+                for base in sorted(scope.resolve(node.value)):
+                    if (base, node.attr) not in HARMLESS_PAIRS:
+                        found.append(f"{base}.{node.attr} (line {line})")
             elif node.attr in DYNAMIC and id(node) not in harmless_calls:
                 found.append(f".{node.attr} without a harmless literal (line {line})")
         elif isinstance(node, ast.Name):
-            if node.id in BANNED_NAMES or node.id in ALWAYS_BANNED_REFERENCES:
+            if node.id in STRONG_NAMES or node.id in ALWAYS_BANNED_REFERENCES:
                 found.append(f"{node.id} (line {line})")
+            elif node.id in BUILTIN_WEAK:
+                if isinstance(node.ctx, ast.Load) and not scope.harmless_import(node.id):
+                    found.append(f"{node.id} (line {line})")
             elif node.id in DYNAMIC and id(node) not in harmless_calls:
                 found.append(f"{node.id} without a harmless literal (line {line})")
+            if isinstance(node.ctx, ast.Load) and escapes(node):
+                found.append(f"{node.id} used as a value (line {line})")
     return found
 
 
@@ -347,6 +479,8 @@ def test_detector_flags_each_way_of_starting_or_hiding_a_process(source: str) ->
         "import os\nos.getpid()\nos.environ.get('x')\nos.path.join('a', 'b')",
         "import os\nfrom os import path\npath.join('a', 'b')",
         "import sys\nsys.argv\nsys.exit(0)",
+        "import os\nmonkeypatch.setattr(os, 'read', spy)",
+        "import os\nwith patch.object(os, 'write', full):\n    pass",
         "import asyncio\nasyncio.run(main())",
     ],
 )
