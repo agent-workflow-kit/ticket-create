@@ -121,10 +121,13 @@ def post_draft_hook(**payload: Any) -> None:
 
 
 def offer_review(**facts: Any) -> None:
-    """After a ``ready`` interactive run on a terminal (no ``--json``, ``--result-file`` or
-    ``--no-review``): release the lease and offer ``Review and create now? [y/N]``.
+    """Called after a ``ready`` run, with the lease already released.
 
-    TODO(#40): the offer and the follow-on ``create`` call.
+    TODO(#40): for an interactive run on a terminal, when neither ``--json``, ``--result-file``
+    nor ``--no-review`` was given, run ``post-draft`` first (TODO(#28) places it before this
+    call) and ask ``Review and create now? [y/N]``; on yes run the ``create`` flow for the draft
+    and exit with its code. ``facts`` carries ``draft_id``, ``mode``, ``json``, ``result_file``
+    and ``no_review``. A headless run never asks.
     """
 
 
@@ -663,7 +666,14 @@ def _run_new(
         pending.raise_if_any()
         if isinstance(final, CliError):
             raise final
-        return final
+    # The lease is released here (the stack is closed), as the review offer needs.
+    if row is not None and row.status == "ready":
+        offer_review(
+            draft_id=draft_id, mode=prep.mode, json=ctx.json, result_file=args.result_file,
+            no_review=args.no_review,
+        )  # fmt: skip
+    assert isinstance(final, Outcome)
+    return final
 
 
 def _launch(
@@ -761,7 +771,6 @@ def _finish(
         )  # fmt: skip
     if err is None:
         assert row is not None
-        offer_review(draft_id=draft_id, no_review=args.no_review)
         doc = _document(_summary(row), _session_doc(result), warnings)
         text = (
             f"Draft {draft_id} is ready.\n"

@@ -484,6 +484,61 @@ def test_a_template_is_staged_as_template_md_passed_as_input_and_removed(h: Harn
     assert_clean(h)
 
 
+def test_an_idea_over_the_cap_is_invalid_argument_and_leaves_no_row(h: Harness) -> None:
+    r = h.draft("--mode", "headless", "--idea", "x" * (prompt.IDEA_CAP + 1))
+    assert (r.code, r.error["reason"]) == (2, "invalid_argument")
+    assert h.ids() == [] and h.launches() == []
+
+
+def test_an_empty_ticket_label_counts_as_not_given(h: Harness) -> None:
+    h.done(h.artifact())
+    h.teardown()
+    r = h.headless("--ticket-label", "")
+    assert r.code == 0, r.out
+    assert "ticket_labels" not in h.prompts[0]
+    row = _row_of(h)
+    assert row.seed.ticket_labels is None
+
+
+def test_the_seed_stores_the_fixed_values_and_the_size_never_the_text(h: Harness) -> None:
+    h.done(h.artifact())
+    h.teardown()
+    r = h.headless("--type", "Task", "--parent", "DEMO-2", "--ticket-label", "a",
+                   "--ticket-label", "b")  # fmt: skip
+    assert r.code == 0, r.out
+    seed = _row_of(h).seed
+    assert (seed.type, seed.parent, seed.ticket_labels) == ("Task", "DEMO-2", ("a", "b"))
+    assert (seed.has_seed, seed.seed_bytes) == (True, len("Add the thing"))
+
+
+def test_the_review_offer_comes_after_the_lease_is_released(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h.done(h.artifact())
+    h.teardown()
+    seen: list[dict[str, Any]] = []
+
+    def offer(**facts: Any) -> None:
+        seen.append({**facts, "leases": h.leases()})
+
+    monkeypatch.setattr(draft, "offer_review", offer)
+    assert h.headless("--no-review").code == 0
+    assert seen == [
+        {"draft_id": DRAFT, "mode": "headless", "json": True, "result_file": None,
+         "no_review": True, "leases": 0}
+    ]  # fmt: skip
+
+
+def test_no_review_offer_for_a_run_that_did_not_reach_ready(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h.launch_result("killed", 15)
+    offers: list[Any] = []
+    monkeypatch.setattr(draft, "offer_review", lambda **k: offers.append(k))
+    assert h.headless().code == 15
+    assert offers == []
+
+
 # --- prefetch --------------------------------------------------------------------------------
 
 
