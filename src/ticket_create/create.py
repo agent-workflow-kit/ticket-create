@@ -21,36 +21,57 @@ the environment, and nothing the model wrote reaches the screen except through t
 What this module does not do, and who does:
 
 * the write (the attempt transaction T10 to T14, ``ticketctl create --yes``, escalation): issue #37.
-  :class:`Approved` carries everything it needs (the plan, its hash, the request and the work
-  directory with its digests); until it lands the handler ends an approved round with exit 1
-  ``internal`` ("not implemented") and writes nothing;
-* ``accept`` (T15): issue #38; ``--again``'s write half is T10 (issue #37);
+  ``write_step`` is its seam: it gets the :class:`~ticket_create.finish.CreateCall` (``open_write``,
+  ``mark_sent``, ``answer``, ``end_write`` and ``attempt_made`` keep the audit pair, the signal
+  deferral and ``post-create`` right) and the :class:`Approved` hand-off, which carries everything
+  it needs (the plan, its hash, the request and the work directory with its digests). Until it
+  lands the seam ends an approved round with exit 1 ``internal`` ("not implemented") and writes
+  nothing;
+* ``accept`` (T15): issue #38 (``accept_step``); ``--again``'s write half is T10 (issue #37);
 * the sprint step and the sprint-only run: issue #39 (``--sprint`` and ``--board`` are saved as
-  the draft's selector here);
-* the finish step (audit pair, ``post-create``, deferred signals, the exit-code rule): issue #36.
-  This module only guarantees what it owns on every exit: the work directory is deleted, the lease
-  released and the terminal restored.
+  the draft's selector here).
+
+The finish step, the deferral of signals in the write window and the exit-code rule are
+:mod:`ticket_create.finish` (issue #36); ``run`` below hands it the parts of this module's
+cleanup: the work directory, the lease, the hook runner, the terminal and the store.
 """
 
 from __future__ import annotations
 
 import argparse
+import signal
+import time
 from collections.abc import Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from typing import Any
 
-from . import drafts, gate, log, overrides, prefetch, screen_state, siblings, transitions
+from . import (
+    audit,
+    drafts,
+    gate,
+    hooks,
+    log,
+    overrides,
+    prefetch,
+    screen_state,
+    siblings,
+    transitions,
+)
 from . import ticketctl_client as tc
 from .config import Config
 from .drafts import Draft
 from .editor import Edited, EditorAbort, edit_text
-from .errors import CliError
+from .errors import CliError, internal_error
+from .finish import CreateCall, Parts
+from .records import RecordInvalid
 from .review import FactValues, Item, build_facts, build_items, render_screen, suggested_value
 from .runtime import Context, Outcome, normalize_actor_name
 from .sanitize import sanitize
 from .screen_state import ScreenState, check_freeze, existing_ticket, plan_and_screen, prompt_line
 from .state import StateError, Store, open_store
 from .terminal import (
+    SignalExit,
     Tty,
     deferred_signals,
     open_tty,
@@ -583,15 +604,11 @@ class Review:
 
     # -- every exit
 
-    def close(self) -> None:
-        """Delete the work directory and release the lease; never raises."""
+    def delete_workdir(self) -> None:
+        """Delete the work directory of the last round (a part of the finish step)."""
         if self.workdir is not None:
             self.workdir.delete()
             self.workdir = None
-        try:
-            self.entered.release(self.store.conn)
-        except StateError:
-            pass  # an unreleased lease expires; the call's own result is what the caller needs
 
 
 # --- the handler ----------------------------------------------------------------------------
@@ -623,73 +640,175 @@ def _declined(decision: Cancelled, draft_id: str) -> CliError:
     )
 
 
+@dataclass
+class _Resources:
+    """What a call opened, for the finish step to close (any of it may be missing)."""
+
+    tty: Tty | None = None
+    store: Store | None = None
+    logger: log.LogWriter | None = None
+    entered: gate.Entered | None = None
+    runner: hooks.HookRunner | None = None
+    review: Review | None = None
+
+    def delete_workdir(self) -> None:
+        if self.review is not None:
+            self.review.delete_workdir()
+
+    def release_lease(self) -> None:
+        if self.entered is not None and self.store is not None:
+            try:
+                self.entered.release(self.store.conn)
+            except StateError:
+                pass  # an unreleased lease expires; the call's own result is what the caller needs
+
+    def hold(self) -> Any:
+        """Renew the lease while ``post-create`` runs (a slow hook must not outlast it)."""
+        lease = self.entered.lease if self.entered is not None else None
+        return lease.renewing() if lease is not None else nullcontext()
+
+    def wait_hooks(self) -> None:
+        if self.runner is not None:
+            self.runner.__exit__(None, None, None)  # waits for async hooks, logs them
+
+    def close(self) -> None:
+        try:
+            if self.tty is not None:
+                self.tty.close()
+        finally:
+            if self.store is not None:
+                self.store.close()
+
+
+def write_step(call: CreateCall, review: Review, approved: Approved) -> Outcome:
+    """Step 6: the write (issue #37). The seam ``run`` calls after the human's yes."""
+    # TODO(#37): workdir.verify(), the attempted record (call.open_write), T10, `create --yes`
+    #   (call.mark_sent, call.answer, call.attempt_made, call.end_write), escalation, T11 to T14.
+    raise CliError("internal", NOT_IMPLEMENTED)
+
+
+def accept_step(call: CreateCall, review: Review, chosen: AcceptChosen) -> Outcome:
+    """Step 6a: ``accept`` (issue #38). The seam ``run`` calls after the human typed ``accept``."""
+    # TODO(#38): T15, one audit outcome record `accepted` and `call.accepted = True`.
+    raise CliError("internal", NOT_IMPLEMENTED)
+
+
+def _steps(
+    ctx: Context,
+    args: argparse.Namespace,
+    call: CreateCall,
+    res: _Resources,
+    actor: str,
+    flags: overrides.Flags,
+) -> Outcome:
+    """Create order steps 1 to 8 up to the finish step."""
+    if not args.dry_run:
+        res.tty = open_tty()  # no terminal: exit 13 needs_human, before anything else
+    try:
+        res.store = open_store(ctx.env)
+    except StateError as exc:
+        raise CliError(exc.code, exc.message) from None
+    paths = res.store.paths
+    res.logger = log.open_log(paths.root)
+    call.logger = res.logger
+    call.auditor = audit.open_audit(paths.root)
+    res.entered = entered = _enter(ctx, res.store, args, res.logger)
+    row = entered.row
+    call.draft_id, call.site, call.project = row.draft_id, row.site, row.project
+    if entered.decision.plan in ("sprint_only", "sprint_only_stored"):
+        # TODO(#39): the sprint-only run (sets call.sprint_ran and call.sprint_step)
+        raise CliError("internal", "the sprint-only run is not implemented yet")
+    repo_config = ctx.config(row.repo)
+    res.runner = hooks.HookRunner(
+        repo_config.hooks,
+        env=ctx.env,
+        credential_env=repo_config.credential_env,
+        logger=res.logger,
+    )
+    res.review = review = Review(
+        ctx, args, store=res.store, entered=entered, flags=flags, actor=actor, config=repo_config
+    )
+    call.site, call.project = review.draft.site, review.draft.project
+    if args.dry_run:
+        return review.dry()
+    assert res.tty is not None
+    assert entered.lease is not None
+    with entered.lease.renewing():  # the prompt may stay open past the lease's TTL
+        decision = review.interactive(res.tty)
+    call.site, call.project = review.draft.site, review.draft.project
+    if isinstance(decision, Cancelled):
+        raise _declined(decision, row.draft_id)
+    if isinstance(decision, AcceptChosen):
+        return accept_step(call, review, decision)
+    return write_step(call, review, decision)
+
+
+def _command_event(call: CreateCall, res: _Resources, code: int, started: float) -> None:
+    """The ``command`` log event of this call; a lost one never changes the result."""
+    if res.logger is None:
+        return
+    fields: dict[str, Any] = {
+        "command": "create",
+        "exit_code": code,
+        "duration_ms": int((time.monotonic() - started) * 1000),
+    }
+    if call.draft_id:
+        fields["draft_id"] = call.draft_id
+    if call.last_create_attempt is not None:
+        fields["plan_sha256"] = call.last_create_attempt.plan_sha256
+    try:
+        res.logger.try_append("command", level="info" if code == 0 else "warn", **fields)
+    except RecordInvalid:
+        pass
+
+
 def run(ctx: Context, args: argparse.Namespace) -> Outcome:
-    """The ``create`` handler: Create order steps 1 to 5 (see the module doc)."""
+    """The ``create`` handler: Create order steps 1 to 8 (see the module doc).
+
+    Every exit passes ``CreateCall.finish`` once, and the call ends with ``final_exit`` (the
+    write's result whenever a write may have landed, else a remembered signal, else the step's
+    exit). The result is returned or raised only after the finish step completed.
+    """
+    started = time.monotonic()
     config = ctx.config()
     actor = _actor(ctx, config)
     flags = overrides.flags_from_args(args)
-    review: Review | None = None
-    entered: gate.Entered | None = None
-    tty: Tty | None = None
-    store: Store | None = None
+    call = CreateCall(actor=actor, decision_ids=ctx.decision_ids)
+    res = _Resources()
     with raise_on_signals():  # first, before the gate: SIGINT, SIGHUP, SIGTERM end the call
         try:
-            if not args.dry_run:
-                tty = open_tty()  # no terminal: exit 13 needs_human, before anything else
             try:
-                store = open_store(ctx.env)
-            except StateError as exc:
-                raise CliError(exc.code, exc.message) from None
-            entered = _enter(ctx, store, args)
-            if entered.decision.plan in ("sprint_only", "sprint_only_stored"):
-                # TODO(#39): the sprint-only run
-                raise CliError("internal", "the sprint-only run is not implemented yet")
-            repo_config = ctx.config(entered.row.repo)
-            review = Review(
-                ctx,
-                args,
-                store=store,
-                entered=entered,
-                flags=flags,
-                actor=actor,
-                config=repo_config,
-            )
-            if args.dry_run:
-                return review.dry()
-            assert tty is not None
-            assert entered.lease is not None
-            with entered.lease.renewing():  # the prompt may stay open past the lease's TTL
-                decision = review.interactive(tty)
-            if isinstance(decision, Cancelled):
-                raise _declined(decision, entered.row.draft_id)
-            # TODO(#37): Approved goes to the write (attempt transaction, `create --yes`);
-            # TODO(#38): AcceptChosen goes to accept; TODO(#36): the finish step wraps all of it.
-            raise CliError("internal", NOT_IMPLEMENTED)
+                call.exit = _steps(ctx, args, call, res, actor, flags)
+            except SignalExit as sig:
+                call.exit = sig
+            except KeyboardInterrupt:
+                call.exit = SignalExit(130, signal.SIGINT)
+            except CliError as err:
+                call.exit = err
+            except BaseException as exc:  # noqa: BLE001 - every exit passes the finish step
+                call.exit = internal_error(exc)
         finally:
-            with deferred_signals():  # the cleanup runs to its end; a signal then ends the call
-                _cleanup(review, entered, tty, store)
+            call.finish(
+                Parts(
+                    delete_workdir=res.delete_workdir,
+                    post=res.runner.post if res.runner is not None else None,
+                    hold=res.hold,
+                    release_lease=res.release_lease,
+                    wait_hooks=res.wait_hooks,
+                    close=res.close,
+                )
+            )
+        final = call.final_exit()
+    _command_event(call, res, call.final_code(), started)
+    if isinstance(final, Outcome):
+        return final
+    raise final
 
 
-def _cleanup(
-    review: Review | None, entered: gate.Entered | None, tty: Tty | None, store: Store | None
-) -> None:
-    """Delete the work directory, release the lease, close the terminal and the store."""
-    if review is not None:
-        review.close()
-    elif entered is not None and store is not None:  # refused before the review began
-        try:
-            entered.release(store.conn)
-        except StateError:
-            pass
-    if tty is not None:
-        tty.close()
-    if store is not None:
-        store.close()
-
-
-def _enter(ctx: Context, store: Store, args: argparse.Namespace) -> gate.Entered:
+def _enter(
+    ctx: Context, store: Store, args: argparse.Namespace, logger: log.LogWriter
+) -> gate.Entered:
     """The gate (Create order, step 1): the draft, the live check, the lease, the Gate table."""
-    paths = store.paths
     spawn = gate.AgentSpawn(env=siblings.child_env(ctx.env))
     request = gate.Request("create", again=args.again, sprint=args.sprint is not None)
     return gate.enter(
@@ -699,7 +818,7 @@ def _enter(ctx: Context, store: Store, args: argparse.Namespace) -> gate.Entered
         spawn=spawn,
         opener=lambda: open_store(ctx.env),
         take_lease=not args.dry_run,
-        on_event=log.lease_callback(log.open_log(paths.root)),
+        on_event=log.lease_callback(logger),
     )
 
 

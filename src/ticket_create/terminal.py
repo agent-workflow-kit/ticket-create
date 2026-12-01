@@ -14,7 +14,7 @@ import select
 import signal
 import termios
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from types import FrameType
 from typing import Any
@@ -55,6 +55,27 @@ class SignalExit(BaseException):
         super().__init__(f"signal exit {code}")
         self.code = code
         self.signum = signum
+
+
+def signal_exit(signum: int) -> SignalExit:
+    """The :class:`SignalExit` of SIGINT, SIGHUP or SIGTERM (130, 129, 143)."""
+    return SignalExit(_SIGNAL_CODES[signal.Signals(signum)], signum)
+
+
+def deferral_handlers(remember: Callable[[int, FrameType | None], None]) -> dict[int, Any]:
+    """Install ``remember`` for SIGINT, SIGHUP and SIGTERM; return the handlers it replaced.
+
+    Main thread only (elsewhere nothing is installed and the result is empty).
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return {}
+    return {sig: signal.signal(sig, remember) for sig in _SIGNAL_CODES}
+
+
+def put_back(previous: dict[int, Any]) -> None:
+    """Reinstall the handlers :func:`deferral_handlers` returned."""
+    for sig, old in previous.items():
+        signal.signal(sig, old)
 
 
 @contextmanager
