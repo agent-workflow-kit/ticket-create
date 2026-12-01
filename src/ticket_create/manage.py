@@ -290,6 +290,13 @@ def _item_text(items: list[Item]) -> str:
     for i in items:
         if i["result"] == "refused":
             lines.append(f"{i['draft_id']}: refused ({i['reason']}), the draft is kept")
+        elif i["result"] == "teardown_failed" and i["agent"] == "torn_down":
+            lines.append(
+                f"{i['draft_id']}: the agent was torn down but the draft could not be deleted, "
+                "the draft is kept (run discard or prune again)"
+            )
+            if i["csession_id"] is not None:
+                lines.append(f"  claude-session forget --purge {i['csession_id']}")
         elif i["result"] == "teardown_failed":
             lines.append(
                 f"{i['draft_id']}: the agent could not be torn down, the draft is kept "
@@ -427,10 +434,13 @@ def _outcome_error(items: list[Item]) -> CliError | None:
     refused = sum(1 for i in items if i["result"] == "refused")
     if refused:
         return CliError("refused", f"{refused} draft(s) are live and were kept", reason="live")
-    if any(i["result"] == "teardown_failed" for i in items):
-        return CliError(
-            "lower_failed",
-            "an agent could not be torn down; its draft was kept",
-            details={"tool": "agent-spawn"},
+    failed = [i for i in items if i["result"] == "teardown_failed"]
+    if failed:
+        # agent "torn_down": the teardown worked and only the row could not be deleted
+        message = (
+            "an agent was torn down but its draft could not be deleted; the draft was kept"
+            if all(i["agent"] == "torn_down" for i in failed)
+            else "an agent could not be torn down; its draft was kept"
         )
+        return CliError("lower_failed", message, details={"tool": "agent-spawn"})
     return None

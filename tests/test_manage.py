@@ -569,6 +569,31 @@ def test_discard_reports_an_item_whose_row_could_not_be_deleted_after_the_teardo
     assert world.store.conn.execute("SELECT count(*) FROM lease").fetchone() == (0,)
 
 
+def test_discard_row_kept_after_a_good_teardown_says_the_agent_was_torn_down(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ticket_create import transitions
+
+    d = world.draft(1, "failed", agent_id=AGENT)
+    world.show_agent("parked", d)
+    world.sc.add("agent-spawn", match=["teardown", AGENT], stdout="{}")
+
+    def lost(*a: object, **k: object) -> None:
+        raise transitions.LostRace("the row changed")
+
+    monkeypatch.setattr(transitions, "apply", lost)
+    code, doc, _ = world.run("discard", d, "--yes", schema="cli/discard.json")
+    assert code == 12 and doc["error"]["code"] == "lower_failed"
+    assert doc["error"]["details"] == {"tool": "agent-spawn"}
+    message = doc["error"]["message"]
+    assert "was torn down" in message and "could not be torn down" not in message
+    from ticket_create.manage import _item_text
+
+    text = _item_text(doc["results"])
+    assert "could not be torn down" not in text and "was torn down" in text
+    assert f"claude-session forget --purge {CSESSION}" in text
+
+
 def test_discard_question_puts_the_unknown_note_before_the_choice(world: World) -> None:
     d = world.draft(1, "unknown")
     world.listing([])

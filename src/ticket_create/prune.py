@@ -226,6 +226,10 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
             except terminal.SignalExit as sig:  # the lease is released; log what was done so far
                 manage.log_command(writer, "prune", sig.code, started, _counts(results))
                 raise
+            except (StateError, CliError) as exc:  # a fault, not contention: log what was done
+                err = exc if isinstance(exc, CliError) else manage.cli_error(exc)
+                manage.log_command(writer, "prune", err.exit_code, started, _counts(results))
+                raise
             manage.log_command(writer, "prune", 0, started, _counts(results))
     except StateError as exc:
         raise manage.cli_error(exc) from None

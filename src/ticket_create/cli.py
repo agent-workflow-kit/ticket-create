@@ -16,9 +16,9 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, NoReturn, TextIO
+from typing import Any, NoReturn, TextIO, TypeVar, overload
 
 from . import __version__, grammars
 from .commands import COMMANDS, Command
@@ -43,20 +43,38 @@ DESCRIPTION = "Skill-wrapper that drafts tickets with Claude and creates them af
 
 EXIT_SIGINT = 130
 
+_N = TypeVar("_N")
+
 
 class _Parser(argparse.ArgumentParser):
     """A parser whose errors raise exit 2 ``invalid_argument`` instead of exiting itself."""
 
-    # A command whose positionals take several values (``discard A --yes B``) sets this.
-    intermixed = False
     _intermixing = False
+
+    def __init__(self, *args: Any, intermixed: bool = False, **kwargs: Any) -> None:
+        # A command whose positionals take several values (``discard A --yes B``) sets this.
+        self.intermixed = intermixed
+        super().__init__(*args, **kwargs)
 
     def error(self, message: str) -> NoReturn:
         raise invalid_argument(message)
 
-    def parse_known_args(  # type: ignore[override]
-        self, args: Sequence[str] | None = None, namespace: argparse.Namespace | None = None
-    ) -> tuple[argparse.Namespace | None, list[str]]:
+    @overload
+    def parse_known_args(
+        self, args: Iterable[str] | None = None, namespace: None = None
+    ) -> tuple[argparse.Namespace, list[str]]: ...
+
+    @overload
+    def parse_known_args(
+        self, args: Iterable[str] | None, namespace: _N
+    ) -> tuple[_N, list[str]]: ...
+
+    @overload
+    def parse_known_args(self, *, namespace: _N) -> tuple[_N, list[str]]: ...
+
+    def parse_known_args(
+        self, args: Iterable[str] | None = None, namespace: Any = None
+    ) -> tuple[Any, list[str]]:
         if not self.intermixed or self._intermixing:
             return super().parse_known_args(args, namespace)
         self._intermixing = True  # parse_known_intermixed_args calls back into this method
@@ -105,8 +123,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_globals(parser, "")
     sub = parser.add_subparsers(dest="command", metavar="<command>", parser_class=_Parser)
     for command in COMMANDS:
-        child = sub.add_parser(command.name, help=command.help, allow_abbrev=False)
-        child.intermixed = command.intermixed  # type: ignore[attr-defined]
+        child = sub.add_parser(
+            command.name, help=command.help, allow_abbrev=False, intermixed=command.intermixed
+        )
         _add_globals(child, "sub_")
         command.add_arguments(child)
     return parser

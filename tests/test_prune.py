@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from datetime import UTC, datetime, timedelta
@@ -329,3 +330,32 @@ def test_other_state_errors_are_not_mapped_to_locked(
 
     monkeypatch.setattr(prune.transitions, "apply", broken)
     assert world.run("prune")[0] == 1
+
+
+def test_a_state_error_still_logs_the_command_event_with_the_counts_so_far(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ticket_create.state import StateError
+
+    first = world.draft(1, "failed", updated=ago(41))
+    world.draft(2, "failed", updated=ago(40))
+    world.listing([])
+    real = prune.transitions.apply
+    calls: list[str] = []
+
+    def second_breaks(*a: Any, **k: Any) -> Any:
+        calls.append(a[1])
+        if len(calls) > 1:
+            raise StateError("internal", 1, "disk problem")
+        return real(*a, **k)
+
+    monkeypatch.setattr(prune.transitions, "apply", second_breaks)
+    assert world.run("prune")[0] == 1
+    assert world.ids() == [world.ids()[0]] and first not in world.ids()
+    events = [
+        json.loads(line) for line in (world.store.paths.root / "log.jsonl").read_text().splitlines()
+    ]
+    commands = [e for e in events if e.get("event") == "command"]
+    assert len(commands) == 1
+    assert commands[0]["command"] == "prune" and commands[0]["exit_code"] == 1
+    assert commands[0]["counts"] == {"deleted": 1}
