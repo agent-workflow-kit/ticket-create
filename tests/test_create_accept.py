@@ -37,6 +37,7 @@ from .test_create_finish import (
     log_events,
     pairs,
 )
+from .test_create_sprint import add_fail, add_ok, add_plan, open_sprint, sprint_calls, sprint_writes
 from .test_create_write import pty_tty  # noqa: F401 - fixture
 from .test_ticketctl_client import envelope
 
@@ -194,16 +195,6 @@ def test_accept_leaves_the_attempts_of_other_generations_alone(
     )
     assert go(e)[0] == 0
     assert [(a.generation, a.outcome) for a in e.row().attempts] == [(0, "unknown"), (1, "reused")]
-
-
-def test_accept_keeps_a_requested_sprint_pending(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    e = seeded(tmp_path, monkeypatch, sprint=drafts.Sprint(selector="open"))
-    code, out, _ = go(e)
-    assert code == 0 and "sprint: pending" in out
-    row = e.row()
-    assert row.sprint.step == "pending" and row.status == "sprint_failed"
 
 
 def test_accept_with_a_vanished_match_writes_nothing_and_calls_no_create(
@@ -564,10 +555,13 @@ def test_again_with_an_explicit_sprint_gives_the_new_generation_that_sprint(
     answer_get(e)
     monkeypatch.setattr("ticket_create.create.open_tty", lambda: PTY[0])
     choose_accept(monkeypatch)
+    open_sprint(e)
+    add_plan(e)
+    add_ok(e)
     code, _, _ = go(e, "--again", "--sprint", "open")
     assert code == 0
     row = e.row()
-    assert row.generation == 1 and row.sprint.selector == "open" and row.sprint.step == "pending"
+    assert row.generation == 1 and row.sprint.selector == "open" and row.sprint.step == "done"
 
 
 @pytest.mark.parametrize("status", ["created", "sprint_failed"])
@@ -633,3 +627,232 @@ def test_a_failure_after_the_accept_was_applied_is_still_exit_0(
     row = e.row()
     assert row.created_key == EXISTING and row.status == "created"
     assert [a.outcome for a in row.attempts] == ["reused"]
+
+
+# --- the sprint step after an accept (issue #39 helper, wired here) ----------------------------
+
+
+def sprint_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str = "ready", **changes: Any
+) -> Env:
+    e = seeded(tmp_path, monkeypatch, status, sprint=drafts.Sprint(selector="open"), **changes)
+    open_sprint(e)
+    return e
+
+
+def spy_facts(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    facts: list[dict[str, Any]] = []
+    real = CreateCall.post_create_fields
+
+    def spy(self: CreateCall) -> dict[str, Any]:
+        out = real(self)
+        facts.append(out)
+        return out
+
+    monkeypatch.setattr(CreateCall, "post_create_fields", spy)
+    return facts
+
+
+def test_accept_then_the_sprint_step_adds_the_existing_ticket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    facts = spy_facts(monkeypatch)
+    e = sprint_env(tmp_path, monkeypatch, status="unknown", specs=[(0, "unknown")])
+    add_plan(e)
+    add_ok(e)
+    code, out, err = go(e)
+    assert code == 0, err
+    assert out == (
+        f"{EXISTING}\n{EXISTING_URL}\nan existing ticket was recorded; nothing was created\n"
+        "sprint: done\n"
+    )
+    row = e.row()
+    assert (row.status, row.created_key) == ("created", EXISTING)
+    assert row.sprint.step == "done" and row.sprint.id == "2"
+    [write] = sprint_writes(e)
+    assert write[:3] == ["sprint", "add", EXISTING] and "--sprint=2" in write
+    assert creates(e) == []
+    assert pairs(e) == [
+        ("outcome", "create", "accepted"),
+        ("attempted", "sprint_add", "attempted"),
+        ("outcome", "sprint_add", "done"),
+    ]
+    [f] = facts
+    assert f["result"] == "reused" and f["key"] == EXISTING and f["sprint_step"] == "done"
+    assert f["attempt"] is None and f["dedupe_key"] is None
+    assert_clean(e)
+
+
+def test_accept_then_the_sprint_json_carries_reused_and_the_done_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = sprint_env(tmp_path, monkeypatch)
+    add_plan(e)
+    add_ok(e)
+    code, out, _ = go(e, "--json")
+    assert code == 0
+    doc = json.loads(out)
+    assert doc["ticket"] == {"key": EXISTING, "url": EXISTING_URL, "reused": True}
+    assert doc["sprint_step"] == "done" and doc["draft"]["status"] == "created"
+    assert doc["sprint"]["step"] == "done"
+
+
+def test_accept_then_an_unchanged_sprint_plan_records_done_with_no_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = sprint_env(tmp_path, monkeypatch)
+    add_plan(e, steps=False)
+    code, out, _ = go(e)
+    assert code == 0 and "sprint: done" in out
+    assert sprint_writes(e) == [] and e.row().sprint.step == "done"
+    assert e.row().status == "created"
+
+
+def test_accept_then_a_failed_sprint_is_a_partial_with_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    facts = spy_facts(monkeypatch)
+    e = sprint_env(tmp_path, monkeypatch, status="unknown", specs=[(0, "unknown")])
+    add_plan(e)
+    add_fail(e, 11, "vetoed", details={"hook": "pre-sprint", "hook_stderr": "no sprints today"})
+    code, out, _ = go(e, "--json")
+    assert code == 12
+    doc = json.loads(out)
+    error = doc["error"]
+    assert error["code"] == "partial" and error["details"]["key"] == EXISTING
+    assert error["details"]["step"] == "sprint_add"
+    assert doc["ticket"] == {"key": EXISTING, "url": EXISTING_URL, "reused": True}
+    assert doc["sprint_step"] == "failed" and doc["draft"]["status"] == "sprint_failed"
+    row = e.row()
+    assert row.created_key == EXISTING and row.sprint.step == "failed"
+    assert [a.outcome for a in row.attempts] == ["reused"]  # the accept stands
+    assert pairs(e) == [
+        ("outcome", "create", "accepted"),
+        ("attempted", "sprint_add", "attempted"),
+        ("outcome", "sprint_add", "failed"),
+    ]
+    assert creates(e) == []
+    [f] = facts
+    assert f["result"] == "partial" and f["sprint_step"] == "failed" and f["key"] == EXISTING
+    assert_clean(e)
+
+
+def test_accept_then_a_failed_sprint_plan_is_a_partial_with_nothing_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = sprint_env(tmp_path, monkeypatch)
+    e.scenario.add(
+        "ticketctl",
+        match=["sprint", "add", "--dry-run"],
+        stdout_json=envelope("sprint_closed", reason="sprint_closed"),
+        schema="ticketctl/cli/error.json",
+        exit=20,
+    )
+    code, out, _ = go(e, "--json")
+    error = json.loads(out)["error"]
+    assert code == 12 and error["code"] == "partial" and error["details"]["key"] == EXISTING
+    assert error["details"]["step"] == "sprint_dry_run"
+    assert sprint_writes(e) == []
+    assert e.row().sprint.step == "failed" and e.row().status == "sprint_failed"
+
+
+def test_accept_then_an_unknown_sprint_outcome_is_a_partial_never_repeated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = sprint_env(tmp_path, monkeypatch)
+    add_plan(e, times=None)
+    add_fail(e, 12, "timeout", outcome_unknown=True)
+    code, _, err = go(e)
+    assert code == 12 and EXISTING in err
+    assert len(sprint_writes(e)) == 1
+    assert pairs(e)[-1] == ("outcome", "sprint_add", "unknown")
+
+
+def test_accept_without_a_sprint_never_calls_the_sprint_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = seeded(tmp_path, monkeypatch)
+    code, out, _ = go(e)
+    assert code == 0 and "sprint" not in out
+    assert sprint_calls(e) == [] and e.row().sprint == drafts.Sprint()
+    assert pairs(e) == [("outcome", "create", "accepted")]
+
+
+def test_accept_under_again_with_a_sprint_adds_the_ticket_to_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = Env(tmp_path)
+    seed(e, "unknown", [(0, "unknown")])
+    e.plan(plan_doc(steps=False, match=EXISTING, description=BODY, key=f"{KEY0}:1"), times=None)
+    answer_get(e)
+    monkeypatch.setattr("ticket_create.create.open_tty", lambda: PTY[0])
+    choose_accept(monkeypatch)
+    open_sprint(e)
+    add_plan(e)
+    add_ok(e)
+    code, out, err = go(e, "--again", "--sprint", "open")
+    assert code == 0 and "sprint: done" in out, err
+    row = e.row()
+    assert row.generation == 1 and row.status == "created"
+    assert row.sprint.selector == "open" and row.sprint.step == "done"
+    assert [(a.generation, a.outcome) for a in row.attempts] == [(0, "reused")]
+    [write] = sprint_writes(e)
+    assert write[2] == EXISTING
+
+
+def sprint_write_with_signal(monkeypatch: pytest.MonkeyPatch, signum: int) -> None:
+    """A signal that arrives while the sprint write call is in flight."""
+    from ticket_create import ticketctl_client as tc
+
+    real = tc.Client.sprint_add_write
+
+    def write(self: tc.Client, *a: Any, **kw: Any) -> Any:
+        signal.raise_signal(signum)  # deferred: remembered, not raised
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(tc.Client, "sprint_add_write", write)
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGHUP, signal.SIGTERM])
+def test_a_signal_in_the_sprint_write_after_an_accept_never_changes_the_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signum: int
+) -> None:
+    e = sprint_env(tmp_path, monkeypatch)
+    add_plan(e)
+    add_ok(e)
+    sprint_write_with_signal(monkeypatch, signum)
+    code, out, _ = go(e)
+    assert code == 0 and "sprint: done" in out
+    assert e.row().sprint.step == "done"
+    assert_clean(e)
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGHUP, signal.SIGTERM])
+def test_a_signal_in_a_failed_sprint_write_after_an_accept_is_still_a_partial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signum: int
+) -> None:
+    e = sprint_env(tmp_path, monkeypatch)
+    add_plan(e)
+    add_fail(e, 11, "vetoed")
+    sprint_write_with_signal(monkeypatch, signum)
+    code, out, err = go(e, "--json")
+    assert code == 12, err  # partial with the key: never 130, 129 or 143
+    assert json.loads(out)["error"]["details"]["key"] == EXISTING
+    assert e.row().created_key == EXISTING and e.row().status == "sprint_failed"
+    assert_clean(e)
+
+
+def test_a_failure_building_the_result_after_a_failed_sprint_is_still_the_partial(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = sprint_env(tmp_path, monkeypatch)
+    add_plan(e)
+    add_fail(e, 11, "vetoed")
+
+    def boom(*a: Any, **kw: Any) -> Any:
+        raise RuntimeError("result building failed")
+
+    monkeypatch.setattr(create, "_result_doc", boom)
+    code, _, err = go(e)
+    assert code == 12 and EXISTING in err
+    assert e.row().status == "sprint_failed"

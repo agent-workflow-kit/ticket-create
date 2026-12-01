@@ -1339,17 +1339,33 @@ def accept_step(call: CreateCall, review: Review, chosen: AcceptChosen) -> Outco
     try:
         _log_state(call, draft_id, row.status, applied.draft.status, "accepted")
         _accept_audit(call, applied.draft, planned, ticket.key)
+    except Exception:  # noqa: BLE001 - the accept was applied; the sprint step still runs
+        pass
+    failed = None
+    if applied.draft.sprint.step == "pending":
+        # The sprint step (issue #39). It never raises for a failed step (a sprint bug is a
+        # `partial` too); a failure here is exit 12 `partial` with the key, never a signal exit
+        # (`CreateCall.final_exit`) and never lost to the fallback below.
+        failed = sprint_after_create(call, review, ticket.key, ticket.url or "")
+    try:
         doc = _result_doc(review, planned, ticket=shown)
-        # TODO(#39): the sprint step runs here when the draft has a sprint (step `pending`); it
-        #   sets call.sprint_ran and call.sprint_step and may end the call with exit 12 `partial`.
+    except Exception:  # noqa: BLE001 - the accept was applied
+        doc = None
+        if failed is None:
+            return fallback
+    if failed is not None:
+        failed.draft_id = draft_id
+        if doc is not None:
+            failed.result = doc
+        raise failed
+    try:
         lines = [sanitize(ticket.key)]
         if ticket.url is not None:
             lines.append(sanitize(ticket.url))
         lines.append("an existing ticket was recorded; nothing was created")
-        if applied.draft.sprint.step == "pending":
-            lines.append("sprint: pending")
-        result = doc if doc is not None else {"ticket": shown}
-        return Outcome(result=result, text="\n".join(lines) + "\n")
+        if call.sprint_step == "done":
+            lines.append("sprint: done")
+        return Outcome(result=doc or {"ticket": shown}, text="\n".join(lines) + "\n")
     except Exception:  # noqa: BLE001 - the accept was applied
         return fallback
 

@@ -220,7 +220,7 @@ class CreateCall:
         try:
             self.auditor.append(self._entry("attempted", record, {"outcome": "attempted"}))
         except BaseException:
-            if not self.write_may_have_landed:
+            if not self.write_may_have_landed and not self.accepted:
                 self.restore_signals()  # a pending signal still decides the exit (final_exit)
             raise
         self.records.append(record)
@@ -255,8 +255,8 @@ class CreateCall:
     def end_write(self, record: OpenRecord) -> None:
         """The call definitely wrote nothing: signals work again and a remembered one is raised."""
         record.may_have_landed = False
-        if self.write_may_have_landed:
-            return  # an earlier write of this call may have landed: keep deferring
+        if self.write_may_have_landed or self.accepted:
+            return  # an earlier write or an applied accept: keep deferring (a signal never decides)
         self.restore_signals()
         if self.pending_signal is not None:
             raise signal_exit(self.pending_signal)
@@ -278,8 +278,10 @@ class CreateCall:
             return CliError(  # no mapped result (a signal, a bug): never claim either as the exit
                 "outcome_unknown", "the outcome of the write is not known", outcome_unknown=True
             )
-        if self.accepted and isinstance(exit_, Outcome):
-            return exit_  # an applied accept is a result: a signal never changes it
+        if self.accepted and (
+            isinstance(exit_, Outcome) or (isinstance(exit_, CliError) and exit_.code == "partial")
+        ):
+            return exit_  # an applied accept is a result (or a partial): a signal never changes it
         if self.pending_signal is not None:
             return signal_exit(self.pending_signal)
         if exit_ is None:
