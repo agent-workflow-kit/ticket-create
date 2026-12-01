@@ -20,9 +20,11 @@ the environment, and nothing the model wrote reaches the screen except through t
 
 What this module does not do, and who does:
 
-* ``accept`` (T15): issue #38 (``accept_step``);
-* the sprint step and the sprint-only run: issue #39 (``--sprint`` and ``--board`` are saved as
-  the draft's selector here).
+* ``accept`` (T15): issue #38 (``accept_step``).
+
+The sprint (issue #39) is :mod:`ticket_create.sprint`: ``Review.plan`` resolves ``--sprint`` before
+the screen, ``_landed`` runs the sprint step after a create and ``_sprint_only_run`` is the
+sprint-only run.
 
 The write (step 6, issue #37) is :func:`write_step`: see its section below. The finish step, the
 deferral of signals in the write window and the exit-code rule are
@@ -52,6 +54,7 @@ from . import (
     prefetch,
     screen_state,
     siblings,
+    sprint,
     transitions,
 )
 from . import ticketctl_client as tc
@@ -360,6 +363,7 @@ class Review:
     ) -> None:
         self.ctx = ctx
         self.again: bool = args.again
+        self.flags = flags
         self.dry_run: bool = args.dry_run
         self.store = store
         self.entered = entered
@@ -388,6 +392,7 @@ class Review:
         self.title_searched: str | None = None
         self.duplicates: tuple[dict[str, str], ...] = ()
         self.seen = Seen()
+        self.sprint: sprint.Resolved | None = None  # the sprint ``--sprint`` resolved to
 
     # -- one round (steps 3 and 4)
 
@@ -396,7 +401,7 @@ class Review:
         if self.workdir is not None:
             self.workdir.delete()  # the previous round's directory goes first
             self.workdir = None
-        draft = self.draft
+        draft = self._with_sprint(self.draft)
         with deferred_signals():  # no signal between the new directory and its owner
             workdir = Workdir.create(self.tmp_root, draft)
             self.workdir = workdir
@@ -426,6 +431,46 @@ class Review:
             generation=inputs.generation,
             dedupe_key=inputs.key,
         )
+
+    def call_sprint(self) -> drafts.Sprint | None:
+        """The sprint this call's flags ask for, or ``None`` (``--again`` plans with this one, T10
+        resets the sprint to its selector). A selector equal to the stored one is no override, so
+        the edits cannot tell: the flags can.
+        """
+        given, board = self.flags.sprint, self.flags.board
+        if given is None and board is None:
+            return None
+        stored = self.entered.row.sprint
+        return drafts.Sprint(
+            selector=given if given is not None else stored.selector,
+            board=board if board is not None else stored.board,
+        )
+
+    def _with_sprint(self, draft: Draft) -> Draft:
+        """The draft as this call plans it: the sprint of the call, resolved (Create order, 2).
+
+        Under ``--again`` T10 resets the sprint to the call's own selector, so the old
+        generation's sprint never carries over. The id and name are shown, never saved (the sprint
+        step records them).
+        """
+        if self.again:
+            draft = replace(draft, sprint=self.call_sprint() or drafts.Sprint())
+        wanted = draft.sprint
+        if wanted.selector is None:
+            self.sprint = None
+            return draft
+        if self.sprint is None or (self.sprint.selector, self.sprint.board) != (
+            wanted.selector,
+            wanted.board,
+        ):
+            self.sprint = sprint.resolve(
+                self.client,
+                selector=wanted.selector,
+                board=wanted.board,
+                site=draft.site,
+                project=draft.project,
+            )
+        return replace(draft, sprint=replace(wanted, id=str(self.sprint.id), name=self.sprint.name))
 
     def _duplicates(self, draft: Draft) -> tuple[dict[str, str], ...]:
         """The near-duplicate search: the first round, and again only when the title changed."""
@@ -848,7 +893,7 @@ def _write_once(
     except RecordInvalid:
         raise CliError("internal", "the audit record was refused; nothing was sent") from None
     # From here signals are deferred. Until the call starts, a refusal wrote nothing: end_write.
-    selector = review.edits.get("sprint")
+    selector = review.call_sprint()
     try:
         lease.check_fresh()
         applied = transitions.apply(
@@ -860,9 +905,7 @@ def _write_once(
             expect_generation=row.generation,
             plan_sha256=approved.plan_sha256,
             again=again,
-            sprint_selector=selector.selector
-            if again and isinstance(selector, drafts.Sprint)
-            else None,
+            sprint_selector=selector.selector if again and selector is not None else None,
             attempt_id=record.attempt_id,
         )
     except Exception as exc:  # noqa: BLE001 - nothing was written: signals work again
@@ -1034,17 +1077,78 @@ def _landed(
     assert applied.draft is not None
     _log_state(call, draft_id, "unknown", applied.draft.status, "created")
     ticket = {"key": key, "url": url, "reused": reused}
+    failed = None
+    if applied.draft.sprint.step == "pending":
+        failed = sprint_after_create(call, review, key, url)
     doc = _result_doc(review, approved.planned, attempt_n=n, ticket=ticket)
-    # TODO(#39): the sprint step runs here when the draft has a sprint (step `pending`); it sets
-    #   call.sprint_ran and call.sprint_step and may end the call with exit 12 `partial`.
+    if failed is not None:
+        failed.draft_id = draft_id
+        if doc is not None:
+            failed.result = doc
+        raise failed
     lines = [sanitize(key), sanitize(url)]
     if reused:
         lines.append("an existing ticket matched the dedupe key")
-    if applied.draft.sprint.step == "pending":
-        lines.append("sprint: pending")
+    if call.sprint_step == "done":
+        lines.append("sprint: done")
     return Outcome(
         result=doc if doc is not None else {"ticket": ticket}, text="\n".join(lines) + "\n"
     )
+
+
+def _sprint_partial(
+    key: str, why: str, extra: Mapping[str, Any] | None = None, stage: str = "sprint_add"
+) -> CliError:
+    """Exit 12 ``partial``: the ticket exists and only the sprint step failed (``stage`` is the
+    call that failed: ``sprint_dry_run`` or ``sprint_add``)."""
+    details: dict[str, Any] = {"key": key, "step": stage}
+    # not `hook`: the schema names ticket-create's own hooks there, and this one is ticketctl's
+    for name in ("lower_error", "hook_stderr", "candidates"):
+        if extra is not None and name in extra:
+            details[name] = extra[name]
+    return CliError(
+        "partial",
+        f"the ticket {sanitize(key)} was created but adding it to the sprint failed ({why}); "
+        "run create again to retry the sprint step",
+        details=details,
+    )
+
+
+def sprint_after_create(call: CreateCall, review: Review, key: str, url: str) -> CliError | None:
+    """The sprint step after a create (and after ``accept``, issue #38): ``None`` when the ticket is
+    in the sprint, else the exit 12 ``partial`` error that carries the key.
+
+    A sprint failure never hides the created key and never changes the ticket's exit into a
+    signal exit or an internal error: whatever goes wrong here is a ``partial``.
+    """
+    resolved = review.sprint
+    lease = review.entered.lease
+    if resolved is None:
+        call.sprint_ran, call.sprint_step = True, "failed"
+        return _sprint_partial(key, "no sprint was resolved")
+    session = sprint.Session(
+        call=call,
+        client=review.client,
+        conn=review.store.conn,
+        check_lease=review.entered.check_lease,
+        lease=lease,
+        tty=review.tty,
+        actor=review.actor,
+        draft_id=review.entered.row.draft_id,
+    )
+    target = sprint.Target(key, url, review.draft.site, review.draft.project, resolved)
+    try:
+        ended = sprint.after_create(session, target)
+    except Exception:  # noqa: BLE001 - the ticket exists: never lose its key to a sprint bug
+        call.sprint_ran, call.sprint_step = True, "failed"
+        return _sprint_partial(key, "unexpected error")
+    if ended.step == "done":
+        if ended.recorded:
+            return None
+        return _sprint_partial(key, "the draft could not be updated")
+    err = ended.error
+    why = (err.reason or err.code) if err is not None else "failed"
+    return _sprint_partial(key, why, err.details if err is not None else None, ended.stage)
 
 
 def _override_question(review: Review, planned: Planned, escalation: tc.Escalation) -> bool:
@@ -1112,6 +1216,48 @@ def accept_step(call: CreateCall, review: Review, chosen: AcceptChosen) -> Outco
     raise CliError("internal", NOT_IMPLEMENTED)
 
 
+def _sprint_only_run(
+    ctx: Context,
+    args: argparse.Namespace,
+    call: CreateCall,
+    res: _Resources,
+    actor: str,
+    config: Config,
+) -> Outcome:
+    """The sprint-only run (Sprint step): only the sprint of an existing ticket."""
+    assert res.store is not None and res.entered is not None
+    row = res.entered.row
+    sprint.check_flags(args, row)
+    selector = args.sprint if args.sprint is not None else row.sprint.selector
+    if selector is None:
+        raise CliError("usage", "--board needs a sprint (--sprint)", reason="invalid_combination")
+    board = args.board if args.board is not None else row.sprint.board
+    env = tc.build_env(ctx.env, config.credential_env)
+    session = sprint.Session(
+        call=call,
+        client=tc.Client(env, config=config.ticketctl_config),
+        conn=res.store.conn,
+        check_lease=res.entered.check_lease,
+        lease=res.entered.lease,
+        tty=res.tty,
+        actor=actor,
+        draft_id=row.draft_id,
+    )
+
+    def declined(doc: dict[str, Any]) -> CliError:
+        return CliError(
+            "refused",
+            "declined: nothing was added to the sprint",
+            reason="declined",
+            draft_id=row.draft_id,
+            result=doc,
+        )
+
+    return sprint.only(
+        session, row, selector=selector, board=board, dry_run=args.dry_run, declined=declined
+    )
+
+
 def _steps(
     ctx: Context,
     args: argparse.Namespace,
@@ -1134,16 +1280,16 @@ def _steps(
     res.entered = entered = _enter(ctx, res.store, args, res.logger)
     row = entered.row
     call.draft_id, call.site, call.project = row.draft_id, row.site, row.project
-    if entered.decision.plan in ("sprint_only", "sprint_only_stored"):
-        # TODO(#39): the sprint-only run (sets call.sprint_ran and call.sprint_step)
-        raise CliError("internal", "the sprint-only run is not implemented yet")
     repo_config = ctx.config(row.repo)
+    # Before the sprint-only branch: a sprint-only run gets `post-create` through this runner.
     res.runner = hooks.HookRunner(
         repo_config.hooks,
         env=ctx.env,
         credential_env=repo_config.credential_env,
         logger=res.logger,
     )
+    if entered.decision.plan in ("sprint_only", "sprint_only_stored"):
+        return _sprint_only_run(ctx, args, call, res, actor, repo_config)
     res.review = review = Review(
         ctx, args, store=res.store, entered=entered, flags=flags, actor=actor, config=repo_config
     )
