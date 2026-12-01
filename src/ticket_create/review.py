@@ -9,6 +9,9 @@ screen renderer (issue #32) and the ``v`` viewer (issue #33) build on these func
     allocate_rows(items, ...)   the one row allocator: floor of two rows per item
     prompt_rows(text, cols)     rows a closed prompt line takes at ``cols`` columns
     normalize_size(rows, cols)  unknown or non-positive sizes become 24 and 80
+    build_items(...)            the items of the gutter zone, in the fixed order
+    build_facts(values, cols)   the fact rows, each clipped to ``cols - 1`` cells, never folded
+    render_screen(tty, ...)     draw the whole screen; the caller then asks ``Drawn.prompt``
 
 Every text that is measured goes through the one sanitizer first (it is idempotent, so a
 caller that already sanitized loses nothing); ``cell_width`` is the bare rule and measures
@@ -19,10 +22,15 @@ from __future__ import annotations
 
 import hashlib
 import unicodedata
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from .sanitize import CUT_MARKER, sanitize
 from .sanitize import clip as _clip_chars
+
+if TYPE_CHECKING:  # terminal imports this module (normalize_size), so only the type comes in
+    from .terminal import Tty
 
 GUTTER = "│ "
 """The prefix of every gutter row; counted by the width rule like any other text (3 cells)."""
@@ -273,3 +281,208 @@ def allocate_rows(
         out = tuple(GUTTER + r.text for r in shown) + (GUTTER + clip(marker, width, marker=""),)
         placed.append(Placed(it, out, True, hidden, digest))
     return Layout(tuple(placed), budget)
+
+
+# --- the screen (issue #32) --------------------------------------------------------------
+
+MAX_FACTS = 15
+REFUSED_PROMPT = "e edits, anything else cancels:"
+"""The closed line of a refused screen (too narrow or too small): only ``e`` and cancel."""
+
+_HOME_CLEAR = "\x1b[H\x1b[2J"
+_AUTOWRAP_OFF = "\x1b[?7l"
+_AUTOWRAP_ON = "\x1b[?7h"
+
+
+def gutter(text: str, cols: int) -> list[str]:
+    """``text`` folded behind the bar for a screen of ``cols`` columns: the one way provider, hook
+    and model text reaches a row outside the allocator (the viewer uses it)."""
+    return fold(text, cols - 3)
+
+
+def _quoted(text: str) -> str:
+    return '"' + _single_line(sanitize(text)).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def suggested_value(field: str, stored: object, fixed_labels: Sequence[str] = ()) -> str:
+    """The text of a ``suggested`` item (interface: Review screen, rules).
+
+    ``type`` and ``parent`` give the stored value or ``none``; ``ticket_labels`` gives the stored
+    list joined, or, when it is None (the artifact had no labels), ``omitted`` and the fixed labels.
+    """
+    if field in ("type", "parent"):
+        return "none" if stored is None else str(stored)
+    if field == "ticket_labels":
+        if stored is None:
+            return "omitted " + ", ".join(fixed_labels)
+        if isinstance(stored, (list, tuple)):
+            return ", ".join(str(v) for v in stored)
+        raise ValueError("ticket_labels is a list or None")
+    raise ValueError(f"no suggestion rule for {field!r}")
+
+
+def build_items(
+    *,
+    title: str,
+    body: str,
+    notes: str | None = None,
+    fields: Sequence[tuple[str, str]] = (),
+    labels: Sequence[str] = (),
+    assignee: str | None = None,
+    suggestions: Sequence[tuple[str, str]] = (),
+    sprint_name: str | None = None,
+    existing_ticket: str | None = None,
+    reason: str | None = None,
+    hint: str | None = None,
+    hooks: Sequence[str] = (),
+    duplicates: Sequence[str] = (),
+) -> list[Item]:
+    """The items of the gutter zone in the fixed order (all model or provider text)."""
+    items = [Item("title", title), Item("body", body)]
+    if notes:
+        items.append(Item("notes", notes))
+    items += [Item("field " + name, text) for name, text in fields]
+    if labels:
+        items.append(Item("labels", ", ".join(labels)))
+    if assignee not in (None, "me", "none"):
+        items.append(Item("assignee", str(assignee)))
+    items += [Item("suggested " + name, text) for name, text in suggestions]
+    if sprint_name:
+        items.append(Item("sprint", sprint_name))
+    if existing_ticket:
+        items.append(Item("existing ticket", existing_ticket))
+    if reason or hint:
+        items.append(Item("reason", "\n".join(part for part in (reason, hint) if part)))
+    if hooks:
+        items.append(Item("hooks", ", ".join(_quoted(h) for h in hooks)))
+    if duplicates:
+        items.append(Item("possible duplicates", "\n".join(duplicates)))
+    return items
+
+
+@dataclass(frozen=True)
+class FactValues:
+    """The values of the facts block. Optional rows are left out when their value is empty."""
+
+    site: str
+    project: str
+    repo: str
+    type: str
+    parent: str | None
+    assignee: str
+    labels: int
+    fields: int
+    sprint_id: int | None
+    sprint_board: str | None
+    origin: str | None
+    overridden: Sequence[str]
+    warnings: Sequence[tuple[str, int]]
+    plan: str
+    title: str
+    earlier_attempts: str | None
+    """The whole ``earlier attempts: N (KEYS)`` row, or None when ``generation`` is 0."""
+
+
+def _title_row(title: str, width: int) -> str:
+    raw = _single_line(sanitize(title))
+    prefix = 'title: "'
+    suffix = f'" ({len(title)} chars)'
+    room = width - len(prefix) - len(suffix)
+
+    def escaped(text: str) -> str:
+        return text.replace("\\", "\\\\").replace('"', '\\"')
+
+    shown = escaped(raw)
+    if cell_width(shown) > room:
+        keep = max(room, 0)
+        shown = escaped(clip(raw, keep))
+        while keep > 0 and cell_width(shown) > room:  # escapes made the clip too long
+            keep -= 1
+            shown = escaped(clip(raw, keep))
+    return prefix + shown + suffix
+
+
+def build_facts(v: FactValues, cols: int) -> list[str]:
+    """One row per fact, each at most ``cols - 1`` cells, never folded (at most ``MAX_FACTS``)."""
+    width = max(cols - 1, 0)
+    rows = [f"site: {v.site}", f"project: {v.project}", f"repo: {v.repo}"]
+    rows.append(f"type: {_quoted(v.type)}")
+    if v.parent is not None:
+        rows.append(f"parent: {v.parent}")
+    rows.append(f"assignee: {v.assignee}")
+    rows += [f"labels: {v.labels}", f"fields: {v.fields}"]
+    if v.sprint_id is not None:
+        board = f" board {_quoted(v.sprint_board)}" if v.sprint_board is not None else ""
+        rows.append(f"sprint: id {v.sprint_id}{board}")
+    if v.origin:
+        rows.append(f"origin: {v.origin}")
+    if v.overridden:
+        rows.append("overridden: " + ", ".join(v.overridden))
+    if v.warnings:
+        rows.append("warnings: " + ", ".join(f"{code} {count}" for code, count in v.warnings))
+    rows.append(f"plan: {v.plan}")
+    title = _title_row(v.title, width)
+    rows.append(title)
+    if v.earlier_attempts:
+        rows.append(v.earlier_attempts)
+    return [clip(r, width) for r in rows[:MAX_FACTS]]
+
+
+@dataclass(frozen=True)
+class Drawn:
+    """What ``render_screen`` drew: the layout, the question to ask and the refusal state."""
+
+    layout: Layout
+    prompt: str
+    """The closed line and a space, for ``terminal.prompt`` (autowrap is on when it is written)."""
+
+    @property
+    def refused(self) -> bool:
+        return self.layout.refusal is not None
+
+    @property
+    def cut(self) -> int:
+        return len(self.layout.cut_items)
+
+    @property
+    def answers(self) -> tuple[str, ...] | None:
+        """``("e",)`` when refused (no ``y``, ``accept`` or ``v``); None: ask the screen state."""
+        return ("e",) if self.refused else None
+
+
+def render_screen(
+    tty: Tty,
+    items: Sequence[Item],
+    facts: Sequence[str],
+    prompt_for: Callable[[int], str],
+    *,
+    rows: int,
+    cols: int,
+) -> Drawn:
+    """Draw the whole screen with one write and return what to ask.
+
+    ``prompt_for(k)`` is the state's closed line when ``k`` items are cut. The rows reserved for it
+    are the larger of ``prompt_for(0)`` and ``prompt_for(len(items))``, so the allocator's budget
+    holds whatever count the layout ends with. Everything model-written goes through the
+    allocator; fact rows are clipped to ``cols - 1`` cells here again. Only four sequences are
+    ever written: home, clear, autowrap off (items and facts) and autowrap on (before the prompt).
+    A refused layout draws the refusal line, clipped, and asks ``REFUSED_PROMPT``.
+    """
+    rows, cols = normalize_size(rows, cols)
+    fact_rows = [clip(f, cols - 1) for f in facts[:MAX_FACTS]]
+    longest = max(prompt_for(0), prompt_for(len(items)), key=len) + " "
+    layout = allocate_rows(
+        list(items), rows, cols, fact_rows=len(fact_rows), prompt_rows=prompt_rows(longest, cols)
+    )
+    out = [_HOME_CLEAR, _AUTOWRAP_OFF]
+    if layout.refusal is not None:
+        out.append(clip(layout.refusal, cols - 1) + "\r\n")
+        prompt = REFUSED_PROMPT + " "
+    else:
+        for placed in layout.items:
+            out += [row + "\r\n" for row in placed.rows]
+        out += [row + "\r\n" for row in fact_rows]
+        prompt = prompt_for(len(layout.cut_items)) + " "
+    out.append(_AUTOWRAP_ON)
+    tty.write("".join(out))
+    return Drawn(layout, prompt)
