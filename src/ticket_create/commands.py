@@ -26,7 +26,7 @@ import argparse
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from . import export, grammars, validate
+from . import export, grammars, manage, prune, validate
 from .errors import CliError, usage_error
 from .runtime import Context, Outcome
 
@@ -198,11 +198,19 @@ def _add_show(p: argparse.ArgumentParser) -> None:
 def _check_show(ctx: Context, args: argparse.Namespace) -> None:
     if args.field is not None and ctx.json:
         raise usage_error("invalid_combination", "--field cannot be combined with --json")
+    if args.field is not None and args.body:
+        raise usage_error("invalid_combination", "--field cannot be combined with --body")
 
 
 def _add_discard(p: argparse.ArgumentParser) -> None:
     p.add_argument("draft_ids", metavar="DRAFT_ID", nargs="+", type=grammars.draft_ref)
     p.add_argument("--yes", action="store_true", help="skip the question")
+
+
+def _check_discard(ctx: Context, args: argparse.Namespace) -> None:
+    """Without ``--yes`` a human must be present (exit 13 before anything is read)."""
+    if not args.yes and not ctx.human_present():
+        raise CliError("needs_human", "discard needs a human at a terminal or --yes")
 
 
 def _add_prune(p: argparse.ArgumentParser) -> None:
@@ -227,7 +235,7 @@ def _check_export(ctx: Context, args: argparse.Namespace) -> None:
         raise usage_error("missing_option", "export needs exactly one of --audit and --log")
 
 
-# TODO(#27): draft, #35: create, #19: list, show, discard and prune.
+# TODO(#27): draft, #35: create.
 # Each issue swaps its ``run`` and keeps the rest of its row.
 COMMANDS: tuple[Command, ...] = (
     Command(
@@ -247,10 +255,10 @@ COMMANDS: tuple[Command, ...] = (
         check=_check_create,
         result_file=True,
     ),
-    Command("list", "list drafts", _add_list, run=not_implemented("list")),
-    Command("show", "show one draft", _add_show, run=not_implemented("show"), check=_check_show),
-    Command("discard", "delete drafts", _add_discard, run=not_implemented("discard")),
-    Command("prune", "delete expired drafts", _add_prune, run=not_implemented("prune")),
+    Command("list", "list drafts", _add_list, run=manage.run_list),
+    Command("show", "show one draft", _add_show, run=manage.run_show, check=_check_show),
+    Command("discard", "delete drafts", _add_discard, run=manage.run_discard, check=_check_discard),
+    Command("prune", "delete expired drafts", _add_prune, run=prune.run),
     Command(
         "validate",
         "check the setup offline",

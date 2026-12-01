@@ -183,6 +183,8 @@ def _prescan(argv: Sequence[str], parser: argparse.ArgumentParser) -> tuple[bool
 
 def _error_text(err: CliError, verbose: bool) -> str:
     lines = [f"{PROG}: error: {sanitize(err.message)}"]
+    if err.text:
+        lines.append(sanitize(err.text.rstrip("\n")))
     candidates = err.details.get("candidates")
     if isinstance(candidates, list):
         lines.extend(f"  candidate: {sanitize(str(c))}" for c in candidates)

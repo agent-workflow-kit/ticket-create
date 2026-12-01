@@ -1,0 +1,22 @@
+{
+  "results": [
+    {
+      "draft_id": "01010101010101010101010101010101",
+      "result": "teardown_failed",
+      "reason": null,
+      "agent": "teardown_failed",
+      "csession_id": "cs-abcdefgh"
+    }
+  ],
+  "error": {
+    "code": "lower_failed",
+    "message": "an agent could not be torn down; its draft was kept",
+    "reason": null,
+    "retryable": false,
+    "outcome_unknown": false,
+    "draft_id": null,
+    "details": {
+      "tool": "agent-spawn"
+    }
+  }
+}
