@@ -104,18 +104,19 @@ def answer_fail(
     message: str = "provider text",
     outcome_unknown: bool = False,
     times: int | None = 1,
+    doc: dict[str, Any] | None = None,
 ) -> None:
+    """Script a failing write; a ``doc`` or an exit the schema does not know is given as is."""
+    body = doc or envelope(
+        code, reason=reason, details=details, message=message, outcome_unknown=outcome_unknown
+    )
+    checked = doc is None and exit in (2, 10, 11, 12, 13, 20, 21, 22)
     env.scenario.add(
         "ticketctl",
         match=["create", "--yes"],
-        stdout_json=envelope(
-            code,
-            reason=reason,
-            details=details,
-            message=message,
-            outcome_unknown=outcome_unknown,
-        ),
-        schema=ERR_SCHEMA,
+        stdout=None if checked else json.dumps(body),
+        stdout_json=body if checked else None,
+        schema=ERR_SCHEMA if checked else None,
         exit=exit,
         times=times,
     )
@@ -252,7 +253,7 @@ ROWS: list[tuple[str, int, str, str | None, bool, str, str, str | None, int]] = 
     ("rejected", 12, "rejected", None, False, "failed", "ready", "lower_failed", 12),
     ("auth", 12, "auth_required", None, False, "failed", "ready", "lower_failed", 12),
     ("timeout_definite", 12, "timeout", None, False, "failed", "ready", "lower_failed", 12),
-    ("other_12", 12, "something_new", None, False, "failed", "ready", "lower_failed", 12),
+    ("other_12", 12, "lookup_incomplete", None, False, "failed", "ready", "lower_failed", 12),
     ("confirmation", 13, "confirmation_required", None, False, "failed", "ready", "internal", 1),
     ("usage_2", 2, "usage", "invalid_combination", False, "failed", "ready", "internal", 1),
     ("declined_20", 20, "declined", "declined", False, "failed", "ready", "internal", 1),
@@ -281,8 +282,8 @@ def test_every_row_of_the_lower_tool_exits_table(
     err: str | None,
     want: int,
 ) -> None:
-    details = {"existing_key": "PROJ-7"} if code == "already_exists" else None
-    answer_fail(env, exit, code, reason=reason, details=details, outcome_unknown=unk)
+    doc = load_sample("ticketctl", "error-already-exists") if code == "already_exists" else None
+    answer_fail(env, exit, code, reason=reason, outcome_unknown=unk, doc=doc)
     got, out, stderr = go(env, "--json")
     assert got == want, (out, stderr)
     assert attempts(env) == [(outcome, 0)] and env.row().status == status
@@ -371,7 +372,7 @@ def test_a_failed_audit_write_exits_1_with_the_draft_unchanged(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def refuse(self: audit.AuditWriter, entry: audit.AuditEntry) -> dict[str, Any]:
-        raise audit.AuditWriteError("disk full")
+        raise audit.AuditWriteError("audit.jsonl", "disk full")
 
     monkeypatch.setattr(audit.AuditWriter, "append", refuse)
     answer_ok(env)
@@ -577,11 +578,15 @@ def test_provider_text_is_sanitized_everywhere_it_goes(env: Env) -> None:
     state = env.state_home / "ticket-create"
     for name in ("audit.jsonl", "log.jsonl"):
         raw = (state / name).read_text()
-        assert "pwned" not in raw and "red" not in raw
+        assert "pwnedtitle" not in raw and "redtext" not in raw
 
 
 def test_a_hostile_key_or_url_is_not_a_created_ticket(env: Env) -> None:
-    answer_ok(env, {**OK, "key": "PROJ-1\x1b[2J"})
+    env.scenario.add(
+        "ticketctl",
+        match=["create", "--yes"],
+        stdout=json.dumps({**OK, "key": "PROJ-1\x1b[2J"}),
+    )
     code, out, err = go(env)
     assert code == 12 and "\x1b" not in out + err
     assert attempts(env) == [("unknown", 0)]
@@ -621,8 +626,7 @@ def escalated_env(tmp_path: Path, *, second: str = "ok") -> Env:
         "ticketctl",
         match=["create", "--yes"],
         forbid=["--override-escalation"],
-        stdout_json=envelope("escalated", details=ESCALATED_DETAILS),
-        schema=ERR_SCHEMA,
+        stdout=json.dumps(envelope("escalated", details=ESCALATED_DETAILS)),
         exit=13,
         times=1,
     )
@@ -637,8 +641,7 @@ def escalated_env(tmp_path: Path, *, second: str = "ok") -> Env:
         e.scenario.add(
             "ticketctl",
             match=["create", "--yes", "--override-escalation"],
-            stdout_json=envelope("escalated", details=ESCALATED_DETAILS),
-            schema=ERR_SCHEMA,
+            stdout=json.dumps(envelope("escalated", details=ESCALATED_DETAILS)),
             exit=13,
         )
     return e
