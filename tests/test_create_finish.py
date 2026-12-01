@@ -324,6 +324,13 @@ def test_blocked_runs_no_hook_and_writes_no_audit(
     assert_clean(e)
 
 
+def test_needs_human_runs_no_hook_and_writes_no_audit(env: Env, out: Path) -> None:
+    code, _, _ = env.run(human=False)
+    assert code == 13
+    assert runs(out) == [] and audit_records(env) == []
+    assert_clean(env)
+
+
 def test_dry_run_runs_no_hook_and_writes_no_audit(env: Env, out: Path) -> None:
     code, _, _ = env.run("--dry-run")
     assert code == 0
