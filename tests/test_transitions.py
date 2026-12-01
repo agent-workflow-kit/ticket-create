@@ -397,7 +397,7 @@ def _inputs(tid: str, status: str | None) -> dict[str, Any]:
         "T12": {"attempt_n": 1},
         "T13": {"attempt_n": 1},
         "T14": {"attempt_n": 1},
-        "T15": {"ticket_key": "PROJ-7"},
+        "T15": {"ticket_key": "PROJ-7", "again": status in ("created", "sprint_failed")},
         "T16": {"step": "failed"},
         "T17": {"succeeded": True},
         "T18": {"live": False},
@@ -501,6 +501,8 @@ def _expected(tid: str, status: str, before: Draft) -> Change | None:
         return {"status": "ready"}, _resolved(before, {1: ("failed", None)}), True
     if tid == "T15":
         changes = {"created_key": "PROJ-7", "created_url": None, "status": "created"}
+        if status in ("created", "sprint_failed"):  # only under --again, as T10
+            changes |= {"generation": before.generation + 1, "sprint": Sprint()}
         return changes, _resolved(before, {1: ("reused", "PROJ-7")}), True
     if tid == "T16":
         return (
@@ -1468,6 +1470,14 @@ def test_t15_again_from_ready_is_an_invalid_combination(store: Store) -> None:
     before = build(store, "ready")
     with pytest.raises(Refused):
         apply(store.conn, D0, "T15", ticket_key="PROJ-7", again=True)
+    unchanged(store, before)
+
+
+@pytest.mark.parametrize("status", ["created", "sprint_failed"])
+def test_t15_without_again_is_refused_on_a_created_draft(store: Store, status: str) -> None:
+    before = build(store, status)
+    with pytest.raises(UndefinedTransition):
+        apply(store.conn, D0, "T15", ticket_key="PROJ-7")
     unchanged(store, before)
 
 

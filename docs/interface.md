@@ -133,11 +133,13 @@ Stored fields: `draft_id`, `status`, `origin`, `created_at`, `updated_at`, `site
 | T12 | `unknown` (from T10) | ticketctl exit 20 `already_exists` | `rest_status` | attempt `failed`; the screen shows the `already_created` state |
 | T13 | `unknown` (from T10) | every other definite ticketctl answer: exit 2, 10, 11, 13, 20 (any other reason), 21, 22, or exit 12 whose envelope does not say `outcome_unknown` true and whose code is neither `outcome_unknown` nor `partial` | `rest_status` | attempt `failed` |
 | T14 | `unknown` (from T10) | ticketctl exit 12 with `error.outcome_unknown` true (any code), exit 12 `outcome_unknown` or `partial`, ticketctl's own exit 1, death by signal or exit 129, 130 or 143, unreadable output, or a crash of ticket-create | `unknown` | attempt stays `unknown` |
-| T15 | `ready`, `unknown` | the human answers `accept` on the `already_created` state | `rest_status` | no attempt row; the ticket is read (see Screen state); `created_key`, `created_url` set; every `unknown` attempt of the current generation becomes `reused`; under `--again` that is the generation the row had before it, after which `generation` (plus 1), `created_key`, `created_url` and `sprint` are set as in T10 |
+| T15 | `ready`, `unknown`, `created`, `sprint_failed` | the human answers `accept` on the `already_created` state | `rest_status` | no attempt row; the ticket is read (see Screen state); `created_key`, `created_url` set; every `unknown` attempt of the current generation becomes `reused`; under `--again` that is the generation the row had before it, after which `generation` (plus 1), `created_key`, `created_url` and `sprint` are set as in T10 |
 | T16 | `created`, `sprint_failed` | the sprint step fails or does not finish | `sprint_failed` | key kept; exit 12 `partial` |
 | T17 | `created`, `sprint_failed` | a sprint-only run succeeds or fails | `created` or `sprint_failed` | no attempt; `sprint.step` records it |
 | T18 | any status, when the draft is not live | `discard` | row deleted | the parked agent is torn down; refused with `reason: live` otherwise; when the teardown fails the row is kept and the call reports `teardown_failed` |
 | T19 | any status, when the draft is not locked or live | `prune` after retention | row deleted | the parked agent is torn down; a failed teardown keeps the row |
+
+T15 from `created` and `sprint_failed` is defined only under `--again` (the same two statuses `--again` is accepted from, as for T10); without `--again` T15 on them is refused.
 
 For T18 and T19 the caller decides whether the draft is live, whether its lease is held and whether the agent teardown failed (booleans) and computes the retention cutoff (a timestamp in the `ts` form); the transition checks only their types and grammar. For the status `unknown` the caller treats an in-flight create as live.
 
@@ -582,7 +584,7 @@ def accept(row, state, ctx):                      # only `accept` in full (never
     ctx.accepted = True                            # then step 7 runs when a sprint was chosen; post-create result is "reused"
 ```
 
-`accept` is a read: it never calls a create. With several `unknown` attempts it resolves all of them in the same transaction.
+`accept` is a read: it never calls a create. With several `unknown` attempts it resolves all of them in the same transaction. The ticket is read again by the accept step itself (the screen's copy is not trusted), also under `--again`; a ticket that is gone or unreadable exits 12 `lower_failed` and writes nothing. The audit record is written after the transaction, so it never claims an accept that was not applied; a failed write of it is a `warning` log event `audit_outcome_failed` and never changes an accept that was applied. SIGINT, SIGHUP and SIGTERM are deferred from the transaction on: a refused transaction raises a remembered one, an applied one is reported as the result (exit 0), never as a signal exit. The `draft_state` log event of an accept has the reason `accepted`. When a sprint was requested (the draft's `sprint.step` is `pending` after the transaction) the Sprint step runs next, as after a create and under the same human's `accept` (no second question): the ticket is the existing one, the result carries `reused: true` and `sprint_step`, and `post-create` gets `reused` (`partial` when the step failed). A failed step is exit 12 `partial` with the key, and a signal that arrives meanwhile never changes it (an accept that was applied is never a signal exit, with or without the sprint write).
 
 ## Sprint step
 

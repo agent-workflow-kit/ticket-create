@@ -704,6 +704,8 @@ def _t15(
 ) -> Applied:
     row = _row(ctx)
     _check_again(row, again, sprint_selector)
+    if row.status in ("created", "sprint_failed") and not again:
+        raise UndefinedTransition(f"T15 is defined for status {row.status} under --again only")
     sprint = row.sprint
     changes: dict[str, object] = {}
     if again:
@@ -897,7 +899,13 @@ TABLE: Final[dict[str, Spec]] = {
         _spec("T13", {"unknown"}, {"rest_status"}, "resolve_one", _SAME, _fail_attempt, {"failed"}),
         _spec("T14", {"unknown"}, {"unknown"}, "none", _SAME, _t14),
         _spec(
-            "T15", {"ready", "unknown"}, {"rest_status"}, "resolve_all", _AGAIN, _t15, {"reused"}
+            "T15",
+            {"ready", "unknown", "created", "sprint_failed"},
+            {"rest_status"},
+            "resolve_all",
+            _AGAIN,
+            _t15,
+            {"reused"},
         ),
         _spec("T16", {"created", "sprint_failed"}, {"sprint_failed"}, "none", _SAME, _t16),
         _spec(

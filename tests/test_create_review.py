@@ -558,18 +558,31 @@ def test_already_created_with_a_known_key_offers_accept_only(pty: Pty, tmp_path:
     assert "existing ticket: Bug: Existing one" in s.screen
     s.line("y")  # y is not accepted here
     assert s.wait_exit() == 20
+    row = env.row()
+    assert (row.status, row.created_key, row.attempts) == ("ready", None, ())
     clean(env, s)
 
 
-def test_accept_is_recorded_by_issue_38_not_here(pty: Pty, tmp_path: Path) -> None:
+def test_typed_accept_records_the_existing_ticket(pty: Pty, tmp_path: Path) -> None:
     env = Env(tmp_path)
     env.seed()
     env.plan(plan_doc(steps=False, match="PROJ-7", description=BODY))
+    env.scenario.add(
+        "ticketctl",
+        match=["get", "PROJ-7"],
+        stdout_json={
+            "errors": [],
+            "tickets": [{**load_sample("ticketctl", "get-fields")["tickets"][0], "key": "PROJ-7"}],
+        },
+        schema="ticketctl/cli/get.json",
+        times=None,
+    )
     s = start(pty, env)
     s.wait_for("Type accept to record it")
     s.line("accept")
-    assert s.wait_exit() == 1  # TODO(#38)
-    assert env.row().status == "ready" and env.row().created_key is None
+    assert s.wait_exit() == 0
+    row = env.row()
+    assert (row.status, row.created_key) == ("created", "PROJ-7")
     clean(env, s)
 
 

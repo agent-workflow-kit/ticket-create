@@ -1,0 +1,62 @@
+{
+  "draft": {
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "status": "created",
+    "origin": "interactive",
+    "site": "main",
+    "project": "PROJ",
+    "type": "Task",
+    "created_key": "PROJ-7",
+    "created_url": "https://tracker.example/browse/PROJ-7",
+    "attempts": [
+      {
+        "n": 1,
+        "generation": 0,
+        "key": "ticket-create:0123456789abcdef0123456789abcdef",
+        "site": "main",
+        "project": "PROJ",
+        "plan_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "body_sha256": "7b1d654faf6262fada4995ccd68f3a11b8ec3e39f7ad16770e5371c1997f35fa",
+        "started_at": "2026-01-02T03:04:05.123456Z",
+        "outcome": "reused",
+        "attempt_id": "AAAAAAAAAAAAAAAAAAAAAA",
+        "ticketctl_attempt_id": null,
+        "ticket_key": "PROJ-7"
+      }
+    ]
+  },
+  "ticket": {
+    "key": "PROJ-7",
+    "url": "https://tracker.example/browse/PROJ-7",
+    "reused": true
+  },
+  "sprint_step": "none",
+  "sprint": null,
+  "attempt": null,
+  "dry_run": false,
+  "plan": {
+    "state": "already_created",
+    "plan_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "site": "main",
+    "project": "PROJ",
+    "repo": null,
+    "type": "Task",
+    "title": "Stored title",
+    "parent": null,
+    "assignee": null,
+    "ticket_labels": [],
+    "field_names": [],
+    "sprint": null,
+    "overridden": [],
+    "origin": "interactive",
+    "generation": 0,
+    "dedupe_key": "ticket-create:0123456789abcdef0123456789abcdef",
+    "existing_key": "PROJ-7",
+    "existing_ticket": {
+      "type": "Bug",
+      "title": "Existing one"
+    },
+    "blocked": null
+  },
+  "warnings": []
+}
