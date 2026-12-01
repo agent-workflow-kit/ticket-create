@@ -53,7 +53,7 @@ from .terminal import SignalExit, deferral_handlers, put_back, signal_exit
 NOT_SENT = "not_sent"
 """The ``code`` of the ``failed`` outcome record of a write call that was never started."""
 
-_TICKET_KEY = re.compile(r"[A-Z][A-Z0-9_]*-[0-9]+")
+_TICKET_KEY = r"[A-Z][A-Z0-9_]*-[0-9]+"
 _SIGNAL_OF_CODE = {130: signal.SIGINT, 129: signal.SIGHUP, 143: signal.SIGTERM}
 
 Final = Outcome | CliError | SignalExit
@@ -261,7 +261,7 @@ class CreateCall:
         last = self.last_create_attempt
         key = self.ticket_key or (last.key if last is not None else None)
         if key is not None and (
-            len(key) > records.TICKET_KEY_MAX or not _TICKET_KEY.fullmatch(key)
+            len(key) > records.TICKET_KEY_MAX or not re.fullmatch(_TICKET_KEY, key)
         ):
             key = None  # provider text that is no ticket key never reaches a hook
         step = self.sprint_step if self.sprint_step in ("done", "failed") else "none"

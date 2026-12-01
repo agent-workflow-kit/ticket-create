@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import pty
 import shlex
 import signal
 import sys
@@ -65,7 +64,7 @@ def guarded_signals() -> Iterator[None]:
 
 @pytest.fixture
 def pty_tty() -> Iterator[Tty]:
-    master, slave = pty.openpty()
+    master, slave = os.openpty()
     tty = Tty(slave)
     try:
         yield tty
@@ -627,13 +626,12 @@ def test_real_signals_while_a_slow_hook_runs_end_neither_the_hook_nor_the_finish
     e.plan(times=None)
     monkeypatch.setattr("ticket_create.create.open_tty", lambda: pty_tty)
     write_with(monkeypatch, created())
-    me = os.getpid()
     post = hooks.HookRunner.post
 
     def during(self: hooks.HookRunner, name: str, object_id: str, fields: Any) -> None:
         def send() -> None:
-            os.kill(me, signal.SIGTERM)  # this process only
-            os.kill(me, signal.SIGINT)
+            signal.raise_signal(signal.SIGTERM)  # this process only
+            signal.raise_signal(signal.SIGINT)
 
         timer = threading.Timer(0.4, send)
         timer.start()
