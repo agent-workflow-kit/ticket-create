@@ -1,0 +1,37 @@
+{
+  "draft": {
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "status": "failed",
+    "origin": "headless",
+    "site": "main",
+    "project": "DEMO",
+    "type": null,
+    "created_key": null,
+    "created_url": null,
+    "attempts": []
+  },
+  "session": {
+    "agent_id": "ag-abcdefgh",
+    "phase": "session",
+    "outcome": "done",
+    "end_reason": "normal",
+    "first_working_at": "2026-11-03T10:00:00Z"
+  },
+  "dry_run": false,
+  "plan": null,
+  "warnings": [
+    {
+      "code": "form_facts_unavailable",
+      "message": "the create form could not be read; the session gets no form facts"
+    }
+  ],
+  "error": {
+    "code": "artifact_missing",
+    "message": "the session did not leave a draft; continue with draft --continue; continue with: ticket-create draft --continue 0123456789abcdef0123456789abcdef",
+    "reason": "artifact_missing",
+    "retryable": false,
+    "outcome_unknown": false,
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "details": {}
+  }
+}

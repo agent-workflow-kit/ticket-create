@@ -74,12 +74,10 @@ __all__ = ["new_hex", "open_tty", "run", "stdin_fd", "stdio_is_terminal"]
 
 _SIGNAL_CODES = {signal.SIGINT: 130, signal.SIGHUP: 129, signal.SIGTERM: 143}
 _ORPHAN_HINT = "the draft stays drafting; continue it with draft --continue or discard it"
-_VERSION_UNREADABLE = (
-    "the version of {tools} reads 0.0.0, so it was not compared with the minimum"
-)
+_VERSION_UNREADABLE = "the version of {tools} reads 0.0.0, so it was not compared with the minimum"
 
 
-# --- the seams of the outside world ---------------------------------------------------------
+# --- the seams of the outside world ----------------------------------------------------------
 
 
 def new_hex() -> str:
@@ -189,7 +187,9 @@ def _prepare(ctx: Context, args: argparse.Namespace) -> Prepared:
         raise usage_error("stdin_conflict", "--idea-file - needs --mode headless")
     seed = prompt.read_seed(idea=args.idea, idea_file=args.idea_file, stdin_fd=stdin_fd())
     if mode == "headless" and seed is None:
-        raise usage_error("missing_seed", "a headless draft needs a seed: pass --idea or --idea-file")
+        raise usage_error(
+            "missing_seed", "a headless draft needs a seed: pass --idea or --idea-file"
+        )
     if mode == "interactive" and not args.dry_run and not stdio_is_terminal():
         raise usage_error(
             "no_terminal", "an interactive draft needs a terminal on stdin and stdout"
@@ -286,7 +286,7 @@ def _paths(ctx: Context) -> state.StatePaths:
     return state.ensure_state_dir(ctx.env)
 
 
-# --- documents ---------------------------------------------------------------------------------
+# --- documents -------------------------------------------------------------------------------
 
 
 def _summary(row: drafts.Draft) -> dict[str, Any]:
@@ -374,7 +374,7 @@ def _flag(argv: list[str], name: str) -> str | None:
     return argv[argv.index(name) + 1] if name in argv else None
 
 
-# --- dry run -------------------------------------------------------------------------------------
+# --- dry run ---------------------------------------------------------------------------------
 
 
 def _dry_run(ctx: Context, prep: Prepared) -> Outcome:
@@ -448,7 +448,7 @@ def _dry_run(ctx: Context, prep: Prepared) -> Outcome:
     return Outcome(doc, text)
 
 
-# --- signals -------------------------------------------------------------------------------------
+# --- signals ---------------------------------------------------------------------------------
 
 
 class _Pending:
@@ -482,7 +482,7 @@ def _deferred() -> Iterator[_Pending]:
             signal.signal(sig, old)
 
 
-# --- the log and the audit ------------------------------------------------------------------------
+# --- the log and the audit -------------------------------------------------------------------
 
 
 def _log(writer: log.LogWriter, event: str, level: str = "info", **fields: Any) -> None:
@@ -491,6 +491,13 @@ def _log(writer: log.LogWriter, event: str, level: str = "info", **fields: Any) 
         writer.try_append(event, level=level, **fields)
     except RecordInvalid:
         pass
+
+
+def _log_state(
+    writer: log.LogWriter, draft_id: str, before: str | None, after: str, reason: str
+) -> None:
+    fields: dict[str, Any] = {"draft_id": draft_id, "from": before, "to": after, "reason": reason}
+    _log(writer, "draft_state", **fields)
 
 
 def _audit(
@@ -527,7 +534,7 @@ def _audit(
     return ""
 
 
-# --- the real run ------------------------------------------------------------------------------------
+# --- the real run ----------------------------------------------------------------------------
 
 
 def _cli_error(exc: StateError) -> CliError:
@@ -598,8 +605,7 @@ def _run_new(
             conn, draft_id, "T1", check_lease=check, origin=prep.mode, site=prep.site,
             project=prep.project, run_token=run_token, repo=prep.repo, type=prep.type, seed=seed,
         )  # fmt: skip
-        _log(logger, "draft_state", draft_id=draft_id, to="drafting", reason="draft_started",
-             **{"from": None})  # fmt: skip
+        _log_state(logger, draft_id, None, "drafting", "draft_started")
 
         result: Launched | LaunchError | None = None
         staged: Staged | None = None
@@ -641,8 +647,10 @@ def _run_new(
                         pending.signals.append(result.forwarded_signal)
                 if isinstance(result, Launched):
                     run = result.run
-                    _log(logger, "session", draft_id=draft_id, agent_id=result.agent_id,
-                         phase=run.phase, outcome=run.outcome, end_reason=run.end_reason)  # fmt: skip
+                    _log(
+                        logger, "session", draft_id=draft_id, agent_id=result.agent_id,
+                        phase=run.phase, outcome=run.outcome, end_reason=run.end_reason,
+                    )  # fmt: skip
                 settled = outcomes.settle(
                     conn, draft_id, result, run_token=run_token, headless=prep.headless,
                     cap=config.artifact_bytes, title_chars=config.title_chars,
@@ -669,9 +677,7 @@ def _launch(
     except LaunchError as err:
         return err
     except AgentLookupError as err:  # the session ran; its run could not be found: an orphan
-        raise CliError(
-            err.code, err.message, details=err.details, draft_id=draft_id
-        ) from None
+        raise CliError(err.code, err.message, details=err.details, draft_id=draft_id) from None
     except (CliError, StateError, ValueError):  # refused before agent-spawn was started
         _discard(conn, draft_id, run_token, check)
         raise
@@ -702,8 +708,7 @@ def _record(
     else:
         verdict, code = "failed", out.error_code
     if row is not None:
-        _log(logger, "draft_state", draft_id=draft_id, to=row.status,
-             reason=out.error_code or "done", **{"from": "drafting"})  # fmt: skip
+        _log_state(logger, draft_id, "drafting", row.status, out.error_code or "done")
     return _audit(auditor, ctx, prep, draft_id, agent_id, verdict, code)
 
 
@@ -819,7 +824,7 @@ def _real_run(ctx: Context, args: argparse.Namespace, prep: Prepared) -> Outcome
         _log(logger, "command", "info" if code == 0 else "warn", **fields)
 
 
-# --- the handler -----------------------------------------------------------------------------------
+# --- the handler -----------------------------------------------------------------------------
 
 
 def run(ctx: Context, args: argparse.Namespace) -> Outcome:

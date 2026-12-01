@@ -69,7 +69,6 @@ RECORDS = ("audit", "log")
 # Schemas that have no golden yet because the command that prints them is not implemented, with
 # the issue that owns it. Remove an entry in the change that adds the first golden for it.
 PENDING: dict[str, int] = {
-    "cli/draft.json": 27,
     "cli/create.json": 35,
     "cli/list.json": 19,
     "cli/show.json": 19,

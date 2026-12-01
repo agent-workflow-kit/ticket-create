@@ -1,0 +1,65 @@
+{
+  "draft": {
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "status": "drafting",
+    "origin": "headless",
+    "site": "main",
+    "project": "DEMO",
+    "type": null,
+    "created_key": null,
+    "created_url": null,
+    "attempts": []
+  },
+  "session": null,
+  "dry_run": true,
+  "plan": {
+    "site": "main",
+    "project": "DEMO",
+    "repo": null,
+    "type": null,
+    "skill": "ticket-create:draft-ticket",
+    "mode": "headless",
+    "kind_check": {
+      "ok": false,
+      "kind": "draft-ticket",
+      "reads_third_party": null,
+      "warnings": 0
+    },
+    "prefetch": {
+      "allowed_types": 0,
+      "required_fields": 0,
+      "duplicates": 0,
+      "parent": 0
+    },
+    "prompt_bytes": 1133,
+    "session": {
+      "placement": null,
+      "worktree": "none",
+      "sandbox": "off",
+      "model": null,
+      "timeout": null,
+      "setting_sources": []
+    }
+  },
+  "warnings": [
+    {
+      "code": "form_facts_unavailable",
+      "message": "the create form could not be read; the session gets no form facts"
+    }
+  ],
+  "error": {
+    "code": "lower_failed",
+    "message": "the kind check failed (wrong_kind): agent-spawn does not know the draft-ticket kind or would not run it as ticket-create expects",
+    "reason": null,
+    "retryable": false,
+    "outcome_unknown": false,
+    "draft_id": null,
+    "details": {
+      "tool": "agent-spawn",
+      "lower_error": {
+        "code": "kind_check",
+        "reason": "wrong_kind"
+      }
+    }
+  }
+}
