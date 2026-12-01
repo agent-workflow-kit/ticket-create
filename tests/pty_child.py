@@ -190,6 +190,24 @@ def mode_tc_prompt() -> None:
     sys.exit(code)
 
 
+def mode_tc_answer() -> None:
+    from ticket_create.terminal import SignalExit, open_tty, raise_on_signals, read_answer
+
+    tty = open_tty()
+    before = termios.tcgetattr(tty.fd)
+    code = 0
+    try:
+        with raise_on_signals():
+            got = read_answer(tty, "Which key? ")
+        out(f"answer={got!r}\n")
+    except SignalExit as exc:
+        out(f"signal-exit {exc.code}\n")
+        code = exc.code
+    finally:
+        out(f"restored={termios.tcgetattr(tty.fd) == before}\n")
+    sys.exit(code)
+
+
 def mode_tc_session() -> None:
     from ticket_create.terminal import SignalExit, open_tty, terminal_session
 
@@ -493,6 +511,7 @@ MODES = {
     "exit": mode_exit,
     "tc-open": mode_tc_open,
     "tc-prompt": mode_tc_prompt,
+    "tc-answer": mode_tc_answer,
     "tc-session": mode_tc_session,
     "tc-edit": mode_tc_edit,
     "editor": mode_editor,

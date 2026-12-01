@@ -195,14 +195,23 @@ def _left_over(fd: int) -> bool:
 def prompt(tty: Tty, question: str) -> bool:
     """Ask ``question`` and read one answer line; True only for ``y`` or ``yes``.
 
-    The terminal is put in canonical mode with echo and signal generation, pending input
-    is dropped before the question is shown (stale typed-ahead input never answers it) and
-    again after the read. Declined: EOF, a partial line, a line over
-    :data:`PROMPT_LINE_CAP` characters, a bracketed paste, any input left after the line
-    (a second line or a partial one, looked for during 50 ms), a terminal that hangs up,
-    anything that is not exactly ``y`` or ``yes`` (spaces and tabs around it, any letter
-    case). Ctrl-C raises :class:`SignalExit` (130) after the terminal is restored; the
-    prompt line is always closed with a newline.
+    This is :func:`read_answer` with the yes-or-no test; see it for every rule.
+    """
+    return read_answer(tty, question) in ("y", "yes")
+
+
+def read_answer(tty: Tty, question: str) -> str | None:
+    """Ask ``question`` and read one answer line; the trimmed, lower-cased line, or ``None``.
+
+    The review loop's key reader (``e``, ``v``, ``accept``, ``y``, ``yes``, ``q``): it only
+    reads the line; the caller compares it with the keys the screen offered (exact words,
+    nothing guessed), and ``prompt`` turns it into a yes or no. The terminal is put in canonical
+    mode with echo and signal generation, pending input is dropped before the question is shown
+    (stale typed-ahead input never answers it) and again after the read. ``None`` (a decline):
+    EOF, a partial line, a line over :data:`PROMPT_LINE_CAP` characters, a line that is not
+    ASCII, a bracketed paste, any input left after the line (a second line or a partial one,
+    looked for during 50 ms) and a terminal that hangs up. Ctrl-C raises :class:`SignalExit`
+    (130) after the terminal is restored; the prompt line is always closed with a newline.
     """
     fd = tty.fd
     with terminal_session(tty):
@@ -214,7 +223,7 @@ def prompt(tty: Tty, question: str) -> bool:
         try:
             tty.write(_PASTE_ON + sanitize(question))
         except OSError:
-            return False
+            return None
         try:
             data = os.read(fd, 4096)
         except KeyboardInterrupt:
@@ -239,17 +248,17 @@ def prompt(tty: Tty, question: str) -> bool:
             if not data.endswith(b"\n") or extra:  # the echo did not close the line
                 tty.write("\n")
         except OSError:
-            return False
+            return None
     if extra or not data.endswith(b"\n") or BRACKETED_PASTE_START in data:
-        return False
+        return None
     line = data[:-1].rstrip(b"\r")
     if len(line) > PROMPT_LINE_CAP:
-        return False
+        return None
     try:
         text = line.decode("ascii")
     except UnicodeDecodeError:
-        return False
-    return text.strip(" \t").lower() in ("y", "yes")
+        return None
+    return text.strip(" \t").lower()
 
 
 def _close_line(tty: Tty) -> None:
