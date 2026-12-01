@@ -36,9 +36,10 @@ import argparse
 import os
 import secrets
 import signal
+import termios
 import threading
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -91,7 +92,15 @@ def stdio_is_terminal() -> bool:
 
 
 def open_tty() -> Tty:
-    return _open_tty()
+    """The terminal for an interactive draft; one that cannot be opened is ``no_terminal``."""
+    try:
+        return _open_tty()
+    except CliError as err:
+        if err.code != "needs_human":
+            raise
+        raise usage_error(
+            "no_terminal", "an interactive draft needs a terminal that can be opened"
+        ) from None
 
 
 def stdin_fd() -> int:
@@ -556,11 +565,14 @@ class _Trace:
 
 def _discard(conn: Any, draft_id: str, run_token: str, check: Any) -> None:
     """T2: delete the new row after an error before any session existed. A failure here (the
-    lease was lost, the row is gone) never hides the error being handled."""
-    try:
-        transitions.apply(conn, draft_id, "T2", check_lease=check, run_token=run_token)
-    except (StateError, ValueError):
-        pass
+    lease was lost, the row is gone) never hides the error being handled. A signal that arrives
+    meanwhile is remembered, so it cannot cut the delete short, and ends the call afterwards."""
+    with _deferred() as pending:
+        try:
+            transitions.apply(conn, draft_id, "T2", check_lease=check, run_token=run_token)
+        except (StateError, ValueError):
+            pass
+    pending.raise_if_any()
 
 
 def _release(held: lease.Lease, conn: Any) -> None:
@@ -604,63 +616,72 @@ def _run_new(
             has_seed=prep.seed is not None,
             seed_bytes=len(prep.seed.encode("utf-8")) if prep.seed is not None else 0,
         )
-        transitions.apply(
-            conn, draft_id, "T1", check_lease=check, origin=prep.mode, site=prep.site,
-            project=prep.project, run_token=run_token, repo=prep.repo, type=prep.type, seed=seed,
-        )  # fmt: skip
-        _log_state(logger, draft_id, None, "drafting", "draft_started")
-
         result: Launched | LaunchError | None = None
         staged: Staged | None = None
         spec: session.Launch | None = None
         kind_warnings: tuple[Mapping[str, str], ...] = ()
         with ExitStack() as work:
+            # From the row (T1) until the signals are deferred, any error ends the call and
+            # deletes the row: one handler covers the whole window, however early it opens.
             try:
-                pre_draft_hook(
-                    origin=prep.mode, site=prep.site, project=prep.project, type=prep.type,
-                    mode=prep.mode, skill=config.skill, has_seed=seed.has_seed,
-                    seed_bytes=seed.seed_bytes, **{"continue": False},
+                transitions.apply(
+                    conn, draft_id, "T1", check_lease=check, origin=prep.mode, site=prep.site,
+                    project=prep.project, run_token=run_token, repo=prep.repo, type=prep.type,
+                    seed=seed,
                 )  # fmt: skip
-                staged = _stage(work, prep, paths, draft_id, run_token)
-                spec = _spec(ctx, prep, draft_id, staged)
-                started = time.monotonic()
+                _log_state(logger, draft_id, None, "drafting", "draft_started")
                 try:
-                    kind_warnings = session.kind_check(spec, spawn).warnings
-                finally:
-                    _log(logger, "lower_call", tool="agent-spawn", call="kind_check",
-                         exit_code=None, draft_id=draft_id,
-                         duration_ms=int((time.monotonic() - started) * 1000))  # fmt: skip
-            except LaunchError as err:
-                result = err  # no run: settle deletes the row and tears down a record it made
+                    pre_draft_hook(
+                        origin=prep.mode, site=prep.site, project=prep.project, type=prep.type,
+                        mode=prep.mode, skill=config.skill, has_seed=seed.has_seed,
+                        seed_bytes=seed.seed_bytes, **{"continue": False},
+                    )  # fmt: skip
+                    staged = _stage(work, prep, paths, draft_id, run_token)
+                    spec = _spec(ctx, prep, draft_id, staged)
+                    started = time.monotonic()
+                    try:
+                        kind_warnings = session.kind_check(spec, spawn).warnings
+                    finally:
+                        _log(logger, "lower_call", tool="agent-spawn", call="kind_check",
+                             exit_code=None, draft_id=draft_id,
+                             duration_ms=int((time.monotonic() - started) * 1000))  # fmt: skip
+                except LaunchError as err:
+                    result = err  # no run: settle deletes the row and tears down its record
+                pending: _Pending = work.enter_context(_deferred())
             except BaseException:
                 _discard(conn, draft_id, run_token, check)
                 raise
 
-            pending: _Pending
-            with _deferred() as pending:
-                if result is None:
-                    assert spec is not None
-                    if pending.signals:  # between the kind check and the launch: end the call
-                        _discard(conn, draft_id, run_token, check)
-                        pending.raise_if_any()
-                    result = _launch(
-                        spec, spawn, paths, tty, conn, draft_id, run_token, check, logger
-                    )
-                    if isinstance(result, Launched) and result.forwarded_signal is not None:
-                        pending.signals.append(result.forwarded_signal)
-                if isinstance(result, Launched):
-                    run = result.run
-                    _log(
-                        logger, "session", draft_id=draft_id, agent_id=result.agent_id,
-                        phase=run.phase, outcome=run.outcome, end_reason=run.end_reason,
-                    )  # fmt: skip
-                settled = outcomes.settle(
-                    conn, draft_id, result, run_token=run_token, headless=prep.headless,
-                    cap=config.artifact_bytes, title_chars=config.title_chars,
-                    check_lease=check, new_draft=True, spawn=spawn, actor=prep.actor,
+            # The deferral ends with ``work``, before the prompt file goes and before Finish.
+            if result is None:
+                assert spec is not None
+                result = _launch(
+                    spec,
+                    spawn,
+                    paths,
+                    tty,
+                    conn,
+                    draft_id,
+                    run_token,
+                    check,
+                    logger,
+                    before_spawn=pending.raise_if_any,
+                )
+                if isinstance(result, Launched) and result.forwarded_signal is not None:
+                    pending.signals.append(result.forwarded_signal)
+            if isinstance(result, Launched):
+                run = result.run
+                _log(
+                    logger, "session", draft_id=draft_id, agent_id=result.agent_id,
+                    phase=run.phase, outcome=run.outcome, end_reason=run.end_reason,
                 )  # fmt: skip
-                row = settled.applied.draft if settled.applied is not None else None
-                notice = _record(ctx, prep, auditor, logger, trace, draft_id, result, settled, row)
+            settled = outcomes.settle(
+                conn, draft_id, result, run_token=run_token, headless=prep.headless,
+                cap=config.artifact_bytes, title_chars=config.title_chars,
+                check_lease=check, new_draft=True, spawn=spawn, actor=prep.actor,
+            )  # fmt: skip
+            row = settled.applied.draft if settled.applied is not None else None
+            notice = _record(ctx, prep, auditor, logger, trace, draft_id, result, settled, row)
         final = _finish(ctx, args, prep, paths, trace, draft_id, result, settled, row, staged,
                         kind_warnings, notice)  # fmt: skip
         pending.raise_if_any()
@@ -679,16 +700,25 @@ def _run_new(
 def _launch(
     spec: session.Launch, spawn: AgentSpawn, paths: state.StatePaths, tty: Tty | None,
     conn: Any, draft_id: str, run_token: str, check: Any, logger: log.LogWriter,
+    before_spawn: Callable[[], None] | None = None,
 ) -> Launched | LaunchError:  # fmt: skip
-    """``session.launch``; a failure that means "no session was started" deletes the row."""
+    """``session.launch``; a failure that means "no session was started" deletes the row.
+
+    A failure to find the agent after the launch means a session may exist: that is an orphan,
+    settled and recorded like any unreadable run (the row stays ``drafting``)."""
     started = time.monotonic()
     try:
-        return session.launch(spec, spawn, paths, tty=tty)
+        return session.launch(spec, spawn, paths, tty=tty, before_spawn=before_spawn)
     except LaunchError as err:
         return err
     except AgentLookupError as err:  # the session ran; its run could not be found: an orphan
-        raise CliError(err.code, err.message, details=err.details, draft_id=draft_id) from None
-    except (CliError, StateError, ValueError):  # refused before agent-spawn was started
+        return LaunchError(err.code, err.message, no_run=False, details=err.details)
+    except termios.error as err:  # the terminal snapshot failed: nothing was spawned
+        _discard(conn, draft_id, run_token, check)
+        raise usage_error(
+            "no_terminal", f"the terminal cannot be used for the session: {err}"
+        ) from None
+    except (CliError, StateError, ValueError, SignalExit):  # refused before agent-spawn started
         _discard(conn, draft_id, run_token, check)
         raise
     finally:

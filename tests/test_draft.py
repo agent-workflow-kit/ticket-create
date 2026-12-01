@@ -14,6 +14,7 @@ import io
 import json
 import os
 import signal
+import threading
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -327,7 +328,9 @@ def test_the_prompt_holds_the_header_and_the_fenced_seed_and_is_deleted(h: Harne
     nonce = prompt.build_prompt(prompt.Header(DRAFT, TOKEN), idea=None, prefetch=None).nonce
     assert nonce not in text  # the nonce is fresh per prompt
     assert '<untrusted source="seed"' in text and "\x1b" not in text
-    assert text.count("</untrusted ") == 3 or "&lt;/untrusted" in text
+    assert "&lt;/untrusted" in text  # the hostile closing tag is neutralized
+    real_blocks = text.count("<untrusted source=")
+    assert real_blocks >= 1 and text.count("</untrusted id=") == real_blocks
     assert_clean(h)
 
 
@@ -777,8 +780,10 @@ def test_a_signal_during_the_launch_is_stored_first_then_exits(
     real = session.launch
 
     def interrupted(*a: Any, **k: Any) -> Any:
-        signal.raise_signal(signal.SIGTERM)
-        return real(*a, **k)
+        try:
+            return real(*a, **k)
+        finally:
+            signal.raise_signal(signal.SIGTERM)  # while the session ran: remembered
 
     monkeypatch.setattr(session, "launch", interrupted)
     r = h.headless()
@@ -1082,7 +1087,7 @@ class Interactive:
         real = session.launch
 
         def launch(spec: Any, spawn: Any, paths: Any, *, tty: Any = None, **kw: Any) -> Any:
-            return real(spec, spawn, paths, tty=tty, start=self._start)
+            return real(spec, spawn, paths, tty=tty, start=self._start, **kw)
 
         h.monkeypatch.setattr(session, "launch", launch)
 
@@ -1172,6 +1177,229 @@ def test_an_interactive_pre_run_error_deletes_the_row_and_closes_the_terminal(
     assert_clean(h)
     with pytest.raises(ValueError):
         _ = term.terminals[0].fd
+
+
+# --- signal windows, the orphan lookup and the terminal (review round 1) ---------------------
+
+
+def test_a_signal_right_after_the_row_is_written_deletes_it(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = draft._log_state
+
+    def interrupted(*a: Any, **k: Any) -> Any:
+        signal.raise_signal(signal.SIGTERM)
+        return real(*a, **k)
+
+    monkeypatch.setattr(draft, "_log_state", interrupted)
+    r = h.headless()
+    assert r.code == 143
+    assert h.ids() == [] and h.launches() == [] and h.kind_checks() == []
+    assert_clean(h)
+
+
+def test_a_signal_while_the_deferral_starts_deletes_the_row_and_launches_nothing(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h.done(h.artifact())
+    real = draft._deferred
+    calls: list[int] = []
+
+    @contextlib.contextmanager
+    def late() -> Iterator[Any]:
+        if not calls:  # the first deferral is the one the call starts; the discard opens another
+            calls.append(1)
+            signal.raise_signal(signal.SIGINT)
+        with real() as pending:
+            yield pending
+
+    monkeypatch.setattr(draft, "_deferred", late)
+    r = h.headless()
+    assert r.code == 130
+    assert h.ids() == [] and h.launches() == []
+    assert_clean(h)
+
+
+def test_a_signal_just_after_the_deferral_starts_ends_the_call_before_the_launch(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h.done(h.artifact())
+    real = draft._deferred
+
+    @contextlib.contextmanager
+    def early() -> Iterator[Any]:
+        with real() as pending:
+            signal.raise_signal(signal.SIGTERM)  # remembered, not raised
+            yield pending
+
+    monkeypatch.setattr(draft, "_deferred", early)
+    r = h.headless()
+    assert r.code == 143
+    assert h.ids() == [] and h.launches() == []
+    assert_clean(h)
+
+
+def test_a_signal_remembered_before_the_launch_installs_its_handlers_does_not_spawn(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    h.done(h.artifact())
+    real = session.result_path
+
+    @contextlib.contextmanager
+    def interrupted(*a: Any, **k: Any) -> Iterator[Path]:
+        signal.raise_signal(signal.SIGTERM)
+        with real(*a, **k) as path:
+            yield path
+
+    monkeypatch.setattr(session, "result_path", interrupted)
+    r = h.headless()
+    assert r.code == 143
+    assert h.ids() == [] and h.launches() == []
+    assert_clean(h)
+
+
+def test_a_signal_during_the_discard_does_not_stop_the_discard(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ticket_create import transitions
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise RuntimeError("boom")
+
+    real = transitions.apply
+
+    def signalling(conn: Any, draft_id: str, name: str, **k: Any) -> Any:
+        if name == "T2":
+            signal.raise_signal(signal.SIGTERM)
+        return real(conn, draft_id, name, **k)
+
+    monkeypatch.setattr(session, "kind_check", boom)
+    monkeypatch.setattr(transitions, "apply", signalling)
+    r = h.headless()
+    assert r.code == 143
+    assert h.ids() == []
+    assert_clean(h)
+
+
+def _lookup_fails(h: Harness) -> None:
+    h.sc.add("agent-spawn", match=["launch"], forbid=["--dry-run"], exit=18, stdout="")
+    h.sc.add("agent-spawn", match=["list"], exit=1, stdout="")
+
+
+def test_a_failed_agent_lookup_after_the_launch_is_an_audited_orphan(h: Harness) -> None:
+    _lookup_fails(h)
+    r = h.headless()
+    assert (r.code, r.error["code"]) == (12, "lower_failed")
+    assert r.error["draft_id"] == DRAFT and "draft --continue" in r.error["message"]
+    row = h.row()
+    assert row is not None and row.status == "drafting"
+    (rec,) = h.audit_records()
+    assert rec["result"]["outcome"] == "unknown" and rec["target"] == DRAFT
+    command = next(x for x in h.log_records() if x["event"] == "command")
+    assert (command["exit_code"], command["draft_id"]) == (12, DRAFT)
+    assert_clean(h)
+
+
+def test_a_signal_during_a_launch_with_a_failed_lookup_is_honored_after_storing(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lookup_fails(h)
+    real = session.launch
+
+    def interrupted(*a: Any, **k: Any) -> Any:
+        try:
+            return real(*a, **k)
+        finally:
+            signal.raise_signal(signal.SIGTERM)  # while the session ran: remembered
+
+    monkeypatch.setattr(session, "launch", interrupted)
+    r = h.headless()
+    assert r.code == 143
+    row = h.row()
+    assert row is not None and row.status == "drafting"
+    (rec,) = h.audit_records()
+    assert rec["result"]["outcome"] == "unknown"
+    assert_clean(h)
+
+
+def test_the_lease_is_released_and_renewal_stopped_when_a_signal_ends_the_call(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def interrupted(*a: Any, **k: Any) -> Any:
+        signal.raise_signal(signal.SIGTERM)
+
+    monkeypatch.setattr(session, "kind_check", interrupted)
+    assert h.headless().code == 143
+    assert h.leases() == 0
+    assert [t for t in threading.enumerate() if t.name == "lease-renewal"] == []
+
+
+def test_a_teardown_failure_after_a_stored_draft_is_a_warning_in_the_text(h: Harness) -> None:
+    h.done(h.artifact())
+    h.teardown(exit=1)
+    r = h.headless(json_out=False)
+    assert r.code == 0 and "warning teardown_failed:" in r.out
+    assert f"agent-spawn teardown {AGENT}" in r.out
+
+
+def test_a_teardown_failure_after_a_stored_draft_is_a_warning_in_json(h: Harness) -> None:
+    h.done(h.artifact())
+    h.teardown(exit=1)
+    r = h.headless()
+    assert r.code == 0 and r.doc is not None
+    (warning,) = [w for w in r.doc["warnings"] if w["code"] == "teardown_failed"]
+    assert f"agent-spawn teardown {AGENT}" in warning["message"]
+
+
+def test_an_interactive_signal_during_the_launch_is_stored_first_then_exits(
+    h: Harness, term: Interactive
+) -> None:
+    term.doc = h.done_doc(h.artifact())
+    h.teardown()
+    inner = session.launch
+
+    def interrupted(*a: Any, **k: Any) -> Any:
+        try:
+            return inner(*a, **k)
+        finally:
+            signal.raise_signal(signal.SIGHUP)  # while the session ran: remembered
+
+    h.monkeypatch.setattr(session, "launch", interrupted)
+    r = h.draft("--idea", "x", "--timeout", "30s", tty=True)
+    assert r.code == 129
+    assert _row_of(h).status == "ready"
+    assert_clean(h)
+
+
+def test_an_unusable_terminal_fails_before_the_spawn_and_deletes_the_row(
+    h: Harness, term: Interactive
+) -> None:
+    def null_tty() -> Tty:
+        return Tty(os.open("/dev/null", os.O_RDWR))
+
+    h.monkeypatch.setattr(draft, "open_tty", null_tty)
+    r = h.draft("--idea", "x", "--timeout", "30s", tty=True)
+    assert (r.code, r.error["code"], r.error["reason"]) == (2, "usage", "no_terminal")
+    assert h.ids() == [] and term.argv == [] and h.launches() == []
+    assert_clean(h)
+
+
+def test_a_terminal_that_cannot_be_opened_is_no_terminal_not_needs_human(h: Harness) -> None:
+    from ticket_create import terminal
+
+    real_open = os.open
+
+    def refusing(path: Any, *a: Any, **k: Any) -> int:
+        if path == "/dev/tty":
+            raise OSError(6, "no such device or address")
+        return real_open(path, *a, **k)
+
+    h.monkeypatch.setattr(draft, "stdio_is_terminal", lambda: True)
+    h.monkeypatch.setattr(terminal.os, "open", refusing)
+    r = h.draft("--idea", "x")
+    assert (r.code, r.error["code"], r.error["reason"]) == (2, "usage", "no_terminal")
+    assert h.ids() == [] and h.launches() == []
+    assert_clean(h)
 
 
 # --- goldens ----

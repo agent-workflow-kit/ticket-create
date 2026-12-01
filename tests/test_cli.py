@@ -457,7 +457,8 @@ def test_draft_idea_and_idea_file_conflict(run: Run) -> None:
 def test_draft_continue_refuses_seed_and_fixed_fields(run: Run, extra: tuple[str, ...]) -> None:
     code, out, _ = run("draft", "--continue", ID_A, *extra, "--json")
     assert code == 2 and err_of(out)["reason"] == "invalid_combination"
-    assert run("draft", "--continue", ID_A, "--mode", "headless")[0] == 1
+    code, out, _ = run("draft", "--continue", ID_A, "--mode", "headless", "--json")
+    assert code == 1 and "not implemented yet" in err_of(out)["message"]
 
 
 # --- the unfinished handlers and unexpected errors -----------------------------

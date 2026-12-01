@@ -750,6 +750,7 @@ def launch(
     paths: StatePaths,
     *,
     tty: Tty | None = None,
+    before_spawn: Callable[[], None] | None = None,
     start: Callable[..., Any] = gateway.start_interactive,
     grace: float = FORWARD_GRACE,
 ) -> Launched:
@@ -761,6 +762,10 @@ def launch(
     with ``--wait`` through the gateway under a bound (the configured ``timeout`` plus a grace
     period), with the same signal handling. The exit code of agent-spawn is read as the run's
     outcome code; see :class:`LaunchError` for what the caller does with a failure.
+
+    ``before_spawn`` runs immediately before agent-spawn is started, after the terminal snapshot
+    and the result file; whatever it raises ends the launch with nothing spawned. (The caller
+    uses it to honor a signal it remembered while this function prepared.)
     """
     interactive = launch.mode == "interactive"
     if interactive and tty is None:
@@ -773,12 +778,16 @@ def launch(
             assert tty is not None
             bound = None if launch.timeout_s is None else launch.timeout_s + WAIT_GRACE
             with terminal_session(tty):
+                if before_spawn is not None:
+                    before_spawn()
                 code, forwarded = _run_interactive(
                     argv, spawn, launch, tty, bound, start=start, grace=grace
                 )
             timed_out = code is None
         else:
             bound = (launch.timeout_s or HEADLESS_DEFAULT_BOUND) + WAIT_GRACE
+            if before_spawn is not None:
+                before_spawn()
             done = spawn.run(
                 argv,
                 env=spawn.env,
