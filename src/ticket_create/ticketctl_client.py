@@ -507,6 +507,8 @@ class CreateWrite:
     blocked: Blocked | None = None
     escalation: Escalation | None = None
     error: CliError | None = None
+    exit_code: int | None = None
+    """ticketctl's exit code for the ``lower_call`` log event (``None``: it gave none)."""
 
 
 @dataclass(frozen=True)
@@ -1180,10 +1182,14 @@ class Client:
         if reply.status == "ok" and reply.data is not None:
             landed = _result_key(reply.data)
             if landed is None:
-                return CreateWrite("unknown", "outcome_unknown", error=_unknown_error())
+                return CreateWrite(
+                    "unknown", "outcome_unknown", error=_unknown_error(), exit_code=reply.exit
+                )
             key, reused, url, attempt = landed
             kind: WriteKind = "reused" if reused else "created"
-            return CreateWrite(kind, kind, key=key, url=url, ticketctl_attempt_id=attempt)
+            return CreateWrite(
+                kind, kind, key=key, url=url, ticketctl_attempt_id=attempt, exit_code=reply.exit
+            )
         v = _verdict(reply, action="create")
         return CreateWrite(
             v.outcome,
@@ -1193,6 +1199,7 @@ class Client:
             blocked=v.blocked,
             escalation=v.escalation,
             error=v.error,
+            exit_code=reply.exit,
         )
 
     # -- sprint add

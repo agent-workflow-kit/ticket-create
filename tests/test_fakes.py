@@ -49,14 +49,14 @@ def test_records_argv_and_stdin_for_every_call(tmp_path: Path) -> None:
         [sc.program("ticketctl"), "search", "--text-file", "-", "ü $x"], stdin="seed", env=sc.env()
     )
     call(sc, "agent-spawn", "list", "--json")
-    assert sc.calls("ticketctl") == [
-        {
-            "tool": "ticketctl",
-            "argv": ["search", "--text-file", "-", "ü $x"],
-            "stdin": "seed",
-            "entry": 0,
-        }
-    ]
+    [recorded] = sc.calls("ticketctl")
+    assert isinstance(recorded.pop("pid"), int)  # the fake's own pid, so a test can end it
+    assert recorded == {
+        "tool": "ticketctl",
+        "argv": ["search", "--text-file", "-", "ü $x"],
+        "stdin": "seed",
+        "entry": 0,
+    }
     assert [c["argv"] for c in sc.calls()] == [
         ["search", "--text-file", "-", "ü $x"],
         ["list", "--json"],

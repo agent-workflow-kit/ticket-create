@@ -23,7 +23,8 @@ refuse ``--yes``. ``times`` is how often the entry may answer (``null`` for
 unlimited). The first entry that matches and still has calls left answers. A
 call no entry answers exits 99 with a message on stderr. Every call, answered or
 not, is appended to ``<scenario>.calls.jsonl`` with its argv and stdin, so a test
-can read back what the code under test sent.
+can read back what the code under test sent (and the fake's own ``pid``, so a test can end
+exactly that process).
 
 Output: ``stdout_json`` is printed as JSON plus a newline; ``stdout`` is printed
 exactly. ``stderr`` is written whatever the exit code. For ``agent-spawn``
@@ -146,7 +147,16 @@ def main(argv: list[str]) -> int:
                 chosen = i
                 break
             log.write(
-                json.dumps({"tool": tool, "argv": args, "stdin": stdin, "entry": chosen}) + "\n"
+                json.dumps(
+                    {
+                        "tool": tool,
+                        "argv": args,
+                        "stdin": stdin,
+                        "entry": chosen,
+                        "pid": os.getpid(),
+                    }
+                )
+                + "\n"
             )
             log.flush()
     finally:

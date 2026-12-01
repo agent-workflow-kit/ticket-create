@@ -204,6 +204,16 @@ class Env:
             times=times,
         )
 
+    def write_ok(self, *, times: int | None = 1) -> None:
+        """The answer of ``create --yes``: a created ticket (``DEMO-4``)."""
+        self.scenario.add(
+            "ticketctl",
+            match=["create", "--yes"],
+            stdout_json=load_sample("ticketctl", "create-ok"),
+            schema="ticketctl/cli/create.json",
+            times=times,
+        )
+
     def fail(
         self,
         exit: int,

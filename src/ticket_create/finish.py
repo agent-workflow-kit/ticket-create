@@ -31,7 +31,7 @@ envelope stands for it), as for ``draft``.
 What this module does not do, and who does:
 
 * the attempt transaction and the ``ticketctl create --yes`` call that call ``open_write``,
-  ``mark_sent``, ``answer`` and ``end_write``: issue #37 (``create.write_step``);
+  ``mark_sent``, ``answer`` and ``end_write``: ``create.write_step`` (issue #37);
 * ``accept`` (sets ``accepted``): issue #38; the sprint step (sets ``sprint_ran`` and
   ``sprint_step``): issue #39.
 """
@@ -69,6 +69,7 @@ class OpenRecord:
     action: str  # create | sprint_add
     target: str
     inputs: dict[str, Any]
+    decision_ids: tuple[str, ...] | None = None  # None: the call's own (an override adds more)
     may_have_landed: bool = False
     answer: dict[str, Any] | None = None
     closed: bool = False
@@ -187,17 +188,27 @@ class CreateCall:
     def write_may_have_landed(self) -> bool:
         return any(r.may_have_landed for r in self.records)
 
-    def open_write(self, action: str, target: str, inputs: Mapping[str, Any]) -> OpenRecord:
+    def open_write(
+        self,
+        action: str,
+        target: str,
+        inputs: Mapping[str, Any],
+        *,
+        decision_ids: Sequence[str] | None = None,
+    ) -> OpenRecord:
         """Write the audit ``attempted`` record, then defer signals (``begin_write``).
 
         Signals are deferred before the record is written, so none can fall between the record
         and its owner. A failed audit write raises ``AuditWriteError`` with nothing begun (the
-        write step maps it to exit 1 before any state change or call).
+        write step maps it to exit 1 before any state change or call). ``decision_ids`` replaces
+        the call's own ids on this record and on its outcome record (the ids of an escalation
+        override).
         """
         if self.auditor is None:
             raise RuntimeError("the call has no audit writer")
         self.defer_signals()
-        record = OpenRecord(audit.new_attempt_id(), action, target, dict(inputs))
+        ids = None if decision_ids is None else tuple(decision_ids)
+        record = OpenRecord(audit.new_attempt_id(), action, target, dict(inputs), ids)
         try:
             self.auditor.append(self._entry("attempted", record, {"outcome": "attempted"}))
         except BaseException:
@@ -355,7 +366,7 @@ class CreateCall:
             phase=phase,
             attempt_id=record.attempt_id,
             actor=self.actor,
-            decision_ids=self.decision_ids,
+            decision_ids=self.decision_ids if record.decision_ids is None else record.decision_ids,
             action=record.action,
             target=record.target,
             inputs=record.inputs,
@@ -393,6 +404,10 @@ class CreateCall:
             self.auditor.append(self._entry("outcome", record, {"outcome": result["outcome"]}))
         except (audit.AuditWriteError, RecordInvalid):
             self._warn("audit_outcome_failed")
+
+    def note(self, code: str) -> None:
+        """A fixed-code ``warning`` log event (a lost one changes nothing)."""
+        self._warn(code)
 
     def _warn(self, code: str) -> None:
         if self.logger is None:

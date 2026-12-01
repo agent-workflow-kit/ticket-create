@@ -36,9 +36,9 @@ transaction before the row is read. It has no default, so a caller can never ski
 lease by accident; ``NO_LEASE`` is the explicit no-op for T1, T2 and the tests.
 The gate (``gate.enter``) returns the closure to pass (``Lease.check_token``, which raises
 ``LeaseLost`` when ``lease.token_matches(conn, draft_id, token)`` is false), so every
-transition is conditional on the lease token and a foreign token changes nothing. TODO(#37):
-the commands that create run ``Lease.check_fresh`` themselves before T10. T2, T18 and T19
-delete the draft's lease row with the draft. ``lease.transaction``
+transition is conditional on the lease token and a foreign token changes nothing. ``create``'s
+write runs ``Lease.check_fresh`` itself before T10 (``create.write_step``, issue #37). T2, T18
+and T19 delete the draft's lease row with the draft. ``lease.transaction``
 opens its own ``BEGIN IMMEDIATE`` and so does ``apply``: they cannot be nested, which is
 why the lease reaches ``apply`` as this closure and not as a surrounding transaction.
 
