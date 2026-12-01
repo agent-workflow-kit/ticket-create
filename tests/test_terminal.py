@@ -1,0 +1,223 @@
+"""The terminal: presence, the one-answer prompt and the terminal restore (issue #30).
+
+Every behavior runs in a child on a real pseudo-terminal (``tests/pty_child.py``,
+modes ``tc-*``); the child prints what it saw and the test waits on the screen.
+"""
+
+from __future__ import annotations
+
+import signal
+import sys
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+from ticket_create import gateway
+
+from .pty_session import BACKSPACE, ENTER, PtySession, base_env
+
+CHILD = str(Path(__file__).parent / "pty_child.py")
+Pty = Callable[..., PtySession]
+PROMPT = "Create? [y/N]"
+
+
+def child(mode: str, *args: str) -> list[str]:
+    return [sys.executable, "-I", CHILD, mode, *args]
+
+
+def prompt_session(pty: Pty, *flags: str, rows: int = 24, cols: int = 80) -> PtySession:
+    s = pty(child("tc-prompt", *flags), rows=rows, cols=cols)
+    s.wait_for(PROMPT)
+    return s
+
+
+def answer(s: PtySession, text: str) -> None:
+    s.line(text)
+    s.wait_for("restored=")
+
+
+# --- presence ---------------------------------------------------------------------
+
+
+def test_open_tty_without_a_terminal_is_exit_13_needs_human(tmp_path: Path) -> None:
+    # gateway.run gives the child its own session: no controlling terminal.
+    result = gateway.run(child("tc-open"), env=base_env(tmp_path), timeout=20)
+    assert result.returncode == 13
+    assert result.stdout == "cli-error needs_human 13\n"
+
+
+def test_open_tty_with_a_terminal_opens_and_closes_twice(pty: Pty) -> None:
+    s = pty(child("tc-open"))
+    s.wait_for("closed")
+    assert s.wait_exit() == 0
+
+
+# --- the prompt: accepted answers -------------------------------------------------
+
+
+@pytest.mark.parametrize("typed", ["y", "yes", "Y", "YES", "Yes", "  yes  ", "\ty"])
+def test_prompt_accepts_only_y_or_yes(pty: Pty, typed: str) -> None:
+    s = prompt_session(pty)
+    answer(s, typed)
+    assert "accepted=True" in s.screen
+    assert "restored=True" in s.screen
+    assert s.wait_exit() == 0
+
+
+def test_prompt_accepts_a_line_of_exactly_64_characters(pty: Pty) -> None:
+    s = prompt_session(pty)
+    answer(s, "y" + " " * 63)
+    assert "accepted=True" in s.screen
+
+
+def test_prompt_honours_the_erase_key(pty: Pty) -> None:
+    s = prompt_session(pty)
+    s.send("n" + BACKSPACE + "y" + ENTER)
+    s.wait_for("restored=")
+    assert "accepted=True" in s.screen
+
+
+# --- the prompt: declines ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "typed",
+    ["", "n", "no", "yy", "yes please", "yeah", "yes!", "ｙ", "yés", "y;", "1", "true"],
+)
+def test_prompt_declines_every_other_line(pty: Pty, typed: str) -> None:
+    s = prompt_session(pty)
+    answer(s, typed)
+    assert "accepted=False" in s.screen
+    assert s.wait_exit() == 0
+
+
+def test_prompt_declines_a_line_over_64_characters(pty: Pty) -> None:
+    s = prompt_session(pty)
+    answer(s, "y" + " " * 64)
+    assert "accepted=False" in s.screen
+
+
+def test_prompt_declines_eof(pty: Pty) -> None:
+    s = prompt_session(pty)
+    s.eof()
+    s.wait_for("restored=")
+    assert "accepted=False" in s.screen
+
+
+def test_prompt_declines_a_partial_line_ended_by_eof(pty: Pty) -> None:
+    s = prompt_session(pty)
+    s.send("y")
+    s.eof()
+    s.wait_for("restored=")
+    assert "accepted=False" in s.screen
+
+
+def test_prompt_declines_a_bracketed_paste(pty: Pty) -> None:
+    s = prompt_session(pty)
+    assert s.emulator.bracketed_paste  # the prompt asked the terminal to bracket pastes
+    s.paste("y")
+    s.send(ENTER)
+    s.wait_for("restored=")
+    assert "accepted=False" in s.screen
+    assert not s.emulator.bracketed_paste  # and turned the mode off again
+
+
+def test_prompt_declines_a_paste_that_carries_its_own_newline(pty: Pty) -> None:
+    s = prompt_session(pty)
+    s.paste("yes\n")
+    s.wait_for("restored=")
+    assert "accepted=False" in s.screen
+
+
+def test_prompt_declines_extra_pending_input_and_drops_it(pty: Pty) -> None:
+    s = prompt_session(pty)
+    s.send("y\nextra\n")
+    s.wait_for("restored=")
+    assert "accepted=False" in s.screen
+    assert "pending-after=0" in s.screen
+
+
+def test_stale_typed_ahead_input_never_answers_the_prompt(pty: Pty) -> None:
+    s = pty(child("tc-prompt", "ahead"))
+    s.wait_for("booted")
+    s.send("y\n")  # typed before the prompt exists
+    s.wait_for("pending=2")
+    s.wait_for(PROMPT)
+    s.line("n")  # a stale y that was not flushed would have been the answer
+    s.wait_for("restored=")
+    assert "accepted=False" in s.screen
+
+
+def test_prompt_forces_canonical_mode_echo_and_signals_and_restores_them(pty: Pty) -> None:
+    s = pty(child("tc-prompt", "raw"))  # the terminal arrives with no ICANON, ECHO or ISIG
+    s.wait_for(PROMPT)
+    s.send("yes")
+    s.wait_for("yes")  # echo is on
+    s.send(ENTER)
+    s.wait_for("restored=")
+    assert "accepted=True" in s.screen
+    assert "restored=True" in s.screen  # the raw mode it arrived in is back
+
+
+# --- the prompt: signals ----------------------------------------------------------
+
+
+def test_ctrl_c_at_the_prompt_exits_130_and_restores_the_terminal(pty: Pty) -> None:
+    s = prompt_session(pty)
+    s.interrupt()
+    s.wait_for("restored=")
+    assert "signal-exit 130" in s.screen
+    assert "restored=True" in s.screen
+    assert "accepted=" not in s.screen
+    assert s.wait_exit() == 130
+
+
+@pytest.mark.parametrize(
+    ("sig", "code"), [(signal.SIGTERM, 143), (signal.SIGHUP, 129), (signal.SIGINT, 130)]
+)
+def test_a_signal_at_the_prompt_exits_with_its_code_and_restores(
+    pty: Pty, sig: signal.Signals, code: int
+) -> None:
+    s = prompt_session(pty)
+    s.send_signal(sig)
+    s.wait_for("restored=")
+    assert f"signal-exit {code}" in s.screen
+    assert "restored=True" in s.screen
+    assert s.wait_exit() == code
+
+
+@pytest.mark.parametrize("outcome", ["y", "n", "eof", "ctrl-c"])
+@pytest.mark.parametrize(("rows", "cols"), [(24, 80), (10, 40)])
+def test_the_prompt_line_is_closed_whatever_the_answer(
+    pty: Pty, outcome: str, rows: int, cols: int
+) -> None:
+    s = prompt_session(pty, rows=rows, cols=cols)
+    if outcome == "eof":
+        s.eof()
+    elif outcome == "ctrl-c":
+        s.interrupt()
+    else:
+        s.line(outcome)
+    s.wait_for("restored=")
+    result = [line for line in s.lines if line.startswith(("accepted=", "signal-exit"))]
+    assert len(result) == 1  # the child's report starts on a row of its own, not after the prompt
+
+
+# --- the terminal session ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(("how", "code"), [("normal", 0), ("raise", 0), ("signal", 143)])
+def test_terminal_session_restores_termios_and_the_modes_on_every_exit(
+    pty: Pty, how: str, code: int
+) -> None:
+    s = pty(child("tc-session", how))
+    s.wait_for("restored=")
+    assert "restored=True" in s.screen
+    e = s.emulator
+    assert not e.bracketed_paste
+    assert not e.alternate_screen
+    assert e.mouse_modes == set()
+    assert e.cursor_visible
+    assert e.autowrap
+    assert s.wait_exit() == code

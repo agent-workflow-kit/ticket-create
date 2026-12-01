@@ -1,8 +1,80 @@
-"""Whether a human is present (interface: Prompt and terminal rules, Presence)."""
+"""The human's terminal: presence, the prompt, the restore (interface: Prompt and terminal rules).
+
+``open_tty`` is the presence test (and the way to the terminal); ``terminal_session``
+snapshots termios and restores it, with the reset sequence, on every exit; ``prompt``
+reads one yes-or-no answer; ``raise_on_signals`` turns SIGINT, SIGHUP and SIGTERM into a
+:class:`SignalExit` so every ``finally`` runs. The width rule and the screen belong to
+the review screen (issues #31 and #32); this module writes only the text it is given.
+"""
 
 from __future__ import annotations
 
+import fcntl
 import os
+import signal
+import struct
+import termios
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from types import FrameType
+from typing import Any
+
+from .errors import CliError
+from .sanitize import sanitize
+
+PROMPT_LINE_CAP = 64
+"""The longest answer line the prompt reads; a longer one declines."""
+
+BRACKETED_PASTE_START = b"\x1b[200~"
+_PASTE_ON = "\x1b[?2004h"
+_PASTE_OFF = "\x1b[?2004l"
+
+RESET_SEQUENCE = (
+    "\x1b[?2004l"  # bracketed paste off
+    "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l"  # mouse tracking off
+    "\x1b[?1049l"  # leave the alternate screen
+    "\x1b[?25h"  # show the cursor
+    "\x1b[?7h"  # autowrap on
+)
+"""Written to the terminal after every session that may have used it."""
+
+_SIGNAL_CODES = {signal.SIGINT: 130, signal.SIGHUP: 129, signal.SIGTERM: 143}
+
+
+class SignalExit(BaseException):
+    """A SIGINT, SIGHUP or SIGTERM ends the call: exit ``code`` (130, 129 or 143).
+
+    A ``BaseException`` so an ``except Exception`` cannot swallow it; ``finally`` blocks
+    (the terminal restore, the lease release) run as it propagates.
+    """
+
+    def __init__(self, code: int, signum: int | None = None) -> None:
+        super().__init__(f"signal exit {code}")
+        self.code = code
+        self.signum = signum
+
+
+@contextmanager
+def raise_on_signals() -> Iterator[None]:
+    """Install handlers that raise :class:`SignalExit` for SIGINT, SIGHUP and SIGTERM.
+
+    The previous handlers come back on exit. Outside the main thread nothing can be
+    installed and the block runs unchanged.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def handler(signum: int, _frame: FrameType | None) -> None:
+        raise SignalExit(_SIGNAL_CODES[signal.Signals(signum)], signum)
+
+    previous = {sig: signal.signal(sig, handler) for sig in _SIGNAL_CODES}
+    try:
+        yield
+    finally:
+        for sig, old in previous.items():
+            signal.signal(sig, old)
 
 
 def human_present() -> bool:
@@ -16,3 +88,118 @@ def human_present() -> bool:
         return False
     os.close(fd)
     return True
+
+
+class Tty:
+    """An open ``/dev/tty`` (read and write). ``close`` is idempotent."""
+
+    def __init__(self, fd: int) -> None:
+        self._fd: int | None = fd
+
+    @property
+    def fd(self) -> int:
+        if self._fd is None:
+            raise ValueError("the terminal is closed")
+        return self._fd
+
+    def close(self) -> None:
+        fd, self._fd = self._fd, None
+        if fd is not None:
+            os.close(fd)
+
+    def __enter__(self) -> Tty:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    def write(self, text: str) -> None:
+        """Write ``text`` as given (the caller has sanitized anything untrusted)."""
+        data = memoryview(text.encode("utf-8", "replace"))
+        while data:
+            data = data[os.write(self.fd, data) :]
+
+
+def open_tty() -> Tty:
+    """Open ``/dev/tty``; with no terminal this is exit 13 ``needs_human`` before any other work."""
+    try:
+        fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY | os.O_CLOEXEC)
+    except OSError:
+        raise CliError("needs_human", "no terminal is available for a human to answer") from None
+    return Tty(fd)
+
+
+@contextmanager
+def terminal_session(tty: Tty) -> Iterator[None]:
+    """Snapshot termios now; on every exit restore it and write the reset sequence.
+
+    Use it around the prompt, the editor and any child that uses the terminal. The restore
+    is ``tcsetattr(TCSAFLUSH)``, which also drops input typed meanwhile. It runs for a
+    normal exit, an exception, a :class:`SignalExit` and a child that was killed.
+    """
+    snapshot = termios.tcgetattr(tty.fd)
+    try:
+        yield
+    finally:
+        _restore(tty, snapshot)
+
+
+def _restore(tty: Tty, snapshot: list[Any]) -> None:
+    try:
+        tty.write(RESET_SEQUENCE)
+    except OSError:
+        pass
+    try:
+        termios.tcsetattr(tty.fd, termios.TCSAFLUSH, snapshot)
+    except (OSError, termios.error):
+        pass
+
+
+def _pending(fd: int) -> int:
+    return struct.unpack("i", fcntl.ioctl(fd, termios.FIONREAD, b"\0\0\0\0"))[0]
+
+
+def prompt(tty: Tty, question: str) -> bool:
+    """Ask ``question`` and read one answer line; True only for ``y`` or ``yes``.
+
+    The terminal is put in canonical mode with echo and signal generation, pending input
+    is dropped before the question is shown (stale typed-ahead input never answers it) and
+    again after the read. Declined: EOF, a partial line, a line over
+    :data:`PROMPT_LINE_CAP` characters, a bracketed paste, input left pending after the
+    line, anything that is not exactly ``y`` or ``yes`` (spaces and tabs around it, any
+    letter case). Ctrl-C raises :class:`SignalExit` (130) after the terminal is restored;
+    the prompt line is always closed with a newline.
+    """
+    fd = tty.fd
+    with terminal_session(tty):
+        attrs = termios.tcgetattr(fd)
+        attrs[0] |= termios.ICRNL
+        attrs[3] |= termios.ICANON | termios.ECHO | termios.ISIG | termios.ECHOE
+        termios.tcsetattr(fd, termios.TCSAFLUSH, attrs)  # also drops pending input
+        termios.tcflush(fd, termios.TCIFLUSH)
+        tty.write(_PASTE_ON + sanitize(question))
+        try:
+            data = os.read(fd, 4096)
+        except KeyboardInterrupt:
+            tty.write("\n")
+            raise SignalExit(130, signal.SIGINT) from None
+        except SignalExit:  # the caller's handlers (raise_on_signals) got there first
+            tty.write("\n")
+            raise
+        except OSError:
+            data = b""
+        extra = _pending(fd)
+        termios.tcflush(fd, termios.TCIFLUSH)
+        tty.write(_PASTE_OFF)
+        if not data.endswith(b"\n"):  # EOF ended the line: the echo did not close it
+            tty.write("\n")
+    if extra or not data.endswith(b"\n") or BRACKETED_PASTE_START in data:
+        return False
+    line = data[:-1].rstrip(b"\r")
+    if len(line) > PROMPT_LINE_CAP:
+        return False
+    try:
+        text = line.decode("ascii")
+    except UnicodeDecodeError:
+        return False
+    return text.strip(" \t").lower() in ("y", "yes")

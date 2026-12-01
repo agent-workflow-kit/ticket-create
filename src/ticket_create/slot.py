@@ -214,6 +214,11 @@ def _bad_text(value: object, keep: str, limit: int) -> bool:
     return not isinstance(value, str) or len(value) > limit or _text_problem(value, keep)
 
 
+def bad_text(value: object, keep: str, limit: int) -> bool:
+    """True when ``value`` is not text the slot contract allows (the editor result uses it too)."""
+    return _bad_text(value, keep, limit)
+
+
 def _validate(value: object, draft_id: str, run_token: str, title_chars: int) -> Slots | Failure:
     if not isinstance(value, dict):
         return _schema("the artifact is not a JSON object")
