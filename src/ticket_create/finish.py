@@ -32,8 +32,8 @@ What this module does not do, and who does:
 
 * the attempt transaction and the ``ticketctl create --yes`` call that call ``open_write``,
   ``mark_sent``, ``answer`` and ``end_write``: ``create.write_step`` (issue #37);
-* ``accept`` (sets ``accepted``): issue #38; the sprint step (sets ``sprint_ran`` and
-  ``sprint_step``): issue #39.
+* ``accept`` (sets ``accepted``, no ``attempted`` record): ``create.accept_step`` (issue #38);
+  the sprint step (sets ``sprint_ran`` and ``sprint_step``): issue #39.
 """
 
 from __future__ import annotations
@@ -270,6 +270,8 @@ class CreateCall:
             return CliError(  # no mapped result (a signal, a bug): never claim either as the exit
                 "outcome_unknown", "the outcome of the write is not known", outcome_unknown=True
             )
+        if self.accepted and isinstance(exit_, Outcome):
+            return exit_  # an applied accept is a result: a signal never changes it
         if self.pending_signal is not None:
             return signal_exit(self.pending_signal)
         if exit_ is None:

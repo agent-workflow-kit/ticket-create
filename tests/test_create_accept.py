@@ -12,7 +12,8 @@ from __future__ import annotations
 import json
 import signal
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -25,7 +26,10 @@ from ticket_create.create import AcceptChosen, Review
 from ticket_create.finish import CreateCall
 from ticket_create.terminal import Tty
 
-from .create_support import D0, KEY0, Env, attempt, plan_doc
+from ticket_create.drafts import insert_attempt, resolve_attempt, update_draft
+from ticket_create.state import open_store
+
+from .create_support import D0, KEY0, SHA, Env, plan_doc, sha
 from .support import load_sample
 from .test_ticketctl_client import envelope
 from .test_create_finish import (
@@ -77,11 +81,30 @@ def choose_accept(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Review, "interactive", interactive)
 
 
+def seed(
+    e: Env, status: str = "ready", specs: Sequence[tuple[int, str]] = (), **changes: Any
+) -> None:
+    """Seed the draft with attempts ``(generation, outcome)``, then put it in ``generation``."""
+    gen = int(changes.pop("generation", 0))
+    e.seed(status=status, **changes)
+    with open_store(e.env) as store:
+        for g, outcome in specs:
+            update_draft(store.conn, D0, {"generation": g})
+            made = insert_attempt(store.conn, D0, plan_sha256=SHA, body_sha256=sha(BODY))
+            if outcome != "unknown":
+                assert resolve_attempt(store.conn, D0, made.n, outcome)
+        update_draft(store.conn, D0, {"generation": gen})
+
+
 def seeded(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, status: str = "ready", **changes: Any
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: str = "ready",
+    specs: Sequence[tuple[int, str]] = (),
+    **changes: Any,
 ) -> Env:
     e = Env(tmp_path)
-    e.seed(status=status, **changes)
+    seed(e, status, specs, **changes)
     gen = int(changes.get("generation", 0))
     key = KEY0 if gen == 0 else f"{KEY0}:{gen}"
     e.plan(plan_doc(steps=False, match=EXISTING, description=BODY, key=key), times=None)
@@ -137,7 +160,7 @@ def test_accept_reads_the_ticket_again_instead_of_trusting_the_screen(
     assert go(e)[0] == 0
     # one read for the screen and one by the accept step itself
     assert len(gets(e)) == 2
-    assert all("--fields" in a for a in gets(e))
+    assert all(any(x.startswith("--fields") for x in a) for a in gets(e))
 
 
 def test_accept_resolves_every_unknown_attempt_of_the_generation(
@@ -147,7 +170,7 @@ def test_accept_resolves_every_unknown_attempt_of_the_generation(
         tmp_path,
         monkeypatch,
         status="unknown",
-        attempts=(attempt(1, "unknown"), attempt(2, "unknown"), attempt(3, "failed")),
+        specs=[(0, "unknown"), (0, "unknown"), (0, "failed")],
     )
     code, _, _ = go(e)
     assert code == 0
@@ -169,7 +192,7 @@ def test_accept_leaves_the_attempts_of_other_generations_alone(
         monkeypatch,
         status="unknown",
         generation=1,
-        attempts=(attempt(1, "unknown", generation=0), attempt(2, "unknown", generation=1)),
+        specs=[(0, "unknown"), (1, "unknown")],
     )
     assert go(e)[0] == 0
     assert [(a.generation, a.outcome) for a in e.row().attempts] == [(0, "unknown"), (1, "reused")]
@@ -189,14 +212,14 @@ def test_accept_with_a_vanished_match_writes_nothing_and_calls_no_create(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     e = Env(tmp_path)
-    e.seed(status="unknown", attempts=(attempt(1, "unknown"),))
+    seed(e, "unknown", [(0, "unknown")])
     e.plan(plan_doc(steps=False, match=EXISTING, description=BODY), times=None)
     # the screen's read finds the ticket; the accept step's read says it is gone
     answer_get(e, times=1)
     e.scenario.add(
         "ticketctl",
         match=["get", EXISTING],
-        stdout_json=envelope("not_found"),
+        stdout=json.dumps(envelope("not_found")),
         exit=10,
         times=None,
     )
@@ -231,24 +254,18 @@ def test_accept_with_an_unreadable_ticket_writes_nothing(
 def test_accept_without_a_known_key_is_an_internal_error_that_writes_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    e = Env(tmp_path)
-    e.seed()
-    e.plan(plan_doc(steps=False, match=None, description=BODY), times=None)
-    monkeypatch.setattr("ticket_create.create.open_tty", lambda: PTY[0])
-    choose_accept_unchecked(monkeypatch)
+    e = seeded(tmp_path, monkeypatch)
+
+    def interactive(self: Review, tty: Tty) -> AcceptChosen:
+        planned = self.plan()
+        keyless = replace(planned, screen=replace(planned.screen, existing_key=None))
+        return AcceptChosen(keyless, self.actor, self.again)
+
+    monkeypatch.setattr(Review, "interactive", interactive)
     code, _, _ = go(e)
     assert code == 1
     assert e.row().created_key is None and audit_records(e) == [] and creates(e) == []
     assert_clean(e)
-
-
-def choose_accept_unchecked(monkeypatch: pytest.MonkeyPatch) -> None:
-    def interactive(self: Review, tty: Tty) -> AcceptChosen:
-        planned = self.plan()
-        self.save_overrides()
-        return AcceptChosen(planned, self.actor, self.again)
-
-    monkeypatch.setattr(Review, "interactive", interactive)
 
 
 def test_a_changed_row_between_the_choice_and_the_accept_writes_nothing(
@@ -282,7 +299,7 @@ def test_a_changed_row_between_the_choice_and_the_accept_writes_nothing(
 def test_accept_writes_one_accepted_outcome_record_and_no_attempted_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    e = seeded(tmp_path, monkeypatch, status="unknown", attempts=(attempt(1, "unknown"),))
+    e = seeded(tmp_path, monkeypatch, status="unknown", specs=[(0, "unknown")])
     assert go(e)[0] == 0
     assert pairs(e) == [("outcome", "create", "accepted")]
     [rec] = audit_records(e)
@@ -300,11 +317,11 @@ def test_a_failed_audit_write_never_changes_an_accept_that_was_applied(
     from ticket_create import audit
 
     def refuse(self: audit.AuditWriter, entry: audit.AuditEntry) -> dict[str, Any]:
-        raise audit.AuditWriteError("no")
+        raise audit.AuditWriteError("audit.jsonl", "disk full")
 
     monkeypatch.setattr(audit.AuditWriter, "append", refuse)
-    code, out, _ = go(e)
-    assert code == 0 and EXISTING in out
+    code, out, err = go(e)
+    assert code == 0 and EXISTING in out, err
     assert e.row().created_key == EXISTING
     assert [w["code"] for w in log_events(e, "warning")] == ["audit_outcome_failed"]
 
@@ -312,7 +329,7 @@ def test_a_failed_audit_write_never_changes_an_accept_that_was_applied(
 def test_accept_logs_the_state_change_and_no_lower_create_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    e = seeded(tmp_path, monkeypatch, status="unknown", attempts=(attempt(1, "unknown"),))
+    e = seeded(tmp_path, monkeypatch, status="unknown", specs=[(0, "unknown")])
     assert go(e)[0] == 0
     states = [(r["from"], r["to"], r["reason"]) for r in log_events(e, "draft_state")]
     assert states == [("unknown", "created", "accepted")]
@@ -342,7 +359,7 @@ def test_post_create_runs_once_with_result_reused_and_no_attempt(
 
 
 def test_accept_json_and_golden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    e = seeded(tmp_path, monkeypatch, status="unknown", attempts=(attempt(1, "unknown"),))
+    e = seeded(tmp_path, monkeypatch, status="unknown", specs=[(0, "unknown")])
     code, out, _ = go(e, "--json")
     assert code == 0 and out.isascii()
     doc = json.loads(out)
@@ -441,7 +458,7 @@ def test_again_on_a_ready_draft_is_exit_2_invalid_combination(
 ) -> None:
     e = seeded(tmp_path, monkeypatch)
     code, _, err = go(e, "--again")
-    assert code == 2 and "invalid_combination" in err
+    assert code == 2 and "--again needs a draft" in err
     assert e.row().generation == 0 and audit_records(e) == []
 
 
@@ -494,12 +511,13 @@ def test_again_generation_reset_on_accept_sets_key_url_and_sprint_as_in_t10(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     e = Env(tmp_path)
-    e.seed(
-        status="unknown",
+    seed(
+        e,
+        "unknown",
+        [(0, "unknown")],
         created_key="PROJ-1",
         created_url="https://x.example/PROJ-1",
         sprint=drafts.Sprint(selector="open", step="done"),
-        attempts=(attempt(1, "unknown", generation=0),),
     )
     e.plan(plan_doc(steps=False, match=EXISTING, description=BODY, key=f"{KEY0}:1"), times=None)
     answer_get(e)
@@ -522,7 +540,7 @@ def test_again_with_an_explicit_sprint_gives_the_new_generation_that_sprint(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     e = Env(tmp_path)
-    e.seed(status="unknown", attempts=(attempt(1, "unknown"),))
+    seed(e, "unknown", [(0, "unknown")])
     e.plan(plan_doc(steps=False, match=EXISTING, description=BODY, key=f"{KEY0}:1"), times=None)
     answer_get(e)
     monkeypatch.setattr("ticket_create.create.open_tty", lambda: PTY[0])

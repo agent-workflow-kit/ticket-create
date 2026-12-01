@@ -582,7 +582,7 @@ def accept(row, state, ctx):                      # only `accept` in full (never
     ctx.accepted = True                            # then step 7 runs when a sprint was chosen; post-create result is "reused"
 ```
 
-`accept` is a read: it never calls a create. With several `unknown` attempts it resolves all of them in the same transaction.
+`accept` is a read: it never calls a create. With several `unknown` attempts it resolves all of them in the same transaction. The ticket is read again by the accept step itself (the screen's copy is not trusted), also under `--again`; a ticket that is gone or unreadable exits 12 `lower_failed` and writes nothing. The audit record is written after the transaction, so it never claims an accept that was not applied; a failed write of it is a `warning` log event `audit_outcome_failed` and never changes an accept that was applied. SIGINT, SIGHUP and SIGTERM are deferred from the transaction on: a refused transaction raises a remembered one, an applied one is reported as the result (exit 0), never as a signal exit. The `draft_state` log event of an accept has the reason `accepted`.
 
 ## Sprint step
 

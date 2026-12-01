@@ -20,7 +20,6 @@ the environment, and nothing the model wrote reaches the screen except through t
 
 What this module does not do, and who does:
 
-* ``accept`` (T15): issue #38 (``accept_step``);
 * the sprint step and the sprint-only run: issue #39 (``--sprint`` and ``--board`` are saved as
   the draft's selector here).
 
@@ -34,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import signal
 import sqlite3
 import time
@@ -74,13 +74,13 @@ from .terminal import (
     open_tty,
     raise_on_signals,
     read_answer,
+    signal_exit,
     terminal_session,
     window_size,
 )
 from .viewer import Seen, may_accept, size_guard, view_cut
 from .workdir import Workdir
 
-NOT_IMPLEMENTED = "the create command cannot write a ticket yet"
 MAX_DOCUMENT_WARNINGS = 100
 FACTS_COLUMNS = 80
 """The width a dry-run's facts are printed at (there is no terminal to ask)."""
@@ -1106,10 +1106,137 @@ def write_step(call: CreateCall, review: Review, approved: Approved) -> Outcome:
     raise CliError("internal", "the write ended without a result")  # pragma: no cover
 
 
+def _accept_check_row(row: Draft, planned: Planned, again: bool) -> None:
+    """The stored draft is the one the screen was made for: else exit 1, nothing recorded."""
+    wanted = planned.draft
+    if (
+        row.generation + (1 if again else 0) != planned.generation
+        or (row.site, row.project) != (wanted.site, wanted.project)
+        or row.status not in ("ready", "unknown", "created", "sprint_failed")
+    ):
+        raise CliError("internal", "the draft changed after the screen was drawn; nothing recorded")
+
+
+def _accept_read(review: Review, key: str, site: str) -> tc.Ticket:
+    """Read the existing ticket again (the screen's copy is not trusted; a failed screen read
+    left it out). A ticket that is gone is a failed read: nothing is recorded."""
+    lease = review.entered.lease
+    with lease.renewing() if lease is not None else nullcontext():
+        ticket = review.client.get(key, site=site, fields=screen_state.EXISTING_FIELDS)
+    if ticket is None or ticket.key != key:
+        raise CliError(
+            "lower_failed",
+            "the existing ticket could not be read; nothing was recorded",
+            details={"tool": "ticketctl"},
+        )
+    return ticket
+
+
+def _accept_refused(call: CreateCall, err: CliError) -> NoReturn:
+    """Nothing was written: signals work again and a remembered one is raised instead."""
+    call.restore_signals()
+    if call.pending_signal is not None:
+        raise signal_exit(call.pending_signal)
+    raise err
+
+
+def _accept_audit(call: CreateCall, row: Draft, planned: Planned, key: str) -> None:
+    """The one ``accepted`` outcome record (no ``attempted`` record: there was no write call).
+
+    It follows the transaction, so a record never claims an accept that was not applied; a failed
+    audit write is a notice in the log and never changes an accept that was applied.
+    """
+    if call.auditor is None:
+        return
+    entry = audit.AuditEntry(
+        phase="outcome",
+        attempt_id=None,
+        actor=call.actor,
+        decision_ids=call.decision_ids,
+        action="create",
+        target=f"{row.site}/{row.project}",
+        inputs={
+            "draft_id": row.draft_id,
+            "dedupe_key": planned.dedupe_key,
+            "origin": row.origin,
+            "overrides": list(row.overrides),
+            "override_count": len(row.overrides),
+        },
+        result={"outcome": "accepted", "key": key},
+    )
+    try:
+        call.auditor.append(entry)
+    except (audit.AuditWriteError, RecordInvalid):
+        call.note("audit_outcome_failed")
+
+
 def accept_step(call: CreateCall, review: Review, chosen: AcceptChosen) -> Outcome:
-    """Step 6a: ``accept`` (issue #38). The seam ``run`` calls after the human typed ``accept``."""
-    # TODO(#38): T15, one audit outcome record `accepted` and `call.accepted = True`.
-    raise CliError("internal", NOT_IMPLEMENTED)
+    """Step 6a: ``accept`` (issue #38; T15). The step ``run`` takes after the human typed ``accept``.
+
+    A read, never a create: the existing ticket is read again, then one transaction on the lease
+    token (T15) records it and resolves every ``unknown`` attempt of the generation as ``reused``
+    (under ``--again``, the generation the row had before it, then the new generation as in T10).
+    Signals are deferred from the transaction on; a refused transaction raises a remembered one,
+    and an applied one is never reported as a signal exit (``CreateCall.final_exit``).
+    """
+    planned = chosen.planned
+    screen = planned.screen
+    key = screen.existing_key
+    if (
+        screen.state != "already_created"
+        or key is None
+        or len(key) > drafts.TICKET_KEY_MAX
+        or re.fullmatch(drafts.TICKET_KEY_RE, key) is None
+    ):
+        raise CliError("internal", "accept needs the key of an existing ticket; nothing recorded")
+    entered = review.entered
+    lease = entered.lease
+    if lease is None:
+        raise CliError("internal", "the accept holds no lease")
+    conn = review.store.conn
+    draft_id = entered.row.draft_id
+    row = drafts.get_draft(conn, draft_id)
+    if row is None:
+        raise CliError("draft_not_found", "the draft is gone", draft_id=draft_id)
+    again = chosen.again
+    _accept_check_row(row, planned, again)
+    ticket = _accept_read(review, key, row.site)
+    selector = review.edits.get("sprint")
+    call.defer_signals()  # from here a signal waits until the transaction has been decided
+    try:
+        lease.check_fresh()
+        applied = transitions.apply(
+            conn,
+            draft_id,
+            "T15",
+            check_lease=entered.check_lease,
+            expect_status=row.status,
+            expect_generation=row.generation,
+            ticket_key=ticket.key,
+            ticket_url=ticket.url,
+            again=again,
+            sprint_selector=selector.selector if again and isinstance(selector, drafts.Sprint)
+            else None,
+        )
+    except Exception as exc:  # noqa: BLE001 - nothing was written: signals work again
+        err = _state_error(exc, draft_id) if isinstance(exc, StateError) else internal_error(exc)
+        _accept_refused(call, _with(err, review, None))
+    assert applied.draft is not None
+    call.accepted = True  # the draft is changed: this call's result is now `reused`, whatever comes
+    call.ticket_key = ticket.key
+    _log_state(call, draft_id, row.status, applied.draft.status, "accepted")
+    _accept_audit(call, applied.draft, planned, ticket.key)
+    shown = {"key": ticket.key, "url": ticket.url, "reused": True}
+    doc = _result_doc(review, planned, ticket=shown)
+    # TODO(#39): the sprint step runs here when the draft has a sprint (step `pending`); it sets
+    #   call.sprint_ran and call.sprint_step and may end the call with exit 12 `partial`.
+    lines = [sanitize(ticket.key)]
+    if ticket.url is not None:
+        lines.append(sanitize(ticket.url))
+    lines.append("an existing ticket was recorded; nothing was created")
+    if applied.draft.sprint.step == "pending":
+        lines.append("sprint: pending")
+    return Outcome(result=doc if doc is not None else {"ticket": shown}, text="\n".join(lines) + "\n")
 
 
 def _steps(
