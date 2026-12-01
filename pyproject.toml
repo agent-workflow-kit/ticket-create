@@ -47,6 +47,8 @@ pythonVersion = "3.12"
 testpaths = ["tests"]
 markers = ["live: needs real models/hosts/credentials; never run in CI"]
 addopts = "-m 'not live'"
+# Dump every thread's stack when a test runs 60 s; tests/conftest.py fails the test at the same time.
+faulthandler_timeout = 60
 
 [tool.semantic_release]
 version_toml = ["pyproject.toml:project.version"]
