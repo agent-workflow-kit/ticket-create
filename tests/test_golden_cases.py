@@ -680,6 +680,10 @@ def test_the_goldens_are_what_the_file_holds(tmp_path: Path) -> None:
 # --- the contract the goldens carry -----------------------------------------------------------
 
 
+# rendered by tests/test_create_sprint.py (the sprint step and the sprint-only run)
+SPRINT_GOLDENS = ("write-created-sprint", "write-sprint-partial", "sprint-only-done")
+
+
 def expected_goldens() -> set[str]:
     """The golden files the case tables above render, relative to ``tests/golden``."""
     return (
@@ -691,6 +695,7 @@ def expected_goldens() -> set[str]:
         | {"cli/create/accept-recorded.json"}
         | {f"hooks/{hook}/{case}.json" for hook, case in HOOKS}
         | {"cli/export/audit.json", "cli/export/log.json"}
+        | {f"cli/create/{case}.json" for case in SPRINT_GOLDENS}
         | {f"cli/{c}/{case}.json" for c, cases in GOLDEN_CASES.items() for case in cases}
         | {f"records/audit/{case}.json" for case in AUDIT}
         | {f"records/log/{case}.json" for case in LOG}

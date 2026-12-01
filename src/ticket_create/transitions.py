@@ -725,9 +725,15 @@ def _t15(
 
 
 def _sprint_step(
-    ctx: _Ctx, step: str, sprint_id: str | None, sprint_name: str | None, board: str | None
+    ctx: _Ctx,
+    step: str,
+    sprint_id: str | None,
+    sprint_name: str | None,
+    board: str | None,
+    selector: str | None = None,
 ) -> Applied:
     drafts._check_pattern(sprint_id, drafts.SPRINT_ID_RE, "sprint id")
+    drafts._check_pattern(selector, drafts.SPRINT_SELECTOR_RE, "sprint selector")
     drafts._check_text(sprint_name, "sprint name")
     drafts._check_text(board, "sprint board")
     row = _row(ctx)
@@ -736,6 +742,7 @@ def _sprint_step(
     sprint = replace(
         row.sprint,
         step=step,
+        selector=selector if selector is not None else row.sprint.selector,
         id=sprint_id if sprint_id is not None else row.sprint.id,
         name=sprint_name if sprint_name is not None else row.sprint.name,
         board=board if board is not None else row.sprint.board,
@@ -754,10 +761,11 @@ def _t16(
     sprint_id: str | None = None,
     sprint_name: str | None = None,
     board: str | None = None,
+    selector: str | None = None,
 ) -> Applied:
     if step not in _SPRINT_DONE_STEPS:
         raise ValueError("a sprint step that fails or does not finish is failed or pending")
-    return _sprint_step(ctx, step, sprint_id, sprint_name, board)
+    return _sprint_step(ctx, step, sprint_id, sprint_name, board, selector)
 
 
 def _t17(
@@ -767,9 +775,12 @@ def _t17(
     sprint_id: str | None = None,
     sprint_name: str | None = None,
     board: str | None = None,
+    selector: str | None = None,
 ) -> Applied:
     _flag(succeeded, "succeeded")
-    return _sprint_step(ctx, "done" if succeeded else "failed", sprint_id, sprint_name, board)
+    return _sprint_step(
+        ctx, "done" if succeeded else "failed", sprint_id, sprint_name, board, selector
+    )
 
 
 # --- T18, T19 ---------------------------------------------------------------------------

@@ -882,7 +882,7 @@ def test_row_exit_11_vetoed(f: Fixture) -> None:
     got = write(f)
     assert (got.outcome, got.kind) == ("failed", "vetoed")
     assert got.error is not None and (got.error.code, got.error.exit_code) == ("vetoed", 11)
-    assert got.error.details["hook"] == "pre-create"
+    assert "hook" not in got.error.details  # ticketctl's hook name is not one of ours
     assert "\x1b" not in json.dumps(got.error.details)
 
 

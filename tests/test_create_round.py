@@ -364,9 +364,34 @@ def test_an_unknown_attempt_adds_the_warning_and_keeps_the_state(env: Env) -> No
 # --- overrides: in memory, applied to the plan, listed ----------------------------------------
 
 
+def _sprints(env: Env, state: str, *ids: int) -> None:
+    """``sprints list --state STATE`` answers with these sprints (the ``--sprint`` resolution)."""
+    env.scenario.add(
+        "ticketctl",
+        match=["sprints", "list", f"--state={state}"],
+        stdout_json={
+            "site": "main",
+            "sprints": [
+                {
+                    "id": i,
+                    "name": f"Sprint {i}",
+                    "state": state,
+                    "start": None,
+                    "end": None,
+                    "board": 1,
+                }
+                for i in ids
+            ],
+        },
+        schema="ticketctl/cli/sprints-list.json",
+        times=None,
+    )
+
+
 def test_every_override_reaches_the_plan_call_and_the_result(env: Env, tmp_path: Path) -> None:
     env.seed()
     env.plan()
+    _sprints(env, "active", 2)
     value = tmp_path / "v.txt"
     value.write_text("from a file")
     code, out, _ = env.run(
@@ -385,14 +410,14 @@ def test_every_override_reaches_the_plan_call_and_the_result(env: Env, tmp_path:
         "type", "parent", "assignee", "labels", "fields", "sprint",
     ]  # fmt: skip
     assert doc["plan"]["type"] == "Bug" and doc["plan"]["field_names"] == ["Points", "Note"]
-    assert doc["sprint"] == {
+    assert doc["sprint"] == {  # resolved for the screen, never saved by a dry-run
         "selector": "open",
-        "id": None,
-        "name": None,
+        "id": "2",
+        "name": "Sprint 2",
         "board": "B1",
         "step": "none",
     }
-    assert env.row().overrides == ()  # nothing is saved by a dry-run
+    assert env.row().overrides == ()
 
 
 def test_a_site_and_a_project_override_reach_the_plan_scope(env: Env) -> None:
@@ -547,12 +572,6 @@ def test_an_unknown_draft_is_exit_10(env: Env) -> None:
     assert code == 10 and json.loads(out)["error"]["code"] == "draft_not_found"
 
 
-def test_the_sprint_only_run_is_not_part_of_this_round(env: Env) -> None:
-    env.seed(status="created", created_key="PROJ-1")
-    code, _, err = env.run("--dry-run", "--sprint", "open")
-    assert code == 1 and "not implemented" in err  # TODO(#39)
-
-
 def test_an_unknown_status_draft_plans_with_the_same_key(env: Env) -> None:
     env.seed()
     _history(env, "unknown")
@@ -650,15 +669,21 @@ def test_again_lifts_the_sprint_freeze_on_a_dry_run(env: Env, step: str) -> None
         sprint=drafts.Sprint(selector="open", id="5", name="Sprint 5", step=step),
     )
     env.plan(plan_doc(key=f"{KEY0}:1"))
+    _sprints(env, "future", 6)
     code, out, _ = env.run("--dry-run", "--json", "--again", "--sprint", "next")
     assert code == 0, out
-    assert json.loads(out)["plan"]["generation"] == 1
+    doc = json.loads(out)
+    assert doc["plan"]["generation"] == 1
+    assert (
+        doc["sprint"]["selector"] == "next" and doc["sprint"]["id"] == "6"
+    )  # the new generation's
     assert env.row().sprint.step == step  # a dry-run writes nothing
 
 
 def test_a_dry_run_with_the_same_sprint_selector_is_not_a_change(env: Env) -> None:
     env.seed(sprint=drafts.Sprint(selector="open", id="5", name="Sprint 5", step="done"))
     env.plan()
+    _sprints(env, "active", 5)
     assert env.run("--dry-run", "--sprint", "open")[0] == 0
 
 

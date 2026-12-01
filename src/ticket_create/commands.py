@@ -170,7 +170,14 @@ def _add_create(p: argparse.ArgumentParser) -> None:
     _result_file(p)
 
 
-def _check_create(ctx: Context, args: argparse.Namespace) -> None:
+def create_arguments(draft_id: str) -> argparse.Namespace:
+    """The arguments of ``create DRAFT_ID`` with no flag, for a caller that runs it in-process."""
+    parser = argparse.ArgumentParser(add_help=False)
+    _add_create(parser)
+    return parser.parse_args([draft_id])
+
+
+def check_create(ctx: Context, args: argparse.Namespace) -> None:
     """The gate's first two steps (interface: Create order); ``--dry-run`` skips both."""
     if args.dry_run:
         return
@@ -253,7 +260,7 @@ COMMANDS: tuple[Command, ...] = (
         "review a draft and create the ticket",
         _add_create,
         run=create.run,
-        check=_check_create,
+        check=check_create,
         result_file=True,
     ),
     Command("list", "list drafts", _add_list, run=manage.run_list),

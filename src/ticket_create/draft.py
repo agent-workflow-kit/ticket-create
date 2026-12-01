@@ -18,7 +18,7 @@ The order, for a new draft (``--continue`` is ``draft_continue.py``):
    stays ``drafting`` (an orphan) when the run could not be read. The prompt file goes with the
    ``with`` block that wrote it.
 5. Finish: the audit record, the post-draft duplicate check, ``post-draft``, the
-   review offer (``TODO(#40)``) and the result.
+   review offer (a follow-up that ``cli.main`` runs once the result is printed) and the result.
 
 Signals. The handlers of ``terminal.raise_on_signals`` are installed first, so before the launch a
 signal ends the call and deletes the new row. From the launch until the outcome is stored the
@@ -59,6 +59,7 @@ from . import (
     session,
     siblings,
     state,
+    terminal,
     ticketctl_client,
     transitions,
 )
@@ -111,14 +112,52 @@ def stdin_fd() -> int:
 # --- the review offer ------------------------------------------------------------------------
 
 
-def offer_review(**facts: Any) -> None:
+REVIEW_QUESTION = "Review and create now? [y/N] "
+
+
+def offer_review(**facts: Any) -> Callable[[], Outcome | None] | None:
     """Called after a ``ready`` run, with the lease already released.
 
-    TODO(#40): for an interactive run on a terminal, when neither ``--json``, ``--result-file``
-    nor ``--no-review`` was given, ask ``Review and create now? [y/N]``; on yes run the
-    ``create`` flow for the draft and exit with its code. ``facts`` carries ``draft_id``,
-    ``mode``, ``json``, ``result_file`` and ``no_review``. A headless run never asks.
+    Returns the follow-up that ``cli.main`` runs once the draft's own result is printed, or
+    ``None`` when no offer is made. ``facts`` carries ``draft_id``, ``mode``, ``json``,
+    ``result_file``, ``no_review`` and ``ctx``. The offer is made only for an interactive run, with
+    neither ``--json``, ``--result-file`` nor ``--no-review``, by a human actor (``create`` is
+    human-only) on a terminal. A headless run never asks, whatever the terminal.
     """
+    ctx: Context = facts["ctx"]
+    if (
+        facts["mode"] != "interactive"
+        or facts["json"]
+        or facts["result_file"] is not None
+        or facts["no_review"]
+        or ctx.actor.startswith("auto:")
+        or not ctx.human_present()
+    ):
+        return None
+    draft_id: str = facts["draft_id"]
+    return lambda: _review_now(ctx, draft_id)
+
+
+def _ask_review() -> bool:
+    """The question on ``/dev/tty`` through the shared prompt; any trouble with the terminal is
+    a decline (the offer never changes what the draft already did)."""
+    try:
+        with raise_on_signals(), open_tty() as tty:
+            return terminal.prompt(tty, REVIEW_QUESTION)
+    except (CliError, OSError, termios.error):
+        return False
+
+
+def _review_now(ctx: Context, draft_id: str) -> Outcome | None:
+    """Ask; on yes run ``create`` for the draft as a new call and return its result or raise its
+    error (its code is the process's). A signal at the question exits 130, 129 or 143."""
+    if not _ask_review():
+        return None
+    from . import commands, create  # late: commands imports this module
+
+    args = commands.create_arguments(draft_id)
+    commands.check_create(ctx, args)
+    return create.run(ctx, args)
 
 
 # --- what Prepare decided --------------------------------------------------------------------
@@ -698,12 +737,14 @@ def _run_new(
     # offer needs. A returned error is raised only now: leaving the stack by it would cancel them.
     if isinstance(final, CliError):
         raise final
-    if row is not None and row.status == "ready":
-        offer_review(
-            draft_id=draft_id, mode=prep.mode, json=ctx.json, result_file=args.result_file,
-            no_review=args.no_review,
-        )  # fmt: skip
     assert isinstance(final, Outcome)
+    if row is not None and row.status == "ready":
+        follow_up = offer_review(
+            draft_id=draft_id, mode=prep.mode, json=ctx.json, result_file=args.result_file,
+            no_review=args.no_review, ctx=ctx,
+        )  # fmt: skip
+        if follow_up is not None:
+            final = replace(final, follow_up=follow_up)
     return final
 
 

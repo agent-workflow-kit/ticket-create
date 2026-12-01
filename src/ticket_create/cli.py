@@ -17,6 +17,7 @@ import json
 import os
 import sys
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, NoReturn, TextIO, TypeVar, overload
 
@@ -35,7 +36,7 @@ from .errors import (
 from .result_file import render, write_result_file
 from .runtime import Context, Outcome
 from .sanitize import sanitize
-from .terminal import SignalExit
+from .terminal import SignalExit, raise_on_signals
 from .terminal import human_present as tty_present
 
 PROG = "ticket-create"
@@ -344,7 +345,22 @@ def main(
             raise err from None
         if command.check is not None:
             command.check(ctx, args)
-        return _report_success(command.run(ctx, args), ctx, result_file)
+        outcome = command.run(ctx, args)
+        if outcome.follow_up is None:
+            return _report_success(outcome, ctx, result_file)
+        # The handler's own signal handling has ended; a follow-up (the review offer) must still
+        # exit 130, 129 or 143 on a signal, from the printing of the result on. The handlers are
+        # put back by the finalizer (the follow-up may install its own on top, as create does, and
+        # they must come off first), or right away when the follow-up did nothing.
+        stack = ExitStack()
+        stack.enter_context(raise_on_signals())
+        ctx.finalizers.append(stack.close)
+        code = _report_success(outcome, ctx, result_file)
+        after = outcome.follow_up()
+        if after is None:
+            stack.close()
+            return code
+        return _report_success(after, ctx, None)
     except CliError as err:
         return _report_error(err, ctx, ctx.json if ctx else wants_json, result_file)
     except SignalExit as sig:  # Ctrl-C at a prompt, SIGHUP, SIGTERM: nothing is printed
