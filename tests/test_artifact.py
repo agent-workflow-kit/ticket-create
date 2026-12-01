@@ -2,7 +2,7 @@
 
 Every test builds its files under ``tmp_path``. A signal alarm bounds each test, so a reader
 bug that blocks on a FIFO or a device fails the test instead of hanging the suite. The alarm
-raises ``AlarmTimeout``, a ``BaseException`` the reader's ``except Exception`` cannot swallow
+raises ``TestDeadline``, a ``BaseException`` the reader's ``except Exception`` cannot swallow
 (a ``TimeoutError`` is an ``OSError``, which the reader turns into a ``Failure``).
 """
 
@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import signal
 import socket
 import time
 from collections.abc import Iterator
@@ -34,11 +33,9 @@ from ticket_create.artifact import (
     read_text,
 )
 
+from .deadline import TestDeadline, deadline
+
 CAP = 4096
-
-
-class AlarmTimeout(BaseException):
-    """Raised by the test alarm; not an ``Exception``, so the reader cannot swallow it."""
 
 
 ALARM_SECONDS = 20
@@ -46,16 +43,8 @@ ALARM_SECONDS = 20
 
 @pytest.fixture(autouse=True)
 def _bounded() -> Iterator[None]:
-    def on_alarm(signum: int, frame: object) -> None:
-        raise AlarmTimeout("reader blocked")
-
-    old = signal.signal(signal.SIGALRM, on_alarm)
-    signal.setitimer(signal.ITIMER_REAL, ALARM_SECONDS)
-    try:
+    with deadline(ALARM_SECONDS, "reader blocked"):
         yield
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, old)
 
 
 def put(tmp_path: Path, data: bytes | str, name: str = "f") -> Path:
@@ -95,9 +84,9 @@ def test_the_alarm_is_not_swallowed_by_the_reader(
         return -1
 
     monkeypatch.setattr(artifact.os, "open", slow_open)
-    signal.setitimer(signal.ITIMER_REAL, 0.2)
-    with pytest.raises(AlarmTimeout):
-        read_text(path, cap=CAP)
+    with pytest.raises(TestDeadline):
+        with deadline(0.2, "reader blocked"):
+            read_text(path, cap=CAP)
 
 
 # --- file kinds -------------------------------------------------------------------------------

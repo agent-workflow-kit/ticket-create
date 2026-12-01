@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from .deadline import DEFAULT_SECONDS, deadline
+from .deadline import DEFAULT_SECONDS, begin_teardown, deadline, end_teardown
 from .manage_support import world  # noqa: F401  (the fixture of the list/show/discard/prune tests)
 from .pty_session import DEFAULT_TIMEOUT, PtySession, finalize_sessions, launch
 
@@ -39,6 +39,17 @@ def pty(tmp_path: Path) -> Iterator[Callable[..., PtySession]]:
         yield start
     finally:
         finalize_sessions(sessions)
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    end_teardown()
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_teardown(item: pytest.Item) -> None:
+    """Teardown deadlines raise an ``Exception`` and get a fresh timer (``tests/deadline.py``)."""
+    begin_teardown()
 
 
 @pytest.fixture(autouse=True)
