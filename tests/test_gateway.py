@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -568,3 +569,77 @@ def test_an_interrupt_between_the_start_and_the_wrapper_kills_and_reaps_the_chil
     assert started[0].returncode is not None  # reaped by the handler
     assert not Path(f"/proc/{started[0].pid}").exists()
     assert len(os.listdir("/proc/self/fd")) == fds
+
+
+# --- signals while a long call runs (the draft launch) ---------------------------------
+
+
+def _raise_when_ready(ready: Path, *signals: int) -> threading.Thread:
+    """Raise each signal in this process once the child has written ``ready`` (bounded wait)."""
+
+    def work() -> None:
+        deadline = time.monotonic() + 20
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        for sig in signals:
+            signal.raise_signal(sig)
+            time.sleep(0.2)
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    return thread
+
+
+def test_forwarded_signals_reach_the_child_and_the_wait_goes_on(tmp_path: Path) -> None:
+    ready = tmp_path / "ready"
+    seen = tmp_path / "seen"
+    code = (
+        "import signal, sys, time\n"
+        f"def got(n, f):\n    open({str(seen)!r}, 'w').write(str(n)); sys.exit(7)\n"
+        "signal.signal(signal.SIGTERM, got)\n"
+        f"open({str(ready)!r}, 'w').write('x')\n"
+        "time.sleep(30)\n"
+    )
+
+    def refuse(signum: int, frame: object) -> None:
+        raise AssertionError(f"signal {signum} reached the caller's own handler")
+
+    before = {s: signal.signal(s, refuse) for s in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        thread = _raise_when_ready(ready, signal.SIGINT, signal.SIGTERM)
+        res = run_py(
+            code,
+            timeout=25,
+            forward_signals=(signal.SIGTERM, signal.SIGHUP),
+            ignore_signals=(signal.SIGINT,),
+        )
+        thread.join(5)
+        assert signal.getsignal(signal.SIGINT) is refuse  # the previous handlers are back
+        assert signal.getsignal(signal.SIGTERM) is refuse
+    finally:
+        for sig, handler in before.items():
+            signal.signal(sig, handler)
+    assert res.returncode == 7
+    assert seen.read_text() == str(int(signal.SIGTERM))
+
+
+def test_an_ignored_signal_is_not_forwarded(tmp_path: Path) -> None:
+    ready = tmp_path / "ready"
+    code = (
+        f"import time\nopen({str(ready)!r}, 'w').write('x')\ntime.sleep(1.5)\nprint('finished')\n"
+    )
+    before = signal.signal(signal.SIGINT, signal.SIG_DFL)
+    try:
+        thread = _raise_when_ready(ready, signal.SIGINT)
+        res = run_py(code, timeout=25, ignore_signals=(signal.SIGINT,))
+        thread.join(5)
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert (res.returncode, res.stdout) == (0, "finished\n")
+
+
+def test_signal_options_are_restored_when_the_call_cannot_start() -> None:
+    before = signal.getsignal(signal.SIGTERM)
+    res = gateway.run(["/nonexistent/program"], env={}, forward_signals=(signal.SIGTERM,))
+    assert res.not_found
+    assert signal.getsignal(signal.SIGTERM) is before

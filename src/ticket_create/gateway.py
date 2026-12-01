@@ -105,6 +105,8 @@ def run(
     timeout: float | None = None,
     cwd: str | os.PathLike[str] | None = None,
     max_output: int = DEFAULT_MAX_OUTPUT,
+    forward_signals: Sequence[int] = (),
+    ignore_signals: Sequence[int] = (),
 ) -> GatewayResult:
     """Run ``argv`` without a shell and return its outcome; never raise on failure.
 
@@ -124,6 +126,12 @@ def run(
     ``timed_out`` is set and the output read so far is returned. An exception that
     interrupts the wait kills the group and propagates. Output is decoded as UTF-8
     with invalid bytes replaced and is capped at ``max_output`` bytes per stream.
+
+    ``forward_signals`` and ``ignore_signals`` are for a long call the caller does not want to
+    abandon (the draft session launch). While the child runs, each forwarded signal is sent to
+    the child's process group (the call goes on waiting for it) and each ignored one is dropped;
+    the caller's handlers come back afterwards, on every exit. They take effect only in the
+    main thread, and only for a child that started.
     """
     args = tuple(argv)
     if not args:
@@ -166,6 +174,7 @@ def run(
         threads.append(_start(_feed, proc.stdin, stdin.encode("utf-8", "replace")))
 
     timed_out = False
+    previous = _route_signals(proc.pid, forward_signals, ignore_signals)
     try:
         if _HAS_WAITID:
             # Wait for the leader without reaping it: an exited, unreaped leader is a
@@ -192,6 +201,8 @@ def run(
             _kill_group(proc.pid)
             proc.wait()
         raise
+    finally:
+        _restore_signals(previous)
 
     deadline = time.monotonic() + _JOIN_GRACE
     for t in threads:
@@ -207,6 +218,33 @@ def run(
         truncated=out.truncated or err.truncated,
         incomplete=incomplete,
     )
+
+
+def _route_signals(
+    pid: int, forward: Sequence[int], ignore: Sequence[int]
+) -> list[tuple[int, Any]]:
+    """Install the forwarding and ignoring handlers of :func:`run`; the old ones are returned.
+
+    The handler signals the group of ``pid`` only while the leader is unreaped, which the wait
+    in :func:`run` guarantees until after the handlers are restored.
+    """
+    if (forward or ignore) and threading.current_thread() is threading.main_thread():
+        previous: list[tuple[int, Any]] = []
+
+        def forwarder(signum: int, _frame: object) -> None:
+            _signal_group(pid, signum)
+
+        for sig in forward:
+            previous.append((sig, signal.signal(sig, forwarder)))
+        for sig in ignore:
+            previous.append((sig, signal.signal(sig, signal.SIG_IGN)))
+        return previous
+    return []
+
+
+def _restore_signals(previous: list[tuple[int, Any]]) -> None:
+    for sig, handler in reversed(previous):
+        signal.signal(sig, handler)
 
 
 def _start_failure(
