@@ -439,7 +439,10 @@ def write_prompt(paths: StatePaths, draft_id: str, prompt: PromptFile) -> Iterat
     try:
         if os.fstat(dfd).st_uid != os.geteuid():
             raise StateError("internal", 1, "prompts is not owned by the current user")
-        os.fchmod(dfd, 0o700)
+        try:
+            os.fchmod(dfd, 0o700)
+        except OSError as exc:
+            raise StateError("internal", 1, f"cannot secure prompts: {exc.strerror}") from None
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
         fd = -1
         for _ in range(8):

@@ -7,6 +7,7 @@ Prompt goldens are plain text under ``tests/prompt_golden/`` (the JSON harness o
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import stat
@@ -828,6 +829,22 @@ def test_a_prompts_directory_with_a_loose_mode_is_tightened(paths: state.StatePa
     folder.chmod(0o777)
     with P.write_prompt(paths, DRAFT_ID, sample_prompt()):
         assert stat.S_IMODE(folder.stat().st_mode) == 0o700
+
+
+def test_a_failed_prompts_chmod_is_an_internal_error_and_leaves_nothing(
+    paths: state.StatePaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refused(fd: int, mode: int) -> None:
+        raise OSError(errno.EPERM, "Operation not permitted")
+
+    monkeypatch.setattr(P.os, "fchmod", refused)
+    with pytest.raises(state.StateError) as e:
+        with P.write_prompt(paths, DRAFT_ID, sample_prompt()):
+            pass
+    assert e.value.code == "internal" and e.value.exit_code == 1
+    assert "cannot secure prompts" in str(e.value)
+    monkeypatch.undo()
+    assert list(paths.subdir("prompts").iterdir()) == []
 
 
 def test_an_interrupt_right_after_the_file_is_created_leaves_no_file(
