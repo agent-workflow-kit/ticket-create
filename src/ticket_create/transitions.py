@@ -551,6 +551,14 @@ def _check_sprint_edit(value: object) -> None:
         raise ValueError("a sprint edit is a selector with step none and no id or name")
 
 
+def attempt_recorded(row: Draft) -> bool:
+    """A ticket could exist for the draft's current generation: ``site`` and ``project`` freeze."""
+    return row.created_key is not None or any(
+        a.generation == row.generation and a.outcome in ("unknown", "created", "reused")
+        for a in row.attempts
+    )
+
+
 def _t9(ctx: _Ctx, *, edits: Mapping[str, object], again: bool = False) -> Applied:
     _flag(again, "again")
     row = _row(ctx)
@@ -572,13 +580,7 @@ def _t9(ctx: _Ctx, *, edits: Mapping[str, object], again: bool = False) -> Appli
     if not edits:
         return Applied(ctx.tid, row.status, row, False)
     # `--again` lifts the freeze: the new generation gets its own site and project.
-    frozen = not again and (
-        row.created_key is not None
-        or any(
-            a.generation == row.generation and a.outcome in ("unknown", "created", "reused")
-            for a in row.attempts
-        )
-    )
+    frozen = not again and attempt_recorded(row)
     for column in _FROZEN_BY_ATTEMPT & edits.keys():
         if frozen and edits[column] != (row.site if column == "site" else row.project):
             raise Refused(
