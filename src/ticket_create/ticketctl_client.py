@@ -191,6 +191,10 @@ class _Reply:
     err: _Err | None = None
 
 
+_OWN_HOOKS = frozenset({"pre-draft", "post-draft", "post-create"})
+"""``details.hook`` of the CLI error schema: ticket-create's own hook names only."""
+
+
 def _clean(text: object, limit: int) -> str:
     return sanitize(text)[:limit] if isinstance(text, str) else ""
 
@@ -752,8 +756,9 @@ def _verdict(reply: _Reply, *, action: Literal["create", "sprint"]) -> _Verdict:
     retry = "; run it again with the same key" if action == "create" else ""
     if code == 11:
         details: dict[str, Any] = {"lower_error": _lower_error(err)}
-        if isinstance(err.details.get("hook"), str):
-            details["hook"] = _clean(err.details["hook"], 64)
+        hook = err.details.get("hook")
+        if isinstance(hook, str) and hook in _OWN_HOOKS:  # ticketctl's own hook names are not ours
+            details["hook"] = hook
         if isinstance(err.details.get("hook_stderr"), str):
             details["hook_stderr"] = _clean(err.details["hook_stderr"], MAX_HOOK_REASON)
         return _Verdict(

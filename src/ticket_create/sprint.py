@@ -22,10 +22,12 @@ only through the gutter zone and never an argv, an environment, the audit or the
 
 from __future__ import annotations
 
+import signal
 import sqlite3
+import threading
 import time
-from collections.abc import Callable, Sequence
-from contextlib import nullcontext
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -42,7 +44,14 @@ from .review import Item, build_items, render_screen
 from .runtime import Outcome
 from .sanitize import sanitize
 from .state import StateError
-from .terminal import Tty, read_answer, terminal_session, window_size
+from .terminal import (
+    SignalExit,
+    Tty,
+    read_answer,
+    signal_exit,
+    terminal_session,
+    window_size,
+)
 
 LIST_LIMIT = 500
 """``sprints list --limit``: ``next`` needs every future sprint (no truncation flag exists)."""
@@ -270,26 +279,62 @@ def facts(t: Target, plan_sha256: str | None) -> list[str]:
     ]
 
 
+_END_SIGNALS = (signal.SIGTERM, signal.SIGHUP)
+
+
+@contextmanager
+def _end_wait_on_term(call: CreateCall) -> Iterator[None]:
+    """While signals are deferred (a landed ticket), SIGTERM and SIGHUP end the question.
+
+    The handler remembers the signal as the deferral does and then raises, so the blocked read
+    returns; the caller treats it as a decline. Ctrl-C stays deferred (only remembered).
+    """
+    if not call.deferring or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def end(signum: int, frame: Any) -> None:
+        call.remember(signum, frame)
+        raise signal_exit(signum)
+
+    previous = {sig: signal.signal(sig, end) for sig in _END_SIGNALS}
+    try:
+        yield
+    finally:
+        for sig, old in previous.items():
+            signal.signal(sig, old)
+
+
 def _ask(s: Session, items: Sequence[Item], rows_of_facts: Sequence[str], prompt: str) -> bool:
     """Draw the screen and read one answer; ``y`` or ``yes`` only for a screen that showed all.
 
     A size change since the draw drops the answer and draws again; a refused or cut layout offers
-    no ``y``; anything else declines.
+    no ``y``; anything else declines. A SIGTERM or SIGHUP remembered meanwhile ends the wait as a
+    decline.
     """
     tty = s.tty
     if tty is None:
         return False
     lease = s.lease
-    with lease.renewing() if lease is not None else nullcontext(), terminal_session(tty):
-        while True:
-            size = window_size(tty)
-            rows, cols = size
-            drawn = render_screen(
-                tty, items, rows_of_facts, lambda _cut: prompt, rows=rows, cols=cols
-            )
-            answer = read_answer(tty, drawn.prompt)
-            if window_size(tty) == size:
-                break
+    try:
+        with (
+            lease.renewing() if lease is not None else nullcontext(),
+            terminal_session(tty),
+            _end_wait_on_term(s.call),
+        ):
+            while True:
+                size = window_size(tty)
+                rows, cols = size
+                drawn = render_screen(
+                    tty, items, rows_of_facts, lambda _cut: prompt, rows=rows, cols=cols
+                )
+                answer = read_answer(tty, drawn.prompt)
+                if window_size(tty) == size:
+                    break
+    except SignalExit as exc:
+        if exc.signum in _END_SIGNALS and s.call.deferring:
+            return False
+        raise
     return answer in ("y", "yes") and not drawn.refused and drawn.cut == 0
 
 
@@ -331,11 +376,13 @@ def _write_loop(s: Session, t: Target, plan: tc.Plan, *, full: bool) -> Ended:
     stale_used = False
     escalation: tc.Escalation | None = None
     sent = False
+    overridden: CliError | None = None  # the escalation the human overrode
     for _ in range(MAX_WRITES):
         opened = _open(s, t, plan, escalation)
         if isinstance(opened, CliError):
             call.sprint_step = "failed"
-            return Ended("failed", opened, sent=sent)
+            recorded = _record(s, t, "failed", full=full) if sent else True
+            return Ended("failed", opened, sent=sent, recorded=recorded)
         record = opened
         call.sprint_ran = True
         call.mark_sent(record)
@@ -387,10 +434,18 @@ def _write_loop(s: Session, t: Target, plan: tc.Plan, *, full: bool) -> Ended:
                 )
             except CliError as exc:
                 call.sprint_step = "failed"
-                return Ended("failed", exc, recorded=_record(s, t, "failed", full=full))
+                return Ended(
+                    "failed",
+                    exc,
+                    recorded=_record(s, t, "failed", full=full),
+                    stage="sprint_dry_run",
+                )
             if replanned.steps_empty:  # the ticket is in the sprint by now
                 call.sprint_step = "done"
                 return Ended("done", recorded=_record(s, t, "done", full=full), unchanged=True)
+            if overridden is not None:  # the human never saw this plan: no override against it
+                call.sprint_step = "failed"
+                return Ended("failed", overridden, recorded=_record(s, t, "failed", full=full))
             plan = replanned
             continue
         if (
@@ -400,8 +455,15 @@ def _write_loop(s: Session, t: Target, plan: tc.Plan, *, full: bool) -> Ended:
             and s.tty is not None
         ):
             call.end_write(record)
-            if _ask_override(s, t, plan.plan_sha256, written.escalation):
+            try:
+                answered = _ask_override(s, t, plan.plan_sha256, written.escalation)
+            except BaseException:  # a signal at the question: the step did not finish
+                call.sprint_step = "failed"
+                _record(s, t, "failed", full=full)
+                raise
+            if answered:
                 escalation = written.escalation
+                overridden = written.error
                 continue
             call.sprint_step = "failed"
             return Ended("failed", written.error, recorded=_record(s, t, "failed", full=full))
@@ -516,7 +578,7 @@ def _facts_text(t: Target, plan: tc.Plan) -> str:
     lines.append("sprint name: " + " ".join(sanitize(t.resolved.name).split()))
     if plan.steps_empty:
         lines.append("the ticket is already in the sprint")
-    lines += [f"warning: {sanitize(w)}" for w in plan.warnings]
+    lines += [f"warning: {' '.join(sanitize(w).split())}" for w in plan.warnings]
     return "\n".join(lines) + "\n"
 
 

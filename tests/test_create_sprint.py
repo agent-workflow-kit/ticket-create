@@ -42,6 +42,7 @@ from .test_create_finish import (
     pairs,
 )
 from .test_create_write import (  # noqa: F401
+    answer_fail,
     answer_ok,
     approve,
     start,
@@ -112,6 +113,7 @@ def add_plan(
     steps: bool = True,
     warnings: tuple[str, ...] = (),
     times: int | None = 1,
+    checked: bool = True,
 ) -> None:
     doc = {
         "action": "sprint_add",
@@ -128,8 +130,9 @@ def add_plan(
     e.scenario.add(
         "ticketctl",
         match=["sprint", "add", "--dry-run"],
-        stdout_json=doc,
-        schema=PLAN_SCHEMA,
+        stdout_json=doc if checked else None,
+        stdout=None if checked else json.dumps(doc),
+        schema=PLAN_SCHEMA if checked else None,
         times=times,
     )
 
@@ -1485,6 +1488,169 @@ def test_a_signal_during_a_failed_sprint_write_still_reports_the_key(
     assert s.wait_exit() == 12  # partial with the key: not 130
     assert e.row().created_key == KEY and e.row().status == "sprint_failed"
     assert [p["result"] for p in hook_payloads(out)] == ["partial"]
+
+
+# --- review round 1 ---------------------------------------------------------------------
+
+
+def test_a_vetoed_sprint_only_write_validates_against_the_create_schema(
+    only_env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = only_env
+    open_sprint(e)
+    add_plan(e)
+    add_fail(e, 11, "vetoed", details={"hook": "pre-sprint", "hook_stderr": "closed"})
+    answers(monkeypatch, "y")
+    code, stdout, _ = go(e, "--sprint", "open", "--json")
+    doc = json.loads(stdout)
+    assert code == 11
+    assert list(golden.validator("cli/create.json").iter_errors(doc)) == []
+    assert "hook" not in doc["error"]["details"]  # ticketctl's own hook name is not ours
+    assert doc["error"]["details"]["hook_stderr"] == "closed"
+
+
+def test_a_vetoed_create_validates_against_the_create_schema(env: Env) -> None:
+    open_sprint(env)
+    answer_fail(
+        env, 11, "vetoed", details={"hook": "pre-create", "hook_stderr": "no creates today"}
+    )
+    code, stdout, _ = go(env, "--json")
+    doc = json.loads(stdout)
+    assert code == 11
+    assert list(golden.validator("cli/create.json").iter_errors(doc)) == []
+    assert "hook" not in doc["error"]["details"]
+    assert doc["error"]["details"]["hook_stderr"] == "no creates today"
+
+
+def test_a_signal_at_the_sprint_only_override_question_records_failed(
+    only_env: Env, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ticket_create.terminal import SignalExit
+
+    e = only_env
+    escalate_only(e)
+    asked: list[str] = []
+
+    def read(tty: Tty, question: str) -> str | None:
+        asked.append(question)
+        if len(asked) == 1:
+            return "y"
+        raise SignalExit(130, signal.SIGINT)
+
+    monkeypatch.setattr(sprint, "read_answer", read)
+    code, _, _ = go(e, "--sprint", "open", "--json")
+    assert code == 130 and len(asked) == 2
+    row = e.row()
+    assert row.status == "sprint_failed" and row.sprint.step == "failed"
+    [payload] = hook_payloads(out)
+    assert payload["result"] == "partial" and payload["sprint_step"] == "failed"
+
+
+def test_a_sigterm_at_the_override_question_declines_it(
+    pty: Pty, tmp_path: Path, out: Path
+) -> None:
+    e = make_env(tmp_path, out, sprint=drafts.Sprint(selector="open"))
+    escalate(e)
+    s = start(pty, e)
+    s.wait_for("Create this ticket? [y/N]")
+    s.line("y")
+    s.wait_for("Override and create? [y/N]")
+    s.send_signal(signal.SIGTERM)  # never answered: the wait must end by itself (bounded)
+    assert s.wait_exit(15.0) == 12  # the landed ticket's partial, not 143
+    assert len(sprint_writes(e)) == 1
+    assert e.row().created_key == KEY and e.row().sprint.step == "failed"
+    assert [p["result"] for p in hook_payloads(out)] == ["partial"]
+    assert lease_count(e) == 0
+
+
+def test_a_warning_cannot_forge_lines_in_the_sprint_only_dry_run(failed_env: Env) -> None:
+    e = failed_env
+    open_sprint(e)
+    forged = "odd\nticket: FAKE-1\nplan: " + "f" * 64  # the schema forbids it: hostile text
+    add_plan(e, warnings=(forged,), times=None, checked=False)
+    code, out, _ = e.run("--dry-run")
+    assert code == 0
+    lines = out.splitlines()
+    assert [ln for ln in lines if ln.startswith("ticket:")] == [f"ticket: {KEY}"]
+    assert [ln for ln in lines if ln.startswith("plan:")] == [f"plan: {HASH2}"]
+    [warning] = [ln for ln in lines if ln.startswith("warning:")]  # one line: nothing forged
+    assert warning.startswith("warning: odd ticket: FAKE-1 plan: ff")
+
+
+def refuse_nth_sprint_record(monkeypatch: pytest.MonkeyPatch, n: int) -> None:
+    real = audit.AuditWriter.append
+    seen: list[int] = []
+
+    def append(self: audit.AuditWriter, entry: audit.AuditEntry) -> dict[str, Any]:
+        if entry.action == "sprint_add" and entry.phase == "attempted":
+            seen.append(1)
+            if len(seen) == n:
+                raise audit.AuditWriteError("audit.jsonl", "disk full")
+        return real(self, entry)
+
+    monkeypatch.setattr(audit.AuditWriter, "append", append)
+
+
+def test_an_audit_failure_on_the_second_write_records_failed(
+    only_env: Env, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = only_env
+    open_sprint(e)
+    add_plan(e, sha=HASH2)
+    add_plan(e, sha="3" * 64)
+    add_fail(e, 20, "stale_ticket", reason="stale_ticket")
+    refuse_nth_sprint_record(monkeypatch, 2)
+    answers(monkeypatch, "y")
+    code, _, _ = go(e, "--sprint", "open", "--json")
+    assert code == 1
+    assert len(sprint_writes(e)) == 1
+    row = e.row()
+    assert row.status == "sprint_failed" and row.sprint.step == "failed"
+    [payload] = hook_payloads(out)
+    assert payload["result"] == "partial" and payload["sprint_step"] == "failed"
+
+
+def test_a_stale_ticket_after_an_override_is_not_written_again(
+    only_env: Env, out: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = only_env
+    open_sprint(e)
+    add_plan(e, sha=HASH2)
+    add_plan(e, sha="3" * 64)
+    add_fail(
+        e, 13, "escalated", details={"escalated_hooks": ["pre-sprint"], "decision_ids": ["d-1"]}
+    )
+    e.scenario.add(
+        "ticketctl",
+        match=["sprint", "add", "--yes", "--override-escalation"],
+        stdout_json=envelope("stale_ticket", reason="stale_ticket"),
+        schema=ERR_SCHEMA,
+        exit=20,
+    )
+    asked = answers(monkeypatch, "y", "y")
+    code, stdout, _ = go(e, "--sprint", "open", "--json")
+    assert code == 13 and json.loads(stdout)["error"]["code"] == "escalated"
+    assert len(asked) == 2 and len(sprint_writes(e)) == 2  # no override against an unseen plan
+    assert e.row().status == "sprint_failed" and e.row().sprint.step == "failed"
+    assert hook_payloads(out)[0]["result"] == "partial"
+
+
+def test_a_failing_replan_after_a_stale_ticket_names_the_dry_run(env: Env) -> None:
+    open_sprint(env)
+    answer_ok(env)
+    add_plan(env)
+    add_fail(env, 20, "stale_ticket", reason="stale_ticket")
+    env.scenario.add(
+        "ticketctl",
+        match=["sprint", "add", "--dry-run"],
+        stdout_json=envelope("sprint_closed", reason="sprint_closed"),
+        schema=ERR_SCHEMA,
+        exit=20,
+    )
+    code, stdout, _ = go(env, "--json")
+    error = json.loads(stdout)["error"]
+    assert code == 12 and error["code"] == "partial"
+    assert error["details"]["step"] == "sprint_dry_run"
 
 
 # --- units ---------------------------------------------------------------------------------

@@ -33,7 +33,7 @@ What this module does not do, and who does:
 * the attempt transaction and the ``ticketctl create --yes`` call that call ``open_write``,
   ``mark_sent``, ``answer`` and ``end_write``: ``create.write_step`` (issue #37);
 * ``accept`` (sets ``accepted``): issue #38; the sprint step (sets ``sprint_ran`` and
-  ``sprint_step``): issue #39.
+  ``sprint_step``): ``ticket_create.sprint``.
 """
 
 from __future__ import annotations
@@ -157,6 +157,14 @@ class CreateCall:
         if not self._deferred:
             self._previous = deferral_handlers(self._remember)
             self._deferred = True
+
+    @property
+    def deferring(self) -> bool:
+        return self._deferred
+
+    def remember(self, signum: int, frame: FrameType | None = None) -> None:
+        """Remember ``signum`` as the deferral handler does (the first one stays)."""
+        self._remember(signum, frame)
 
     def restore_signals(self) -> None:
         if self._deferred:
