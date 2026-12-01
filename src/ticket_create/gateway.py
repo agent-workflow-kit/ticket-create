@@ -110,6 +110,7 @@ def run(
     max_output: int = DEFAULT_MAX_OUTPUT,
     forward_signals: Sequence[int] = (),
     ignore_signals: Sequence[int] = (),
+    cancel: threading.Event | None = None,
 ) -> GatewayResult:
     """Run ``argv`` without a shell and return its outcome; never raise on failure.
 
@@ -137,6 +138,9 @@ def run(
     started is then re-raised to the caller). An ignored signal gets a no-op handler, not SIG_IGN,
     so the child does not inherit it as ignored across the exec. They take effect only in the
     main thread, and only for a child that started.
+
+    ``cancel`` is for a call that runs on a worker thread (an async hook): once the event is set
+    the call ends as if the timeout had run out (the group is killed, ``timed_out`` is set).
     """
     args = tuple(argv)
     if not args:
@@ -209,7 +213,7 @@ def run(
             # Wait for the leader without reaping it: an exited, unreaped leader is a
             # zombie that keeps its pid, and so the group id, reserved. The group is killed
             # before the reap, so ``killpg`` can never reach a recycled group.
-            timed_out = not _wait_unreaped(proc.pid, timeout)
+            timed_out = not _wait_unreaped(proc.pid, timeout, cancel)
             _kill_group(proc.pid)
             router.done = True  # from here a forwarded signal must not reach the group
             proc.wait()
@@ -219,7 +223,7 @@ def run(
             # and the group is one this call created (the documented weaker order). The reap
             # and ``done`` are made atomic against the forwarded signals by blocking them
             # around each poll, so the forwarder cannot killpg a recycled group in between.
-            timed_out = not router.wait_reaping(proc, timeout)
+            timed_out = not router.wait_reaping(proc, timeout, cancel)
             if timed_out:
                 _kill_group(proc.pid)
                 router.done = True
@@ -303,15 +307,28 @@ class _SignalRouter:
                 break
             self._send(signum)
 
-    def wait_reaping(self, proc: subprocess.Popen[bytes], timeout: float | None) -> bool:
+    def wait_reaping(
+        self,
+        proc: subprocess.Popen[bytes],
+        timeout: float | None,
+        cancel: threading.Event | None = None,
+    ) -> bool:
         """Wait for the leader (reaping it) with ``done`` set atomically; False on a timeout."""
         if not hasattr(signal, "pthread_sigmask") or not self._forward or not self._active:
-            try:
-                proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                return False
-            self.done = True
-            return True
+            deadline = None if timeout is None else time.monotonic() + timeout
+            while True:
+                left = None if deadline is None else max(deadline - time.monotonic(), 0.0)
+                step = left if cancel is None else min(0.05, left if left is not None else 0.05)
+                try:
+                    proc.wait(timeout=step)
+                except subprocess.TimeoutExpired:
+                    if cancel is None or cancel.is_set():
+                        return False
+                    if deadline is not None and time.monotonic() >= deadline:
+                        return False
+                    continue
+                self.done = True
+                return True
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             old = signal.pthread_sigmask(signal.SIG_BLOCK, self._forward)
@@ -322,6 +339,8 @@ class _SignalRouter:
             finally:
                 signal.pthread_sigmask(signal.SIG_SETMASK, old)
             if deadline is not None and time.monotonic() >= deadline:
+                return False
+            if cancel is not None and cancel.is_set():
                 return False
             time.sleep(0.01)
 
@@ -506,17 +525,20 @@ def _feed(pipe: IO[bytes] | None, data: bytes) -> None:
 _HAS_WAITID = hasattr(os, "waitid")
 
 
-def _wait_unreaped(pid: int, timeout: float | None) -> bool:
-    """Wait until child ``pid`` has exited, without reaping it; False when ``timeout`` ran out."""
+def _wait_unreaped(pid: int, timeout: float | None, cancel: threading.Event | None = None) -> bool:
+    """Wait until child ``pid`` has exited, without reaping it; False when ``timeout`` ran out
+    or ``cancel`` was set."""
     flags = os.WEXITED | os.WNOWAIT
-    if timeout is None:
+    if timeout is None and cancel is None:
         os.waitid(os.P_PID, pid, flags)
         return True
-    deadline = time.monotonic() + max(timeout, 0.0)
+    deadline = None if timeout is None else time.monotonic() + max(timeout, 0.0)
     while True:
         if os.waitid(os.P_PID, pid, flags | os.WNOHANG) is not None:
             return True
-        remaining = deadline - time.monotonic()
+        if cancel is not None and cancel.is_set():
+            return False
+        remaining = 0.01 if deadline is None else deadline - time.monotonic()
         if remaining <= 0:
             return False
         time.sleep(min(0.01, remaining))

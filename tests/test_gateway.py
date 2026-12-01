@@ -877,3 +877,107 @@ def test_without_waitid_a_signal_between_the_reap_and_done_signals_nobody(
             signal.signal(sig, handler)
     assert res.returncode == 0
     assert signal.SIGTERM not in sent
+
+
+def test_a_set_cancel_event_ends_the_call_and_kills_the_group(tmp_path: Path) -> None:
+    """``cancel`` (how the hook runner stops an async hook) ends the call like a timeout."""
+    pidfile = tmp_path / "child.pid"
+    code = f"import os, time\nopen({str(pidfile)!r}, 'w').write(str(os.getpid()))\ntime.sleep(30)\n"
+    cancel = threading.Event()
+    box: list[gateway.GatewayResult] = []
+    worker = threading.Thread(target=lambda: box.append(run_py(code, timeout=60, cancel=cancel)))
+    worker.start()
+    deadline = time.monotonic() + 10
+    while not pidfile.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    pid = int(pidfile.read_text())
+    cancel.set()
+    worker.join(15)
+    assert not worker.is_alive()
+    assert box[0].timed_out
+    assert box[0].returncode is None
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the cancelled child survived")
+
+
+def test_an_unset_cancel_event_changes_nothing() -> None:
+    res = run_py("print('ok')", timeout=30, cancel=threading.Event())
+    assert (res.returncode, res.stdout) == (0, "ok\n")
+
+
+@pytest.mark.parametrize("timeout", [None, 60.0], ids=["no-timeout", "timeout"])
+def test_without_waitid_a_set_cancel_event_ends_the_call_on_a_worker_thread(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, timeout: float | None
+) -> None:
+    monkeypatch.setattr(gateway, "_HAS_WAITID", False)
+    pidfile = tmp_path / "child.pid"
+    code = f"import os, time\nopen({str(pidfile)!r}, 'w').write(str(os.getpid()))\ntime.sleep(30)\n"
+    cancel = threading.Event()
+    box: list[gateway.GatewayResult] = []
+    worker = threading.Thread(
+        target=lambda: box.append(run_py(code, timeout=timeout, cancel=cancel)), daemon=True
+    )
+    worker.start()
+    pid = 0
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if pidfile.exists() and pidfile.read_text():
+                pid = int(pidfile.read_text())
+                break
+            time.sleep(0.02)
+        assert pid
+        cancel.set()
+        worker.join(15)
+        assert not worker.is_alive()
+        assert box[0].timed_out and box[0].returncode is None
+        for _ in range(100):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("the cancelled child survived")
+    finally:
+        cancel.set()
+        if pid:
+            try:
+                os.kill(pid, signal.SIGKILL)  # exactly the pid the child recorded
+            except ProcessLookupError:
+                pass
+
+
+def test_without_waitid_an_unset_cancel_event_lets_the_call_finish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gateway, "_HAS_WAITID", False)
+    box: list[gateway.GatewayResult] = []
+    worker = threading.Thread(
+        target=lambda: box.append(
+            run_py(
+                "import time; time.sleep(0.3); print('ok')",
+                timeout=None,
+                cancel=threading.Event(),
+            )
+        ),
+        daemon=True,
+    )
+    worker.start()
+    worker.join(15)
+    assert not worker.is_alive()
+    assert (box[0].returncode, box[0].stdout, box[0].timed_out) == (0, "ok\n", False)
+
+
+def test_without_waitid_a_timeout_still_ends_the_call_with_a_cancel_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gateway, "_HAS_WAITID", False)
+    res = run_py("import time; time.sleep(30)", timeout=1, cancel=threading.Event())
+    assert res.timed_out and res.returncode is None

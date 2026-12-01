@@ -31,7 +31,7 @@ from tests.records_support import FIXED_NOW
 from tests.test_draft import DRAFT_CASES
 from tests.test_siblings import install_fakes, versions
 from tests.test_validate import FULL_DENY, GOOD, Setup, profile
-from ticket_create import audit, log
+from ticket_create import audit, hooks, log
 from ticket_create.audit import AuditEntry
 from ticket_create.errors import CliError, envelope
 from ticket_create.sanitize import sanitize
@@ -248,7 +248,7 @@ def test_create_goldens(case: str, tmp_path: Path) -> None:
     golden.assert_golden("cli", "create", case, json.loads(out))
 
 
-# --- hooks: specimens, to be rendered by the hook runner (TODO(#28)) --------------------------
+# --- hooks: the field values of each case; the payload is rendered by ``hooks.build_payload`` ---
 
 HOOKS: dict[tuple[str, str], dict[str, Any]] = {
     ("pre-draft", "interactive"): {
@@ -406,7 +406,18 @@ HOOKS: dict[tuple[str, str], dict[str, Any]] = {
 
 @pytest.mark.parametrize(("hook", "case"), sorted(HOOKS))
 def test_hook_payload_goldens(hook: str, case: str) -> None:
-    golden.assert_golden("hooks", hook, case, HOOKS[(hook, case)])
+    common = {
+        "tool",
+        "hook",
+        "object_type",
+        "object_id",
+        "event_id",
+        "reads_third_party",
+        "tainted",
+    }
+    fields = {k: v for k, v in HOOKS[(hook, case)].items() if k not in common}
+    payload = hooks.build_payload(hook, DRAFT_ID, fields, event_id="ev-abcdefghijklmnop")
+    golden.assert_golden("hooks", hook, case, payload)
 
 
 # --- records: rendered by the real writers (issue #13) -----------------------------------------
