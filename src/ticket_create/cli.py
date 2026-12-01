@@ -13,6 +13,7 @@ result's text goes to stdout (unless ``--quiet``) and an error to stderr.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -243,7 +244,21 @@ def _report_error(
     return err.exit_code
 
 
+def _report_records(outcome: Outcome, ctx: Context) -> int:
+    """JSON lines (export): one compact sanitized record per line, with or without ``--json``."""
+    lines = [
+        json.dumps(clean(r, sanitize), separators=(",", ":"), ensure_ascii=True, allow_nan=False)
+        for r in outcome.records or ()
+    ]
+    if outcome.notice and not ctx.quiet:
+        _emit(sys.stderr, sanitize(outcome.notice))
+    _emit(sys.stdout, "".join(f"{line}\n" for line in lines))
+    return 0
+
+
 def _report_success(outcome: Outcome, ctx: Context, result_file: str | None) -> int:
+    if outcome.records is not None:
+        return _report_records(outcome, ctx)
     result = clean(outcome.result, sanitize)
     text = render(result)  # raises ValueError for NaN: main reports it as internal
     if result_file is not None:

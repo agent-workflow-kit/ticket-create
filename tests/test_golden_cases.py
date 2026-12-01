@@ -9,11 +9,10 @@ How to add a golden case (see also the docstring of ``tests/golden.py``):
    ``tests/golden/MANIFEST.json`` in the diff, and commit both.
 3. If the command was listed in ``golden.PENDING``, delete its entry in the same commit.
 
-Cases here are rendered by the real code where it exists (the error envelope). The hook payloads
-and the audit and log records have no writer yet, so their cases are specimens written out by
-hand, not output of the real writers: they pin the shape the writers must produce, and the issue
-that owns each writer (hooks #28, audit and log #13) must replace them with output rendered by
-that code.
+Cases here are rendered by the real code: the error envelope, the audit and log writers and the
+export command. The hook payloads have no writer yet, so their cases are specimens written out by
+hand: they pin the shape the writer must produce, and the issue that owns it (hooks #28) must
+replace them with output rendered by that code.
 """
 
 from __future__ import annotations
@@ -26,8 +25,11 @@ from typing import Any
 import pytest
 
 from tests import golden
+from tests.records_support import FIXED_NOW
 from tests.test_siblings import install_fakes, versions
 from tests.test_validate import FULL_DENY, GOOD, Setup, profile
+from ticket_create import audit, log
+from ticket_create.audit import AuditEntry
 from ticket_create.errors import CliError, envelope
 from ticket_create.sanitize import sanitize
 
@@ -345,257 +347,261 @@ def test_hook_payload_goldens(hook: str, case: str) -> None:
     golden.assert_golden("hooks", hook, case, HOOKS[(hook, case)])
 
 
-# --- records: specimens, to be rendered by the writers (TODO(#13)) ----------------------------
+# --- records: rendered by the real writers (issue #13) -----------------------------------------
+# The cases are written in this order to one file each, so ``seq`` runs 1, 2, 3, ... as in the
+# goldens; the golden is the record the writer put on disk, read back.
 
-AUDIT: dict[str, dict[str, Any]] = {
-    "attempted-create": {
-        "ts": TS,
-        "seq": 1,
-        "phase": "attempted",
-        "attempt_id": "A" * 22,
-        "actor": "human:tester",
-        "decision_id": [],
-        "action": "create",
-        "target": "site-a/PROJ",
-        "inputs": {
-            "draft_id": DRAFT_ID,
-            "dedupe_key": "ticket-create:" + DRAFT_ID,
-            "plan_sha256": SHA_A,
-            "body_sha256": SHA_B,
+AUDIT: dict[str, AuditEntry] = {
+    "attempted-create": AuditEntry(
+        phase="attempted",
+        attempt_id="AAAAAAAAAAAAAAAAAAAAAA",
+        actor="human:tester",
+        decision_ids=(),
+        action="create",
+        target="site-a/PROJ",
+        inputs={
+            "draft_id": "0123456789abcdef0123456789abcdef",
+            "dedupe_key": "ticket-create:0123456789abcdef0123456789abcdef",
+            "plan_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "body_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
             "origin": "interactive",
             "overrides": ["title"],
             "override_count": 1,
             "override_escalation": None,
         },
-        "result": {"outcome": "attempted"},
-    },
-    "outcome-created": {
-        "ts": TS,
-        "seq": 2,
-        "phase": "outcome",
-        "attempt_id": "A" * 22,
-        "actor": "human:tester",
-        "decision_id": ["decision-1"],
-        "action": "create",
-        "target": "site-a/PROJ",
-        "inputs": {"draft_id": DRAFT_ID},
-        "result": {
+        result={"outcome": "attempted"},
+    ),
+    "outcome-created": AuditEntry(
+        phase="outcome",
+        attempt_id="AAAAAAAAAAAAAAAAAAAAAA",
+        actor="human:tester",
+        decision_ids=("decision-1",),
+        action="create",
+        target="site-a/PROJ",
+        inputs={"draft_id": "0123456789abcdef0123456789abcdef"},
+        result={
             "key": "PROJ-12",
             "reused": False,
             "ticketctl_attempt_id": "tc-1",
             "outcome": "created",
             "code": None,
         },
-    },
-    "outcome-draft": {
-        "ts": TS,
-        "seq": 3,
-        "phase": "outcome",
-        "attempt_id": None,
-        "actor": "auto:tester",
-        "decision_id": [],
-        "action": "draft",
-        "target": DRAFT_ID,
-        "inputs": {"draft_id": DRAFT_ID, "origin": "headless", "agent_id": "ag-abcdefgh"},
-        "result": {"outcome": "ready"},
-    },
-    "outcome-reused": {
-        "ts": TS,
-        "seq": 4,
-        "phase": "outcome",
-        "attempt_id": "B" * 22,
-        "actor": "human:tester",
-        "decision_id": [],
-        "action": "create",
-        "target": "site-a/PROJ",
-        "inputs": {"draft_id": DRAFT_ID},
-        "result": {
+    ),
+    "outcome-draft": AuditEntry(
+        phase="outcome",
+        attempt_id=None,
+        actor="auto:tester",
+        decision_ids=(),
+        action="draft",
+        target="0123456789abcdef0123456789abcdef",
+        inputs={
+            "draft_id": "0123456789abcdef0123456789abcdef",
+            "origin": "headless",
+            "agent_id": "ag-abcdefgh",
+        },
+        result={"outcome": "ready"},
+    ),
+    "outcome-reused": AuditEntry(
+        phase="outcome",
+        attempt_id="BBBBBBBBBBBBBBBBBBBBBB",
+        actor="human:tester",
+        decision_ids=(),
+        action="create",
+        target="site-a/PROJ",
+        inputs={"draft_id": "0123456789abcdef0123456789abcdef"},
+        result={
             "key": "PROJ-12",
             "reused": True,
             "ticketctl_attempt_id": None,
             "outcome": "reused",
             "code": None,
         },
-    },
-    "outcome-failed": {
-        "ts": TS,
-        "seq": 5,
-        "phase": "outcome",
-        "attempt_id": "C" * 22,
-        "actor": "human:tester",
-        "decision_id": [],
-        "action": "create",
-        "target": "site-a/PROJ",
-        "inputs": {"draft_id": DRAFT_ID},
-        "result": {
+    ),
+    "outcome-failed": AuditEntry(
+        phase="outcome",
+        attempt_id="CCCCCCCCCCCCCCCCCCCCCC",
+        actor="human:tester",
+        decision_ids=(),
+        action="create",
+        target="site-a/PROJ",
+        inputs={"draft_id": "0123456789abcdef0123456789abcdef"},
+        result={
             "key": None,
             "reused": False,
             "ticketctl_attempt_id": None,
             "outcome": "failed",
             "code": "not_sent",
         },
-    },
-    "outcome-unknown": {
-        "ts": TS,
-        "seq": 6,
-        "phase": "outcome",
-        "attempt_id": "D" * 22,
-        "actor": "human:tester",
-        "decision_id": [],
-        "action": "create",
-        "target": "site-a/PROJ",
-        "inputs": {"draft_id": DRAFT_ID},
-        "result": {
+    ),
+    "outcome-unknown": AuditEntry(
+        phase="outcome",
+        attempt_id="DDDDDDDDDDDDDDDDDDDDDD",
+        actor="human:tester",
+        decision_ids=(),
+        action="create",
+        target="site-a/PROJ",
+        inputs={"draft_id": "0123456789abcdef0123456789abcdef"},
+        result={
             "key": None,
             "reused": False,
             "ticketctl_attempt_id": "tc-2",
             "outcome": "unknown",
             "code": None,
         },
-    },
-    "attempted-sprint-add": {
-        "ts": TS,
-        "seq": 7,
-        "phase": "attempted",
-        "attempt_id": "E" * 22,
-        "actor": "human:tester",
-        "decision_id": ["decision-1"],
-        "action": "sprint_add",
-        "target": "site-a/PROJ",
-        "inputs": {"draft_id": DRAFT_ID},
-        "result": {"outcome": "attempted"},
-    },
-    "outcome-sprint-add": {
-        "ts": TS,
-        "seq": 8,
-        "phase": "outcome",
-        "attempt_id": "E" * 22,
-        "actor": "human:tester",
-        "decision_id": ["decision-1"],
-        "action": "sprint_add",
-        "target": "site-a/PROJ",
-        "inputs": {"draft_id": DRAFT_ID},
-        "result": {
+    ),
+    "attempted-sprint-add": AuditEntry(
+        phase="attempted",
+        attempt_id="EEEEEEEEEEEEEEEEEEEEEE",
+        actor="human:tester",
+        decision_ids=("decision-1",),
+        action="sprint_add",
+        target="site-a/PROJ",
+        inputs={"draft_id": "0123456789abcdef0123456789abcdef"},
+        result={"outcome": "attempted"},
+    ),
+    "outcome-sprint-add": AuditEntry(
+        phase="outcome",
+        attempt_id="EEEEEEEEEEEEEEEEEEEEEE",
+        actor="human:tester",
+        decision_ids=("decision-1",),
+        action="sprint_add",
+        target="site-a/PROJ",
+        inputs={"draft_id": "0123456789abcdef0123456789abcdef"},
+        result={
             "key": "PROJ-12",
             "reused": False,
             "ticketctl_attempt_id": "tc-3",
             "outcome": "done",
             "code": None,
         },
-    },
-    "outcome-accepted": {
-        "ts": TS,
-        "seq": 9,
-        "phase": "outcome",
-        "attempt_id": None,
-        "actor": "human:tester",
-        "decision_id": [],
-        "action": "draft",
-        "target": DRAFT_ID,
-        "inputs": {"draft_id": DRAFT_ID, "origin": "interactive"},
-        "result": {"outcome": "accepted"},
-    },
-    "outcome-abandoned": {
-        "ts": TS,
-        "seq": 10,
-        "phase": "outcome",
-        "attempt_id": None,
-        "actor": "auto:tester",
-        "decision_id": [],
-        "action": "draft",
-        "target": DRAFT_ID,
-        "inputs": {"draft_id": DRAFT_ID, "origin": "headless"},
-        "result": {"outcome": "abandoned"},
-    },
+    ),
+    "outcome-accepted": AuditEntry(
+        phase="outcome",
+        attempt_id=None,
+        actor="human:tester",
+        decision_ids=(),
+        action="draft",
+        target="0123456789abcdef0123456789abcdef",
+        inputs={"draft_id": "0123456789abcdef0123456789abcdef", "origin": "interactive"},
+        result={"outcome": "accepted"},
+    ),
+    "outcome-abandoned": AuditEntry(
+        phase="outcome",
+        attempt_id=None,
+        actor="auto:tester",
+        decision_ids=(),
+        action="draft",
+        target="0123456789abcdef0123456789abcdef",
+        inputs={"draft_id": "0123456789abcdef0123456789abcdef", "origin": "headless"},
+        result={"outcome": "abandoned"},
+    ),
 }
 
-LOG: dict[str, dict[str, Any]] = {
-    "command": {
-        "ts": TS,
-        "seq": 1,
-        "level": "info",
-        "event": "command",
-        "command": "draft",
-        "exit_code": 0,
-        "duration_ms": 1520,
-        "draft_id": DRAFT_ID,
-        "artifact_sha256": SHA_A,
-        "counts": {"warnings": 1},
-    },
-    "hook-result": {
-        "ts": TS,
-        "seq": 2,
-        "level": "warn",
-        "event": "hook_result",
-        "hook": "pre-draft",
-        "object_id": DRAFT_ID,
-        "exit_code": 11,
-        "duration_ms": 30,
-        "timed_out": False,
-        "async": False,
-        "vetoed": True,
-        "decision_ids": ["decision-1"],
-    },
-    "session": {
-        "ts": TS,
-        "seq": 3,
-        "level": "info",
-        "event": "session",
-        "draft_id": DRAFT_ID,
-        "agent_id": "ag-abcdefgh",
-        "phase": "session",
-        "outcome": "done",
-        "end_reason": "report_done",
-    },
-    "lower-call": {
-        "ts": TS,
-        "seq": 4,
-        "level": "debug",
-        "event": "lower_call",
-        "tool": "ticketctl",
-        "call": "create",
-        "exit_code": None,
-        "duration_ms": 800,
-        "draft_id": DRAFT_ID,
-    },
-    "draft-state": {
-        "ts": TS,
-        "seq": 5,
-        "level": "info",
-        "event": "draft_state",
-        "draft_id": DRAFT_ID,
-        "from": None,
-        "to": "drafting",
-        "reason": "draft_started",
-    },
-    "lease": {
-        "ts": TS,
-        "seq": 6,
-        "level": "info",
-        "event": "lease",
-        "draft_id": DRAFT_ID,
-        "action": "taken_over",
-    },
-    "warning": {
-        "ts": TS,
-        "seq": 7,
-        "level": "warn",
-        "event": "warning",
-        "code": "sprint_add_failed",
-        "draft_id": DRAFT_ID,
-        "key": "PROJ-12",
-    },
+LOG: dict[str, tuple[str, str, dict[str, Any]]] = {
+    "command": (
+        "command",
+        "info",
+        {
+            "command": "draft",
+            "exit_code": 0,
+            "duration_ms": 1520,
+            "draft_id": "0123456789abcdef0123456789abcdef",
+            "artifact_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "counts": {"warnings": 1},
+        },
+    ),
+    "hook-result": (
+        "hook_result",
+        "warn",
+        {
+            "hook": "pre-draft",
+            "object_id": "0123456789abcdef0123456789abcdef",
+            "exit_code": 11,
+            "duration_ms": 30,
+            "timed_out": False,
+            "async": False,
+            "vetoed": True,
+            "decision_ids": ["decision-1"],
+        },
+    ),
+    "session": (
+        "session",
+        "info",
+        {
+            "draft_id": "0123456789abcdef0123456789abcdef",
+            "agent_id": "ag-abcdefgh",
+            "phase": "session",
+            "outcome": "done",
+            "end_reason": "report_done",
+        },
+    ),
+    "lower-call": (
+        "lower_call",
+        "debug",
+        {
+            "tool": "ticketctl",
+            "call": "create",
+            "exit_code": None,
+            "duration_ms": 800,
+            "draft_id": "0123456789abcdef0123456789abcdef",
+        },
+    ),
+    "draft-state": (
+        "draft_state",
+        "info",
+        {
+            "draft_id": "0123456789abcdef0123456789abcdef",
+            "from": None,
+            "to": "drafting",
+            "reason": "draft_started",
+        },
+    ),
+    "lease": (
+        "lease",
+        "info",
+        {"draft_id": "0123456789abcdef0123456789abcdef", "action": "taken_over"},
+    ),
+    "warning": (
+        "warning",
+        "warn",
+        {
+            "code": "sprint_add_failed",
+            "draft_id": "0123456789abcdef0123456789abcdef",
+            "key": "PROJ-12",
+        },
+    ),
 }
+
+
+def rendered_audit(state: Path) -> dict[str, dict[str, Any]]:
+    writer = audit.open_audit(state, clock=lambda: FIXED_NOW)
+    return {case: writer.append(entry) for case, entry in AUDIT.items()}
+
+
+def rendered_log(state: Path) -> dict[str, dict[str, Any]]:
+    writer = log.open_log(state, clock=lambda: FIXED_NOW)
+    return {
+        case: writer.append(event, level=level, **fields)
+        for case, (event, level, fields) in LOG.items()
+    }
 
 
 @pytest.mark.parametrize("case", sorted(AUDIT))
-def test_audit_record_goldens(case: str) -> None:
-    golden.assert_golden("records", "audit", f"{case}", AUDIT[case])
+def test_audit_record_goldens(case: str, tmp_path: Path) -> None:
+    golden.assert_golden("records", "audit", case, rendered_audit(tmp_path)[case])
 
 
 @pytest.mark.parametrize("case", sorted(LOG))
-def test_log_record_goldens(case: str) -> None:
-    golden.assert_golden("records", "log", f"{case}", LOG[case])
+def test_log_record_goldens(case: str, tmp_path: Path) -> None:
+    golden.assert_golden("records", "log", case, rendered_log(tmp_path)[case])
+
+
+def test_the_goldens_are_what_the_file_holds(tmp_path: Path) -> None:
+    """The record a writer returns is exactly the line on disk."""
+    rendered_audit(tmp_path)
+    on_disk = [json.loads(x) for x in (tmp_path / "audit.jsonl").read_text().splitlines()]
+    (tmp_path / "again").mkdir()
+    assert on_disk == list(rendered_audit(tmp_path / "again").values())
 
 
 # --- the contract the goldens carry -----------------------------------------------------------
@@ -607,6 +613,7 @@ def expected_goldens() -> set[str]:
         {f"cli/error/{case}.json" for case in (*ERRORS, *ARGV_CASES)}
         | {f"cli/validate/{case}.json" for case in VALIDATE}
         | {f"hooks/{hook}/{case}.json" for hook, case in HOOKS}
+        | {"cli/export/audit.json", "cli/export/log.json"}
         | {f"records/audit/{case}.json" for case in AUDIT}
         | {f"records/log/{case}.json" for case in LOG}
     )
