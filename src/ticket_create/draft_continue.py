@@ -14,18 +14,20 @@ The order:
    token that differs means "not ours", never a stored failure; anything else is settled like a
    live run, with the origin from the run's own record and no new run.
 3. Pick the way: resume the parked agent when it started working, else a new session from the
-   stored artifact (the parked agent is torn down first; a failed teardown is a warning), else
-   exit 20 ``draft_not_resumable``. A resume that fails before a run, with an artifact stored,
-   falls back to the new session once.
+   stored artifact (the parked agent is looked up again and torn down first, before T3; a failed
+   teardown refuses the call with exit 12, nothing written), else exit 20
+   ``draft_not_resumable``. A resume that fails before a run, with an artifact stored, falls back
+   to the new session once.
 4. Record (T3: a new run token, the ``headless`` origin) and launch or resume; the outcome is
    stored as for a new draft (T5 or T6) with ``new_draft=False``, so a pre-run error is T4.
 
 What an error leaves behind. Everything before T3 writes nothing. T3 of a ``failed`` or
 ``abandoned`` draft makes it ``drafting`` for the run; when the run turns out never to have
 existed (a pre-run error, a refusal, a signal before the spawn) :func:`_restore` puts the stored
-failure back, so the draft is as it was (its run token is the only change, and it is never
-printed). A ``drafting`` orphan stays ``drafting``; a stored artifact keeps ``ready``. A run
-that may exist but could not be read is an orphan (exit 12, ``drafting`` or ``ready``).
+origin and failure back, so the draft is as it was (its run token, and a cleared agent id after a
+torn-down agent, are the only changes; the run token is never printed). A ``drafting`` orphan
+stays ``drafting``; a stored artifact keeps ``ready``. A run that may exist but could not be read
+is an orphan (exit 12, ``drafting`` or ``ready``).
 
 The stored artifact and failure are hostile text: the artifact reaches the prompt only as the
 nonce-fenced ``previous`` block of a file, the failure only as its two closed values.
@@ -108,7 +110,7 @@ def _prepare(
         parent=row.seed.parent,
         ticket_labels=row.seed.ticket_labels,
         seed=None,  # the idea text is never stored
-        template=resolve.check_template(config, row.seed.type),
+        template=None,  # checked only where a template is staged: a new session (:func:`_try`)
         warnings=tuple(warnings),
         make_client=prefetch.client_factory(ticket_env, config=config.ticketctl_config),
     )
@@ -141,13 +143,16 @@ def _continuation(row: drafts.Draft, way: Way) -> d.Continuation:
 
 
 def _last_run(spawn: gate.AgentSpawn, agent: gate.Agent | None, draft_id: str) -> Run | None:
-    """The last ended run of a parked agent; ``None`` for no agent or no readable run."""
+    """The last ended run of a parked agent; ``None`` for no agent or no run that has ended. A
+    run record that cannot be read is exit 12 ``lower_failed``, never "the agent never worked"."""
     if agent is None or agent.status != "parked":
         return None
     try:
         return session.show_last_run(spawn, agent.agent_id, draft_id=draft_id)
-    except LaunchError:
+    except session.NoEndedRun:
         return None  # a run that has not ended is neither adopted nor resumed
+    except LaunchError as err:
+        raise gate.AgentLookupError(err.message, draft_id=draft_id) from None
 
 
 def _finished_report(run: Run) -> bool:
@@ -182,22 +187,20 @@ def _no_agent_error(err: LaunchError) -> LaunchError:
 
 
 def _restore(
-    conn: Any, check: Any, before: drafts.Draft, run_token: str
+    conn: Any, check: Any, logger: log.LogWriter, before: drafts.Draft, run_token: str
 ) -> None:  # fmt: skip
-    """Undo what T3 changed for a run that never existed: a ``failed`` or ``abandoned`` draft
-    without an artifact goes back to its stored status and failure. A failure here never hides
-    the error being handled."""
-    if before.artifact is not None or before.status == "drafting":
-        return  # T3 left the status alone
-    abandoned = before.status == "abandoned"
+    """Undo what T3 changed for a run that never existed: the ``origin`` goes back, and a
+    ``failed`` or ``abandoned`` draft without an artifact goes back to its stored status and
+    failure (the reverse ``draft_state`` event is logged). A failure here never hides the error
+    being handled."""
     try:
-        transitions.apply(
-            conn, before.draft_id, "T6", check_lease=check,
-            failure=None if abandoned else before.failure, abandoned=abandoned,
-            run_token=run_token,
-        )  # fmt: skip
-    except (StateError, ValueError):
-        pass
+        back = transitions.undo_continue(
+            conn, before.draft_id, check_lease=check, before=before, run_token=run_token
+        )
+    except (CliError, StateError, ValueError):
+        return
+    if back:
+        d._log_state(logger, before.draft_id, "drafting", before.status, "draft_continue_restored")
 
 
 class _Defer:
@@ -258,16 +261,25 @@ class _Env:
     tty: Tty | None
 
 
-def _teardown_old(env: _Env, agent: gate.Agent) -> dict[str, str] | None:
-    """Tear the parked agent down (the lease is checked first). A failure is a warning."""
+def _teardown_old(env: _Env, agent: gate.Agent) -> None:
+    """Tear the parked agent down before T3 (the lease is checked first). The agent is looked up
+    again and must still be parked. A failed teardown refuses the call, nothing written: the row
+    would otherwise point at the old agent while a new session runs."""
+    draft_id = env.row.draft_id
+    fresh = gate.find_agent(env.row, env.spawn)
+    if fresh is None:
+        return  # gone meanwhile: nothing to tear down
+    if fresh.agent_id != agent.agent_id or fresh.status != "parked":
+        raise CliError("refused", "the draft is live", reason="live", draft_id=draft_id)
     env.check(env.conn)
     if outcomes.teardown(env.spawn, agent.agent_id, actor=env.prep.actor):
-        return None
-    return {
-        "code": "teardown_failed",
-        "message": f"agent-spawn teardown {agent.agent_id} failed; "
-        "run it again, or discard or prune the draft to retry",
-    }
+        return
+    raise CliError(
+        "lower_failed",
+        f"agent-spawn teardown {agent.agent_id} failed; the draft is unchanged: run "
+        f"`agent-spawn teardown {agent.agent_id}` and continue again",
+        details={"tool": "agent-spawn"}, draft_id=draft_id,
+    )  # fmt: skip
 
 
 def _try(env: _Env, way: Way, *, old: gate.Agent | None) -> _Tried:
@@ -276,7 +288,9 @@ def _try(env: _Env, way: Way, *, old: gate.Agent | None) -> _Tried:
     prep, row = env.prep, env.row
     token = d.new_hex()
     resume = way == "resume"
-    use = replace(prep, template=None) if resume else prep  # a resume passes no input
+    # a resume passes no input; a new session stages the template that applies
+    use = prep if resume else replace(prep, template=resolve.check_template(
+        prep.config, row.seed.type))  # fmt: skip
     extra: list[dict[str, str]] = []
     if not resume:
         skill = resolve.preflight_skill(prep.config.skill, resolve.plugin_dirs(prep.config))
@@ -297,16 +311,12 @@ def _try(env: _Env, way: Way, *, old: gate.Agent | None) -> _Tried:
             d._log(env.logger, "lower_call", tool="agent-spawn", call="kind_check",
                    exit_code=None, draft_id=row.draft_id,
                    duration_ms=int((time.monotonic() - started) * 1000))  # fmt: skip
-        pending = env.defer.ensure()
-        clear = True
         if not resume and old is not None:
-            warned = _teardown_old(env, old)
-            if warned is not None:
-                extra.append(warned)
-                clear = False  # the parked agent stays the one the row points at
+            _teardown_old(env, old)
+        pending = env.defer.ensure()
         transitions.apply(
             env.conn, row.draft_id, "T3", check_lease=env.check, run_token=token,
-            headless=prep.headless, clear_agent=(not resume) and clear,
+            headless=prep.headless, clear_agent=not resume,
         )  # fmt: skip
         if row.status not in ("drafting", "ready"):
             d._log_state(env.logger, row.draft_id, row.status, "drafting", "draft_continued")
@@ -339,12 +349,12 @@ def _call(
     except gate.AgentLookupError as err:  # the session ran; its run could not be found
         return LaunchError(err.code, err.message, no_run=False, details=err.details)
     except d.termios.error as err:  # the terminal snapshot failed: nothing was spawned
-        _restore(env.conn, env.check, before, token)
+        _restore(env.conn, env.check, env.logger, before, token)
         raise usage_error(
             "no_terminal", f"the terminal cannot be used for the session: {err}"
         ) from None
-    except (CliError, StateError, ValueError, SignalExit):  # refused before agent-spawn started
-        _restore(env.conn, env.check, before, token)
+    except (CliError, StateError, ValueError, OSError, SignalExit):  # nothing was spawned
+        _restore(env.conn, env.check, env.logger, before, token)
         raise
     finally:
         d._log(env.logger, "lower_call", tool="agent-spawn",
@@ -375,7 +385,7 @@ def _dry_run(ctx: Context, args: argparse.Namespace, spawn: gate.AgentSpawn,
         )  # fmt: skip
     row = entered.row
     doc = d._document(d._summary(row), None, d._merge(warnings), dry_run=True)
-    text = f"dry run: draft {row.draft_id} can be continued, nothing launched\n"
+    text = f"dry run: draft {row.draft_id} passed the gate, nothing launched\n"
     return Outcome(doc, text)
 
 
@@ -449,7 +459,7 @@ def _run(
                 way == "resume" and tried.refused_before_run and row.artifact is not None
             ):  # a failed resume falls back to the stored artifact, once
                 if tried.t3:
-                    _restore(conn, check, row, tried.token)
+                    _restore(conn, check, logger, row, tried.token)
                 tried = _try(env, "new", old=old)
             result, staged, kind_warnings, token, t3, extra = (
                 tried.result, tried.staged, tried.kind_warnings, tried.token, tried.t3,
@@ -472,13 +482,22 @@ def _run(
         )  # fmt: skip
         if settled.outcome.action == "pre_run":
             if t3:
-                _restore(conn, check, row, token)
+                _restore(conn, check, logger, row, token)
             final = _pre_run_error(settled, row.draft_id)
             defer.close()
         else:
             after = settled.applied.draft if settled.applied is not None else None
             notice = d._record(
-                ctx, run_prep, auditor, logger, trace, row.draft_id, result, settled, after
+                ctx,
+                run_prep,
+                auditor,
+                logger,
+                trace,
+                row.draft_id,
+                result,
+                settled,
+                after,
+                prior="ready" if row.status == "ready" else "drafting",
             )
             defer.close()
             final = d._finish(
@@ -524,6 +543,11 @@ def _pre_run_error(settled: outcomes.Settled, draft_id: str) -> CliError:
     """The error of a continuation that ended before any run: the draft is as it was."""
     err = settled.outcome.error()
     assert err is not None
-    return CliError(
-        err.code, err.message, reason=err.reason, details=err.details, draft_id=draft_id
-    )
+    message = err.message
+    agent_id = settled.outcome.agent_id
+    if "teardown_failed" in settled.warnings and agent_id is not None:
+        message = (
+            f"{message}; agent-spawn teardown {agent_id} failed: run "
+            f"`agent-spawn teardown {agent_id}` to retry"
+        )
+    return CliError(err.code, message, reason=err.reason, details=err.details, draft_id=draft_id)

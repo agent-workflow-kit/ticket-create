@@ -57,6 +57,7 @@ __all__ = [
     "AgentReport",
     "Launch",
     "LaunchError",
+    "NoEndedRun",
     "Launched",
     "KindCheck",
     "ReportArtifact",
@@ -490,6 +491,11 @@ class LaunchError(CliError):
         super().__init__(code, message, reason=reason, details=details)
         self.no_run = no_run
         self.agent_id = agent_id
+
+
+class NoEndedRun(LaunchError):
+    """``agent-spawn show`` lists no run, or only one that has not ended (an unreadable run is a
+    plain :class:`LaunchError`)."""
 
 
 @dataclass(frozen=True)
@@ -1092,7 +1098,7 @@ def show_last_run(
     assert doc is not None
     runs = doc.get("runs")
     if not isinstance(runs, list) or not runs:
-        raise LaunchError(
+        raise NoEndedRun(
             "lower_failed",
             "agent-spawn show lists no run for the agent",
             no_run=False,
@@ -1100,6 +1106,14 @@ def show_last_run(
             details={"tool": "agent-spawn"},
         )
     last: object = runs[-1]  # pyright: ignore[reportUnknownVariableType]
+    if isinstance(last, dict) and last.get("outcome") is None:  # pyright: ignore[reportUnknownMemberType]
+        raise NoEndedRun(
+            "lower_failed",
+            "the last run of the agent has not ended",
+            no_run=False,
+            agent_id=agent_id,
+            details={"tool": "agent-spawn"},
+        )
     outcome = last.get("outcome") if isinstance(last, dict) else None  # pyright: ignore[reportUnknownMemberType]
     run = _run(outcome, last.get("first_working_at") if isinstance(last, dict) else None)  # pyright: ignore[reportUnknownMemberType]
     mode = last.get("mode") if isinstance(last, dict) else None  # pyright: ignore[reportUnknownMemberType]

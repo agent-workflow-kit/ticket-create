@@ -739,10 +739,11 @@ def _launch(
 def _record(
     ctx: Context, prep: Prepared, auditor: audit.AuditWriter, logger: log.LogWriter,
     trace: _Trace, draft_id: str, result: Launched | LaunchError,
-    settled: outcomes.Settled, row: drafts.Draft | None,
+    settled: outcomes.Settled, row: drafts.Draft | None, prior: str = "drafting",
 ) -> str:  # fmt: skip
     """The audit record and the ``draft_state`` event of a stored outcome (nothing for a refused
-    launch whose row is gone: no draft exists to record)."""
+    launch whose row is gone: no draft exists to record). ``prior`` is the status the run began
+    from (``ready`` for a continued ready draft)."""
     out = settled.outcome
     if row is not None and row.artifact is not None:
         trace.artifact_sha256 = row.artifact.sha256
@@ -758,7 +759,7 @@ def _record(
     else:
         verdict, code = "failed", out.error_code
     if row is not None:
-        _log_state(logger, draft_id, "drafting", row.status, out.error_code or "done")
+        _log_state(logger, draft_id, prior, row.status, out.error_code or "done")
     return _audit(auditor, ctx, prep, draft_id, agent_id, verdict, code)
 
 
