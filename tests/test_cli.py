@@ -185,7 +185,9 @@ def test_invalid_arguments_exit_2(run: Run, argv: tuple[str, ...]) -> None:
         ("draft", "--ticket-label", "", "--ticket-label", "x"),
     ],
 )
-def test_valid_arguments_reach_the_handler(run: Run, argv: tuple[str, ...]) -> None:
+def test_valid_arguments_reach_the_handler(
+    run: Run, argv: tuple[str, ...], stub_draft: None
+) -> None:
     code, _, err = run(*argv)
     assert code == 1 and "not implemented" in err
 
@@ -232,7 +234,7 @@ def test_valid_list_and_discard_arguments_reach_their_handlers(run: Run) -> None
 # --- global flags --------------------------------------------------------------
 
 
-def test_global_flags_work_before_and_after_the_command(run: Run) -> None:
+def test_global_flags_work_before_and_after_the_command(run: Run, stub_draft: None) -> None:
     for argv in (("--json", "draft"), ("draft", "--json")):
         code, out, _ = run(*argv)
         assert code == 1
@@ -268,6 +270,22 @@ def test_more_than_sixteen_decision_ids_is_refused(run: Run) -> None:
         argv += ["--decision-id", f"d{i}"]
     code, out, _ = run(*argv, "list", "--json")
     assert code == 2 and err_of(out)["reason"] == "invalid_argument"
+
+
+@pytest.fixture
+def stub_draft(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``draft`` as a command whose handler is not written: these tests are about the CLI shell
+    (argument checks, ``--result-file``, the error output), not about the Draft order, which
+    ``tests/test_draft.py`` covers."""
+    from dataclasses import replace
+
+    from ticket_create import commands
+
+    table = tuple(
+        replace(c, run=commands.not_implemented("draft")) if c.name == "draft" else c
+        for c in commands.COMMANDS
+    )
+    monkeypatch.setattr("ticket_create.cli.COMMANDS", table)
 
 
 def _spy_table(monkeypatch: pytest.MonkeyPatch, name: str) -> list[Any]:
@@ -370,7 +388,7 @@ def test_invalid_config_human_output_goes_to_stderr(run: Run, tmp_path: Path) ->
 
 
 def test_config_flag_disables_the_drop_ins(
-    run: Run, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    run: Run, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stub_draft: None
 ) -> None:
     xdg = tmp_path / "xdg"
     (xdg / "ticket-create" / "config.d").mkdir(parents=True)
@@ -436,7 +454,7 @@ def test_show_field_cannot_be_combined_with_json(run: Run) -> None:
     assert run("show", ID_A, "--field", "title")[0] == 10  # parsed; no such draft
 
 
-def test_draft_stdin_idea_needs_headless(run: Run) -> None:
+def test_draft_stdin_idea_needs_headless(run: Run, stub_draft: None) -> None:
     code, out, _ = run("draft", "--idea-file", "-", "--json")
     assert code == 2 and err_of(out)["reason"] == "stdin_conflict"
     assert run("draft", "--idea-file", "-", "--mode", "headless")[0] == 1
@@ -461,13 +479,14 @@ def test_draft_idea_and_idea_file_conflict(run: Run) -> None:
 def test_draft_continue_refuses_seed_and_fixed_fields(run: Run, extra: tuple[str, ...]) -> None:
     code, out, _ = run("draft", "--continue", ID_A, *extra, "--json")
     assert code == 2 and err_of(out)["reason"] == "invalid_combination"
-    assert run("draft", "--continue", ID_A, "--mode", "headless")[0] == 1
+    code, out, _ = run("draft", "--continue", ID_A, "--mode", "headless", "--json")
+    assert code == 1 and "not implemented yet" in err_of(out)["message"]
 
 
 # --- the unfinished handlers and unexpected errors -----------------------------
 
 
-def test_unfinished_command_is_exit_1_internal(run: Run) -> None:
+def test_unfinished_command_is_exit_1_internal(run: Run, stub_draft: None) -> None:
     code, out, _ = run("draft", "--json")
     body = err_of(out)
     assert code == 1 and body["code"] == "internal" and body["reason"] is None
@@ -554,7 +573,9 @@ def test_result_file_holds_the_error_envelope_with_mode_0600(run: Run, tmp_path:
     assert sorted(p.name for p in tmp_path.iterdir() if p.name != "home") == ["r.json"]
 
 
-def test_result_file_is_written_without_json_too(run: Run, tmp_path: Path) -> None:
+def test_result_file_is_written_without_json_too(
+    run: Run, tmp_path: Path, stub_draft: None
+) -> None:
     target = tmp_path / "r.json"
     code, out, _ = run("draft", "--result-file", str(target))
     assert code == 1 and out == ""
@@ -571,7 +592,9 @@ def test_result_file_holds_the_success_result(
     assert json.loads(target.read_text()) == {"ok": True}
 
 
-def test_result_file_failure_is_a_warning_and_keeps_the_exit_code(run: Run, tmp_path: Path) -> None:
+def test_result_file_failure_is_a_warning_and_keeps_the_exit_code(
+    run: Run, tmp_path: Path, stub_draft: None
+) -> None:
     target = tmp_path / "no-such-dir" / "r.json"
     code, out, err = run("draft", "--result-file", str(target), "--json")
     assert code == 1  # the handler's own exit code, not changed by the write failure
@@ -587,7 +610,9 @@ def test_result_file_failure_on_success_keeps_exit_0(
     assert code == 0 and "warning" in err
 
 
-def test_result_file_never_follows_a_planted_temp_symlink(run: Run, tmp_path: Path) -> None:
+def test_result_file_never_follows_a_planted_temp_symlink(
+    run: Run, tmp_path: Path, stub_draft: None
+) -> None:
     victim = tmp_path / "victim"
     victim.write_text("keep")
     target = tmp_path / "r.json"
@@ -597,7 +622,9 @@ def test_result_file_never_follows_a_planted_temp_symlink(run: Run, tmp_path: Pa
     assert not target.is_symlink()
 
 
-def test_result_file_is_a_directory_is_a_warning(run: Run, tmp_path: Path) -> None:
+def test_result_file_is_a_directory_is_a_warning(
+    run: Run, tmp_path: Path, stub_draft: None
+) -> None:
     target = tmp_path / "d"
     target.mkdir()
     code, _, err = run("draft", "--result-file", str(target), "--json")
@@ -683,7 +710,9 @@ def test_output_failure_keeps_a_success_exit_code(monkeypatch: pytest.MonkeyPatc
     assert main(["list"], human_present=lambda: True) == 0
 
 
-def test_output_failure_keeps_an_error_exit_code(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_output_failure_keeps_an_error_exit_code(
+    monkeypatch: pytest.MonkeyPatch, stub_draft: None
+) -> None:
     monkeypatch.setattr("sys.stdout", _BrokenOut())
     monkeypatch.setattr("sys.stderr", _BrokenOut())
     assert main(["draft", "--json"], human_present=lambda: True) == 1
@@ -771,7 +800,9 @@ def test_create_with_auto_actor_and_no_human_is_needs_human(run: Run) -> None:
     assert code == 13 and err_of(out)["code"] == "needs_human"
 
 
-def test_draft_idea_file_other_than_stdin_is_not_a_stdin_conflict(run: Run) -> None:
+def test_draft_idea_file_other_than_stdin_is_not_a_stdin_conflict(
+    run: Run, stub_draft: None
+) -> None:
     assert run("draft", "--idea-file", "notes.txt")[0] == 1
 
 
@@ -793,7 +824,7 @@ def test_list_default_limit_is_100(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_result_file_temp_symlink_is_never_followed(
-    run: Run, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    run: Run, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stub_draft: None
 ) -> None:
     monkeypatch.setattr("ticket_create.result_file.secrets.token_hex", lambda n: "f" * 16)
     victim = tmp_path / "victim"
@@ -804,7 +835,7 @@ def test_result_file_temp_symlink_is_never_followed(
     assert "warning" in err and not (tmp_path / "r.json").exists()
 
 
-def test_result_file_with_a_very_long_basename(run: Run, tmp_path: Path) -> None:
+def test_result_file_with_a_very_long_basename(run: Run, tmp_path: Path, stub_draft: None) -> None:
     target = tmp_path / ("n" * 250)
     run("draft", "--result-file", str(target), "--json")
     assert err_of(target.read_text())["code"] == "internal"

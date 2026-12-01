@@ -347,8 +347,8 @@ def main(
         return _report_success(command.run(ctx, args), ctx, result_file)
     except CliError as err:
         return _report_error(err, ctx, ctx.json if ctx else wants_json, result_file)
-    except SignalExit as exit_:  # Ctrl-C at a prompt, SIGHUP, SIGTERM: nothing was written
-        return exit_.code
+    except SignalExit as sig:  # Ctrl-C at a prompt, SIGHUP, SIGTERM: nothing is printed
+        return sig.code  # 130, 129 or 143 after the command's own cleanup
     except KeyboardInterrupt:
         return EXIT_SIGINT  # TODO(#36): signal handling and the exit-code rule of create
     except Exception as exc:
