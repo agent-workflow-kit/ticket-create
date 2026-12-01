@@ -431,7 +431,7 @@ def mode_rv_viewer() -> None:
 
     tty = open_tty()
     attrs = termios.tcgetattr(tty.fd)
-    attrs[3] &= ~termios.ECHO  # a state the viewer changes and must put back
+    attrs[3] &= ~(termios.ECHO | termios.ECHOCTL)  # a state the viewer changes and must put back
     termios.tcsetattr(tty.fd, termios.TCSANOW, attrs)
     snapshot = termios.tcgetattr(tty.fd)
     items = [Item(label, text) for label, text in spec["items"]]

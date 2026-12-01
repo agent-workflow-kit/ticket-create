@@ -128,14 +128,17 @@ def _cooked(tty: Tty, *, flush: bool) -> None:
     """Canonical mode with echo and signals; ``flush`` drops input typed ahead."""
     attrs = termios.tcgetattr(tty.fd)
     attrs[0] |= termios.ICRNL
-    attrs[3] |= termios.ICANON | termios.ECHO | termios.ISIG | termios.ECHOE
+    attrs[3] |= termios.ICANON | termios.ECHO | termios.ISIG | termios.ECHOE | termios.ECHOCTL
     termios.tcsetattr(tty.fd, termios.TCSAFLUSH if flush else termios.TCSADRAIN, attrs)
 
 
-def _read_key(tty: Tty, *, flush: bool) -> Literal["enter", "quit", "eof"]:
-    """One line: empty is Enter, any other complete line stops, anything else is end of input."""
-    if flush:
-        termios.tcflush(tty.fd, termios.TCIFLUSH)
+def _read_key(tty: Tty) -> Literal["enter", "quit", "eof"]:
+    """One line: an empty line (just Enter) pages, any other complete line stops, else end of input.
+
+    A line holding spaces or tabs is not empty: it stops. Typed-ahead input is dropped by the
+    caller before the page is drawn (never here, after the draw: a key typed once the page is on
+    the screen must be kept).
+    """
     try:
         data = os.read(tty.fd, 4096)
     except KeyboardInterrupt:
@@ -144,7 +147,7 @@ def _read_key(tty: Tty, *, flush: bool) -> Literal["enter", "quit", "eof"]:
         return "eof"
     if not data.endswith(b"\n"):
         return "eof"
-    if data[:-1].rstrip(b"\r").strip(b" \t") == b"":
+    if data in (b"\n", b"\r\n"):
         return "enter"
     return "quit"
 
@@ -156,9 +159,12 @@ def _refuse(tty: Tty, rows: int, cols: int) -> None:
     out = [_HOME_CLEAR, _AUTOWRAP_OFF, clip(f"terminal too small: {need} {what} needed", width)]
     if rows >= 2:
         out.append("\r\n" + clip("Enter returns: ", width))
-    _cooked(tty, flush=False)
-    tty.write("".join(out))
-    _read_key(tty, flush=False)
+    try:
+        _cooked(tty, flush=False)
+        tty.write("".join(out))
+        _read_key(tty)
+    except (OSError, termios.error):  # a hung-up terminal: nothing to wait for
+        pass
 
 
 def _view(tty: Tty, item: Item, rows: int, cols: int, heading: str) -> ViewResult:
@@ -168,7 +174,10 @@ def _view(tty: Tty, item: Item, rows: int, cols: int, heading: str) -> ViewResul
         return ViewResult(digest, False, "too_small")
     pages = view_pages(item, rows, cols)
     width = cols - 1
-    _cooked(tty, flush=True)
+    try:
+        _cooked(tty, flush=True)  # drops what was typed before page 1
+    except (OSError, termios.error):
+        return ViewResult(digest, False, "eof")
     for number, page in enumerate(pages, 1):
         if window_size(tty) != (rows, cols):
             return ViewResult(digest, False, "resized")
@@ -178,10 +187,12 @@ def _view(tty: Tty, item: Item, rows: int, cols: int, heading: str) -> ViewResul
         screen = _HOME_CLEAR + _AUTOWRAP_OFF + head + "\r\n"
         screen += "".join(row + "\r\n" for row in page) + clip(ask, width)
         try:
+            if number > 1:  # the keys typed ahead of this page go before it is drawn, not after
+                termios.tcflush(tty.fd, termios.TCIFLUSH)
             tty.write(screen)
-        except OSError:
+        except (OSError, termios.error):
             return ViewResult(digest, False, "eof")
-        key = _read_key(tty, flush=True)
+        key = _read_key(tty)
         if key == "enter" and not last:
             continue
         if key == "enter":
