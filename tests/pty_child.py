@@ -7,6 +7,7 @@ was started on, and prints a line a test can wait for. It never writes outside i
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import select
 import signal
@@ -205,6 +206,37 @@ def mode_discard() -> None:
     sys.exit(code)
 
 
+def mode_slow_teardown() -> None:
+    """``discard`` or ``prune`` (the rest of argv) against a fake agent-spawn whose teardown never
+    ends: it prints ``teardown-started`` and waits, so a test can signal this exact process."""
+    import time
+
+    from ticket_create import gate, gateway, manage
+    from ticket_create.cli import main
+
+    agent = {
+        "agent_id": "ag-abcdefgh",
+        "status": "parked",
+        "kind": "draft-ticket",
+        "labels": [],
+        "csession_id": "cs-abcdefgh",
+    }
+
+    def run(argv: list[str], **_kw: object) -> gateway.GatewayResult:
+        if argv[1] == "show":
+            return gateway.GatewayResult(tuple(argv), 0, json.dumps({"agent": agent}), "")
+        if argv[1] == "teardown":
+            out("teardown-started\n")
+            time.sleep(60)
+        return gateway.GatewayResult(tuple(argv), 0, '{"agents": []}', "")
+
+    spawn = gate.AgentSpawn(env={}, program="agent-spawn", run=run)
+    manage.make_spawn = lambda _ctx: spawn  # type: ignore[assignment]
+    code = main(sys.argv[2:])
+    out(f"exit={code}\n")
+    sys.exit(code)
+
+
 def mode_tc_session() -> None:
     from ticket_create.terminal import SignalExit, open_tty, terminal_session
 
@@ -388,6 +420,7 @@ MODES = {
     "tc-open": mode_tc_open,
     "tc-prompt": mode_tc_prompt,
     "discard": mode_discard,
+    "slow-teardown": mode_slow_teardown,
     "tc-session": mode_tc_session,
     "tc-edit": mode_tc_edit,
     "editor": mode_editor,

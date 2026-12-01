@@ -298,7 +298,7 @@ def test_explicit_actor_wins(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
 def test_success_prints_the_result_or_the_text(run: Run, monkeypatch: pytest.MonkeyPatch) -> None:
     _spy_table(monkeypatch, "list")
     assert run("list") == (0, "done\n", "")
-    assert run("list", "--quiet") == (0, "", "")
+    assert run("list", "--quiet") == (0, "done\n", "")  # --quiet hides only stderr warnings
     code, out, err = run("list", "--json")
     assert (code, json.loads(out), err) == (0, {"ok": True}, "")
 

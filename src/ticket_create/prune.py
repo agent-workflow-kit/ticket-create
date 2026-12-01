@@ -27,7 +27,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
-from . import gate, log, manage, transitions
+from . import gate, lease, log, manage, terminal, transitions
 from .errors import CliError
 from .gate import AgentLookupError
 from .runtime import Context, Outcome
@@ -95,6 +95,8 @@ def _prune_draft(
         return _result("draft", draft_id, "would_delete")
     try:
         agent = gate.find_agent(entered.row, spawn)
+        if agent is not None and agent.live:
+            return _result("draft", draft_id, "skipped", "live")  # went live after the gate
         failed = False
         if agent is not None and agent.status != "torn_down":
             failed = not manage.teardown(spawn, agent.agent_id, draft_id, writer)
@@ -117,8 +119,10 @@ def _prune_draft(
         return _result("draft", draft_id, "skipped", exc.reason)
     except (transitions.LostRace, transitions.NoSuchDraft):
         return None
-    except StateError:
-        return _result("draft", draft_id, "skipped", "locked")
+    except StateError as exc:
+        if isinstance(exc, lease.LeaseError) or exc.code == "unavailable":
+            return _result("draft", draft_id, "skipped", "locked")  # contention, not a fault
+        raise
     finally:
         manage.release(entered, conn)
     if applied.refusal == "teardown_failed":
@@ -202,23 +206,27 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
             rows = store.conn.execute(
                 "SELECT draft_id, status, updated_at FROM drafts ORDER BY updated_at, draft_id"
             ).fetchall()
-            for draft_id, status, updated_at in rows:
-                if not updated_at < cutoffs[_class(status)]:
-                    continue
-                got = _prune_draft(
-                    store,
-                    draft_id,
-                    cutoffs,
-                    dry_run=args.dry_run,
-                    spawn=spawn,
-                    ctx=ctx,
-                    writer=writer,
-                )
-                if got is not None:
-                    results.append(got)
-            results.extend(_sweep(store.paths.root, dry_run=args.dry_run))
-            counts = {r: sum(1 for x in results if x["result"] == r) for r in _KINDS}
-            manage.log_command(writer, "prune", 0, started, counts)
+            try:
+                with terminal.raise_on_signals():
+                    for draft_id, status, updated_at in rows:
+                        if not updated_at < cutoffs[_class(status)]:
+                            continue
+                        got = _prune_draft(
+                            store,
+                            draft_id,
+                            cutoffs,
+                            dry_run=args.dry_run,
+                            spawn=spawn,
+                            ctx=ctx,
+                            writer=writer,
+                        )
+                        if got is not None:
+                            results.append(got)
+                    results.extend(_sweep(store.paths.root, dry_run=args.dry_run))
+            except terminal.SignalExit as sig:  # the lease is released; log what was done so far
+                manage.log_command(writer, "prune", sig.code, started, _counts(results))
+                raise
+            manage.log_command(writer, "prune", 0, started, _counts(results))
     except StateError as exc:
         raise manage.cli_error(exc) from None
     return Outcome(
@@ -228,3 +236,7 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
 
 
 _KINDS: Final = ("deleted", "would_delete", "skipped")
+
+
+def _counts(results: list[Result]) -> dict[str, int]:
+    return {r: sum(1 for x in results if x["result"] == r) for r in _KINDS}

@@ -100,7 +100,9 @@ class World:
         self.held.append(got)
         return got
 
-    def show_agent(self, status: str, draft_id: str, *, agent_id: str = AGENT) -> None:
+    def show_agent(
+        self, status: str, draft_id: str, *, agent_id: str = AGENT, times: int | None = None
+    ) -> None:
         doc = {
             "agent": mkagent(status, draft=draft_id, agent_id=agent_id),
             "runs": [],
@@ -115,7 +117,7 @@ class World:
             match=["show", agent_id],
             stdout_json=doc,
             schema="agent-spawn/cli/show.json",
-            times=None,
+            times=times,
         )
 
     def listing(self, agents: list[dict[str, Any]]) -> None:

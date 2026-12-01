@@ -61,6 +61,8 @@ class Command:
     # Turns the exit-2 error of a config that does not load into the error that carries the
     # command's own result document (validate prints its document whatever the exit code).
     on_config_error: Callable[[argparse.Namespace, CliError], CliError] | None = None
+    # True when a flag may sit between the values of a repeated positional (``discard A --yes B``).
+    intermixed: bool = False
 
 
 def not_implemented(name: str) -> Handler:
@@ -257,7 +259,14 @@ COMMANDS: tuple[Command, ...] = (
     ),
     Command("list", "list drafts", _add_list, run=manage.run_list),
     Command("show", "show one draft", _add_show, run=manage.run_show, check=_check_show),
-    Command("discard", "delete drafts", _add_discard, run=manage.run_discard, check=_check_discard),
+    Command(
+        "discard",
+        "delete drafts",
+        _add_discard,
+        run=manage.run_discard,
+        check=_check_discard,
+        intermixed=True,
+    ),
     Command("prune", "delete expired drafts", _add_prune, run=prune.run),
     Command(
         "validate",

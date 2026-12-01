@@ -284,3 +284,48 @@ def test_text_output_and_log_event_have_counts_and_no_text(world: World) -> None
     assert code == 0 and did(1) in text
     log_text = (world.store.paths.root / "log.jsonl").read_text()
     assert "Secret title text" not in log_text and '"command":"prune"' in log_text.replace(" ", "")
+
+
+# --- review round 1 ------------------------------------------------------------------------
+
+
+def test_an_agent_that_turned_live_after_the_gate_is_skipped_and_not_torn_down(
+    world: World,
+) -> None:
+    d = world.draft(1, "failed", updated=ago(40), agent_id=AGENT)
+    world.show_agent("parked", d, times=2)  # the gate's two lookups
+    world.show_agent("live", d)  # the lookup under the lease
+    world.sc.add("agent-spawn", match=["teardown"], times=None)
+    code, doc, _ = prune_run(world)
+    assert code == 0 and results(doc) == [(d, "skipped", "live")]
+    assert not any(c[0] == "teardown" for c in world.spawn_calls())
+    assert world.ids() == [d]
+    assert world.store.conn.execute("SELECT count(*) FROM lease").fetchone() == (0,)
+
+
+def test_a_lost_lease_is_skipped_as_locked(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ticket_create import lease
+
+    d = world.draft(1, "failed", updated=ago(40))
+    world.listing([])
+
+    def lost(*a: Any, **k: Any) -> Any:
+        raise lease.LeaseLost("taken over")
+
+    monkeypatch.setattr(prune.transitions, "apply", lost)
+    assert results(prune_run(world)[1]) == [(d, "skipped", "locked")]
+
+
+def test_other_state_errors_are_not_mapped_to_locked(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ticket_create.state import StateError
+
+    world.draft(1, "failed", updated=ago(40))
+    world.listing([])
+
+    def broken(*a: Any, **k: Any) -> Any:
+        raise StateError("internal", 1, "disk problem")
+
+    monkeypatch.setattr(prune.transitions, "apply", broken)
+    assert world.run("prune")[0] == 1

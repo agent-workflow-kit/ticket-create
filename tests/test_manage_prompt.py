@@ -6,13 +6,16 @@ The command runs in a child on a real pseudo-terminal (``tests/pty_child.py``, m
 
 from __future__ import annotations
 
+import signal
 import sys
 from collections.abc import Callable
 from pathlib import Path
 
-from ticket_create import gateway
+import pytest
 
-from .manage_support import World
+from ticket_create import gateway, log
+
+from .manage_support import AGENT, World
 from .pty_session import PtySession, base_env
 
 CHILD = str(Path(__file__).parent / "pty_child.py")
@@ -99,3 +102,37 @@ def test_without_a_terminal_it_exits_13(tmp_path: Path, world: World) -> None:
     )
     assert result.returncode == 13
     assert world.ids() == [draft]
+
+
+# --- a signal during the deletions --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("sig", "code"), [(signal.SIGTERM, 143), (signal.SIGHUP, 129), (signal.SIGINT, 130)]
+)
+def test_discard_signalled_during_a_teardown_releases_the_lease_and_logs(
+    pty: Pty, world: World, sig: signal.Signals, code: int
+) -> None:
+    draft = world.draft(1, "failed", agent_id=AGENT)
+    s = pty([sys.executable, "-I", CHILD, "slow-teardown", "discard", draft, "--yes"])
+    s.wait_for("teardown-started")
+    s.send_signal(sig)
+    assert s.wait_exit() == code
+    assert world.ids() == [draft]
+    assert world.store.conn.execute("SELECT count(*) FROM lease").fetchone() == (0,)
+    events = [e for e in log.read(world.store.paths.root).records if e["event"] == "command"]
+    assert [(e["command"], e["exit_code"]) for e in events] == [("discard", code)]
+
+
+def test_prune_signalled_during_a_teardown_releases_the_lease_and_logs(
+    pty: Pty, world: World
+) -> None:
+    draft = world.draft(1, "failed", agent_id=AGENT, updated="2020-01-01T00:00:00.000000Z")
+    s = pty([sys.executable, "-I", CHILD, "slow-teardown", "prune"])
+    s.wait_for("teardown-started")
+    s.send_signal(signal.SIGTERM)
+    assert s.wait_exit() == 143
+    assert world.ids() == [draft]
+    assert world.store.conn.execute("SELECT count(*) FROM lease").fetchone() == (0,)
+    events = [e for e in log.read(world.store.paths.root).records if e["event"] == "command"]
+    assert [(e["command"], e["exit_code"]) for e in events] == [("prune", 143)]

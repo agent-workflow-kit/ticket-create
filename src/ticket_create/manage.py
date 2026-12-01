@@ -323,32 +323,37 @@ def _discard_one(
         if err.code == "refused" and err.reason == "live":
             return _item(draft_id, "refused", "live", "none", None)
         raise
+    state, failed, csession = "none", False, None
     try:
         agent = gate.find_agent(entered.row, spawn)
+        if agent is not None and agent.live:
+            return _item(draft_id, "refused", "live", "none", None)  # went live after the gate
         csession = agent.csession_id if agent is not None else None
-        state, failed = "none", False
         if agent is not None and agent.status != "torn_down":
             failed = not teardown(spawn, agent.agent_id, draft_id, writer)
             state = "teardown_failed" if failed else "torn_down"
-        transitions.apply(
-            conn,
-            draft_id,
-            "T18",
-            check_lease=entered.check_lease,
-            expect_status=entered.row.status,
-            live=False,
-            teardown_failed=failed,
-        )
+        try:
+            transitions.apply(
+                conn,
+                draft_id,
+                "T18",
+                check_lease=entered.check_lease,
+                expect_status=entered.row.status,
+                live=False,
+                teardown_failed=failed,
+            )
+        except StateError:
+            if state != "torn_down":
+                raise
+            failed = True  # the agent is gone but the row stays: report the item, never lose it
     finally:
         release(entered, conn)
     return _item(draft_id, "teardown_failed" if failed else "discarded", None, state, csession)
 
 
 def _question(statuses: list[str]) -> str:
-    text = f"Discard {len(statuses)} draft(s)? [y/N] "
-    if "unknown" in statuses:
-        text = f"{text.rstrip()} (a ticket may exist for an unknown draft) "
-    return text
+    note = " (a ticket may exist for an unknown draft)" if "unknown" in statuses else ""
+    return f"Discard {len(statuses)} draft(s)?{note} [y/N] "
 
 
 def _with_items(err: CliError, items: list[Item]) -> CliError:
@@ -379,23 +384,26 @@ def run_discard(ctx: Context, args: argparse.Namespace) -> Outcome:
                 if row is None:
                     raise not_found(draft_id)
                 statuses.append(row.status)
-            if not args.yes:
-                if not ctx.human_present():
-                    raise CliError("needs_human", "discard needs a human at a terminal or --yes")
-                if not ask(_question(statuses)):
-                    raise CliError("refused", "discard was declined", reason="declined")
+            if not args.yes and not ask(_question(statuses)):  # commands._check_discard: a human
+                raise CliError("refused", "discard was declined", reason="declined")
             writer = log.open_log(store.paths.root)
             error: CliError | None = None
             try:
-                for draft_id in ids:
-                    items.append(_discard_one(store, draft_id, spawn, ctx, writer))
+                with terminal.raise_on_signals():
+                    for draft_id in ids:
+                        items.append(_discard_one(store, draft_id, spawn, ctx, writer))
             except StateError as exc:
                 error = cli_error(exc)
             except CliError as err:
                 error = err
+            except terminal.SignalExit as sig:  # the lease is released; log what was done so far
+                counts = {r: sum(1 for i in items if i["result"] == r) for r in _RESULTS}
+                log_command(writer, "discard", sig.code, started, counts)
+                raise
             counts = {r: sum(1 for i in items if i["result"] == r) for r in _RESULTS}
-            if error is None:
-                error = _outcome_error(items)
+            refused = _outcome_error(items)
+            if error is None or (refused is not None and refused.code == "refused"):
+                error = refused  # a refused item wins whatever else happened
             log_command(
                 writer,
                 "discard",

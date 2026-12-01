@@ -7,7 +7,7 @@
 
 Stdout and stderr: with ``--json`` stdout holds exactly one JSON document (the result
 object, or the error envelope on failure) and stderr only warnings. Without it, a
-result's text goes to stdout (unless ``--quiet``) and an error to stderr.
+result's text goes to stdout and an error to stderr; ``--quiet`` hides only stderr warnings.
 """
 
 from __future__ import annotations
@@ -47,8 +47,23 @@ EXIT_SIGINT = 130
 class _Parser(argparse.ArgumentParser):
     """A parser whose errors raise exit 2 ``invalid_argument`` instead of exiting itself."""
 
+    # A command whose positionals take several values (``discard A --yes B``) sets this.
+    intermixed = False
+    _intermixing = False
+
     def error(self, message: str) -> NoReturn:
         raise invalid_argument(message)
+
+    def parse_known_args(  # type: ignore[override]
+        self, args: Sequence[str] | None = None, namespace: argparse.Namespace | None = None
+    ) -> tuple[argparse.Namespace | None, list[str]]:
+        if not self.intermixed or self._intermixing:
+            return super().parse_known_args(args, namespace)
+        self._intermixing = True  # parse_known_intermixed_args calls back into this method
+        try:
+            return self.parse_known_intermixed_args(args, namespace)
+        finally:
+            self._intermixing = False
 
 
 def _add_globals(parser: argparse.ArgumentParser, prefix: str) -> None:
@@ -91,6 +106,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", metavar="<command>", parser_class=_Parser)
     for command in COMMANDS:
         child = sub.add_parser(command.name, help=command.help, allow_abbrev=False)
+        child.intermixed = command.intermixed  # type: ignore[attr-defined]
         _add_globals(child, "sub_")
         command.add_arguments(child)
     return parser
@@ -268,7 +284,7 @@ def _report_success(outcome: Outcome, ctx: Context, result_file: str | None) -> 
         write_result_file(result_file, result)
     if ctx.json:
         _emit(sys.stdout, text)
-    elif outcome.text and not ctx.quiet:
+    elif outcome.text:  # data, not a warning: --quiet hides only stderr warnings
         _emit(sys.stdout, sanitize(outcome.text))
     return 0
 

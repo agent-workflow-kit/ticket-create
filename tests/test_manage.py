@@ -512,3 +512,112 @@ def test_make_spawn_runs_agent_spawn_with_the_short_environment() -> None:
     spawn = make_spawn(SimpleNamespace(env=env))  # type: ignore[arg-type]
     assert spawn.program == "agent-spawn"
     assert spawn.env == {"PATH": "/x", "HOME": "/h", "XDG_STATE_HOME": "/s"}
+
+
+# --- review round 1 ------------------------------------------------------------------------
+
+
+def test_discard_never_tears_down_an_agent_that_turned_live_after_the_gate(world: World) -> None:
+    d = world.draft(1, "failed", agent_id=AGENT)
+    world.show_agent("parked", d, times=2)  # the gate's two lookups
+    world.show_agent("live", d)  # the lookup under the lease
+    world.sc.add("agent-spawn", match=["teardown"], times=None)
+    code, doc, _ = world.run("discard", d, "--yes", schema="cli/discard.json")
+    assert code == 20 and doc["results"][0]["result"] == "refused"
+    assert doc["results"][0]["reason"] == "live"
+    assert not any(c[0] == "teardown" for c in world.spawn_calls())
+    assert world.ids() == [d]
+    assert world.store.conn.execute("SELECT count(*) FROM lease").fetchone() == (0,)
+
+
+def test_discard_refused_wins_over_a_later_lookup_failure(world: World) -> None:
+    held = world.draft(1)
+    bad = world.draft(2, "failed", agent_id=AGENT)
+    world.hold(held)
+    world.sc.add("agent-spawn", match=["show"], exit=1, times=None)
+    code, doc, _ = world.run("discard", held, bad, "--yes", schema="cli/discard.json")
+    assert code == 20 and doc["error"]["code"] == "refused"
+    assert [(r["draft_id"], r["result"]) for r in doc["results"]] == [(held, "refused")]
+    assert world.ids() == [held, bad]
+
+
+def test_discard_reports_an_item_whose_row_could_not_be_deleted_after_the_teardown(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ticket_create import transitions
+
+    d = world.draft(1, "failed", agent_id=AGENT)
+    world.show_agent("parked", d)
+    world.sc.add("agent-spawn", match=["teardown", AGENT], stdout="{}")
+
+    def lost(*a: object, **k: object) -> None:
+        raise transitions.LostRace("the row changed")
+
+    monkeypatch.setattr(transitions, "apply", lost)
+    code, doc, _ = world.run("discard", d, "--yes", schema="cli/discard.json")
+    assert code == 12
+    assert doc["results"] == [
+        {
+            "draft_id": d,
+            "result": "teardown_failed",
+            "reason": None,
+            "agent": "torn_down",
+            "csession_id": CSESSION,
+        }
+    ]
+    assert world.ids() == [d]
+    assert world.store.conn.execute("SELECT count(*) FROM lease").fetchone() == (0,)
+
+
+def test_discard_question_puts_the_unknown_note_before_the_choice(world: World) -> None:
+    d = world.draft(1, "unknown")
+    world.listing([])
+    world.answers = [True]
+    world.run("discard", d, human=True)
+    note = "(a ticket may exist for an unknown draft)"
+    assert world.questions == [f"Discard 1 draft(s)? {note} [y/N] "]
+
+
+def test_discard_options_may_sit_between_the_references(world: World) -> None:
+    a, b = world.draft(1), world.draft(2)
+    world.listing([])
+    code, doc, _ = world.run("discard", a, "--yes", b, schema="cli/discard.json")
+    assert code == 0 and [r["draft_id"] for r in doc["results"]] == [a, b]
+    assert world.ids() == []
+
+
+def test_quiet_does_not_hide_show_field_or_list(world: World) -> None:
+    world.listing([])
+    d = world.draft(1, "ready", title="Visible title")
+    code, text, _ = world.run("show", d, "--field", "title", "--quiet")
+    assert (code, text) == (0, "Visible title\n")
+    code, text, _ = world.run("list", "--quiet")
+    assert code == 0 and "Visible title" in text
+
+
+def test_list_ties_on_created_at_are_broken_by_draft_id_descending(world: World) -> None:
+    world.listing([])
+    for n in (1, 3, 2):
+        world.draft(n, "ready", created=T.format(1))
+    _, doc, _ = world.run("list", schema="cli/list.json")
+    assert [d["draft_id"] for d in doc["drafts"]] == [did(3), did(2), did(1)]
+
+
+def test_commands_resolve_make_spawn_through_the_module_at_call_time(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ticket_create import manage
+
+    seen: list[object] = []
+
+    def recording(ctx: object) -> object:
+        seen.append(ctx)
+        return world.spawn
+
+    monkeypatch.setattr(manage, "make_spawn", recording)
+    d = world.draft(1, "ready")
+    world.listing([])
+    for argv in (("list",), ("show", d), ("prune",), ("discard", d, "--yes")):
+        before = len(seen)
+        world.run(*argv)
+        assert len(seen) == before + 1, argv
