@@ -62,6 +62,7 @@ __all__ = [
     "ReportArtifact",
     "Run",
     "build_argv",
+    "default_actor",
     "kind_check",
     "launch",
     "result_path",
@@ -139,6 +140,7 @@ class Launch:
     caller_cwd: Path | None = None
     model: str | None = None
     timeout_s: float | None = None
+    decision_ids: tuple[str, ...] = ()
 
     @classmethod
     def from_config(
@@ -152,6 +154,7 @@ class Launch:
         repo: str | None = None,
         actor: str | None = None,
         caller_cwd: Path | None = None,
+        decision_ids: Sequence[str] = (),
     ) -> Launch:
         """The launch the effective ``config`` describes.
 
@@ -167,11 +170,7 @@ class Launch:
                 details={"config_key": "permission_profile"},
             )
         if actor is None:
-            actor = (
-                f"human:{normalize_actor_name(config.me_name)}"
-                if mode == "interactive"
-                else "auto:ticket-create"
-            )
+            actor = default_actor(config, mode)
         return cls(
             draft_id=draft_id,
             mode=mode,
@@ -189,7 +188,16 @@ class Launch:
             caller_cwd=caller_cwd,
             model=config.model,
             timeout_s=config.timeout_s,
+            decision_ids=tuple(decision_ids),
         )
+
+
+def default_actor(config: Config, mode: str) -> str:
+    """The actor of a launch without ``--actor``: ``human:<user>`` interactive, else
+    ``auto:ticket-create``."""
+    if mode == "interactive":
+        return f"human:{normalize_actor_name(config.me_name)}"
+    return "auto:ticket-create"
 
 
 def _config_error(key: str, why: str) -> CliError:
@@ -302,6 +310,12 @@ def build_argv(
         labels.append(f"repo={launch.repo}")
     for label in labels:
         argv += ["--label", label]
+    if len(launch.decision_ids) > grammars.MAX_DECISION_IDS:
+        raise ValueError("too many decision ids")
+    for decision in launch.decision_ids:
+        if not isinstance(decision, str) or not re.fullmatch(grammars.DECISION_ID, decision):
+            raise ValueError("a decision id is not valid")
+        argv += ["--decision-id", decision]
     if not re.fullmatch(grammars.ACTOR, launch.actor):
         raise ValueError("the actor is not valid")
     argv += ["--actor", launch.actor]
@@ -736,6 +750,7 @@ def launch(
     paths: StatePaths,
     *,
     tty: Tty | None = None,
+    before_spawn: Callable[[], None] | None = None,
     start: Callable[..., Any] = gateway.start_interactive,
     grace: float = FORWARD_GRACE,
 ) -> Launched:
@@ -747,6 +762,10 @@ def launch(
     with ``--wait`` through the gateway under a bound (the configured ``timeout`` plus a grace
     period), with the same signal handling. The exit code of agent-spawn is read as the run's
     outcome code; see :class:`LaunchError` for what the caller does with a failure.
+
+    ``before_spawn`` runs immediately before agent-spawn is started, after the terminal snapshot
+    and the result file; whatever it raises ends the launch with nothing spawned. (The caller
+    uses it to honor a signal it remembered while this function prepared.)
     """
     interactive = launch.mode == "interactive"
     if interactive and tty is None:
@@ -759,12 +778,16 @@ def launch(
             assert tty is not None
             bound = None if launch.timeout_s is None else launch.timeout_s + WAIT_GRACE
             with terminal_session(tty):
+                if before_spawn is not None:
+                    before_spawn()
                 code, forwarded = _run_interactive(
                     argv, spawn, launch, tty, bound, start=start, grace=grace
                 )
             timed_out = code is None
         else:
             bound = (launch.timeout_s or HEADLESS_DEFAULT_BOUND) + WAIT_GRACE
+            if before_spawn is not None:
+                before_spawn()
             done = spawn.run(
                 argv,
                 env=spawn.env,

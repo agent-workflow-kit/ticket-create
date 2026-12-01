@@ -437,6 +437,34 @@ def test_fractional_timeouts_use_milliseconds() -> None:
     assert argv[argv.index("--timeout") + 1] == "1500ms"
 
 
+def test_decision_ids_are_forwarded_in_order_before_the_actor() -> None:
+    argv = session.build_argv(
+        make_launch(decision_ids=("dec-1", "ns:two")), result_file=Path("/r/f")
+    )
+    tail = argv[argv.index("--decision-id") :]
+    assert tail[:4] == ["--decision-id", "dec-1", "--decision-id", "ns:two"]
+    assert tail[4] == "--actor"
+    plain = session.build_argv(make_launch(), result_file=Path("/r/f"))
+    assert "--decision-id" not in plain
+
+
+@pytest.mark.parametrize("bad", ["", "-x\n", "a b", "x" * 129, "ok\n"])
+def test_a_decision_id_that_fails_its_grammar_is_refused(bad: str) -> None:
+    with pytest.raises(ValueError):
+        session.build_argv(make_launch(decision_ids=(bad,)), result_file=Path("/r/f"))
+
+
+def test_more_decision_ids_than_the_limit_are_refused() -> None:
+    ids = tuple(f"d{i}" for i in range(17))
+    with pytest.raises(ValueError):
+        session.build_argv(make_launch(decision_ids=ids), result_file=Path("/r/f"))
+
+
+def test_the_kind_check_argv_carries_the_decision_ids_too() -> None:
+    argv = session.build_argv(make_launch(decision_ids=("d1",)), dry_run=True)
+    assert argv[argv.index("--decision-id") + 1] == "d1"
+
+
 def test_hostile_text_cannot_be_an_argument_value_by_construction() -> None:
     """The only free text of a launch is a path or a name that passed a grammar."""
     argv = session.build_argv(make_launch(), result_file=Path("/r/f"))
@@ -897,8 +925,8 @@ def test_a_directory_put_in_the_placeholders_place_is_removed(paths: state.State
     assert not os.path.lexists(path)
 
 
-def test_launch_has_no_decision_ids_and_the_flag_is_never_passed() -> None:
-    assert "decision_ids" not in {f.name for f in fields(Launch)}
+def test_launch_passes_the_decision_flag_only_when_ids_were_given() -> None:
+    assert "decision_ids" in {f.name for f in fields(Launch)}
     argv = session.build_argv(make_launch(), result_file=Path("/r/f"))
     assert "--decision-id" not in argv
 

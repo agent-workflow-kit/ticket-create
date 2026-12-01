@@ -1,0 +1,36 @@
+{
+  "draft": {
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "status": "ready",
+    "origin": "headless",
+    "site": "main",
+    "project": "DEMO",
+    "type": "Task",
+    "created_key": null,
+    "created_url": null,
+    "attempts": []
+  },
+  "session": {
+    "agent_id": "ag-abcdefgh",
+    "phase": "session",
+    "outcome": "done",
+    "end_reason": "normal",
+    "first_working_at": "2026-11-03T10:00:00Z"
+  },
+  "dry_run": false,
+  "plan": null,
+  "warnings": [
+    {
+      "code": "duplicate_candidates",
+      "message": "DEMO-1: Seeded backlog task (Backlog)"
+    },
+    {
+      "code": "duplicate_candidates",
+      "message": "DEMO-2: Seeded task in progress (In Progress)"
+    },
+    {
+      "code": "duplicate_candidates",
+      "message": "DEMO-3: Seeded finished bug (Done)"
+    }
+  ]
+}

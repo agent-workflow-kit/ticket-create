@@ -28,6 +28,7 @@ from tests import golden
 from tests.create_support import Env, plan_doc
 from tests.manage_support import GOLDEN_CASES
 from tests.records_support import FIXED_NOW
+from tests.test_draft import DRAFT_CASES
 from tests.test_siblings import install_fakes, versions
 from tests.test_validate import FULL_DENY, GOOD, Setup, profile
 from ticket_create import audit, log
@@ -673,6 +674,7 @@ def expected_goldens() -> set[str]:
     return (
         {f"cli/error/{case}.json" for case in (*ERRORS, *ARGV_CASES)}
         | {f"cli/validate/{case}.json" for case in VALIDATE}
+        | {f"cli/draft/{case}.json" for case in DRAFT_CASES}
         | {f"cli/create/{case}.json" for case in CREATE}
         | {f"hooks/{hook}/{case}.json" for hook, case in HOOKS}
         | {"cli/export/audit.json", "cli/export/log.json"}

@@ -26,7 +26,7 @@ import argparse
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from . import create, export, grammars, manage, prune, validate
+from . import create, draft, export, grammars, manage, prune, validate
 from .errors import CliError, usage_error
 from .runtime import Context, Outcome
 
@@ -237,14 +237,13 @@ def _check_export(ctx: Context, args: argparse.Namespace) -> None:
         raise usage_error("missing_option", "export needs exactly one of --audit and --log")
 
 
-# TODO(#27): draft.
 # Each issue swaps its ``run`` and keeps the rest of its row.
 COMMANDS: tuple[Command, ...] = (
     Command(
         "draft",
         "draft a ticket with a Claude session",
         _add_draft,
-        run=not_implemented("draft"),
+        run=draft.run,
         check=_check_draft,
         config_flags=_draft_config_flags,
         result_file=True,
