@@ -1,11 +1,11 @@
 """The ``create`` review loop on a pseudo-terminal (issue #35; Create order, steps 3 to 5).
 
 Each test runs the real command (``python -m ticket_create create ...``) in a child on a pseudo-
-terminal against the fake ``ticketctl``. The write is not part of this issue: a ``y`` that the
-screen accepts ends the call with exit 1 and the message "cannot write a ticket yet", and no call
-with ``--yes`` is ever made; that exit is how these tests see "approved". Every exit is checked
-for the same hygiene: the lease is released, the work directory is gone and the terminal modes the
-screen turned off are back on.
+terminal against the fake ``ticketctl``. A ``y`` that the screen accepts goes on to the write
+(issue #37, ``tests/test_create_write.py``): these tests script ``create --yes`` and see
+"approved" as exit 0 and a write call; every other answer makes no write call. Every exit is
+checked for the same hygiene: the lease is released, the work directory is gone and the terminal
+modes the screen turned off are back on.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from types import SimpleNamespace
 import pytest
 
 from ticket_create import drafts
-from ticket_create.create import NOT_IMPLEMENTED, Review
+from ticket_create.create import Review
 from ticket_create.drafts import DraftWarning
 from ticket_create.screen_state import ScreenState
 from ticket_create.state import open_store
@@ -51,12 +51,13 @@ def start(
     return pty(argv, rows=rows, cols=cols, env=env.env, timeout=SESSION_TIMEOUT)
 
 
-def clean(env: Env, s: PtySession) -> None:
-    """Hygiene of every exit: no lease, no work directory, no write call, terminal restored."""
+def clean(env: Env, s: PtySession, *, wrote: bool = False) -> None:
+    """Hygiene of every exit: no lease, no work directory, terminal restored, and no write call
+    unless the human approved (``wrote``: exactly one)."""
     with open_store(env.env) as store:
         assert store.conn.execute("SELECT count(*) FROM lease").fetchone()[0] == 0
     assert list((env.state_home / "ticket-create" / "tmp").iterdir()) == []
-    assert all("--yes" not in call for call in env.calls())
+    assert len([call for call in env.calls() if "--yes" in call]) == (1 if wrote else 0)
     assert s.emulator.autowrap and not s.emulator.bracketed_paste and s.emulator.cursor_visible
 
 
@@ -138,18 +139,17 @@ def test_the_ready_screen_shows_the_items_the_facts_and_the_closed_prompt(
 
 
 @pytest.mark.parametrize("typed", ["y", "yes", "Y", "YES", "  yes  "])
-def test_yes_is_approved_and_the_write_is_not_part_of_this_issue(
-    pty: Pty, tmp_path: Path, typed: str
-) -> None:
+def test_yes_is_approved_and_writes_once(pty: Pty, tmp_path: Path, typed: str) -> None:
     env = Env(tmp_path)
     env.seed()
     env.plan()
+    env.write_ok()
     s = ready_screen(pty, env)
     s.line(typed)
-    assert s.wait_exit() == 1
-    assert NOT_IMPLEMENTED in s.screen
-    clean(env, s)
-    assert env.row().status == "ready" and env.row().attempts == ()
+    assert s.wait_exit() == 0
+    assert "DEMO-4" in s.screen
+    clean(env, s, wrote=True)
+    assert env.row().status == "created" and len(env.row().attempts) == 1
 
 
 @pytest.mark.parametrize("typed", ["n", "N", "", "q", "x", "edit", "yy", "accept", "v", "ｙ", "y;"])
@@ -284,11 +284,12 @@ def test_an_override_given_by_an_approved_call_is_saved_too(pty: Pty, tmp_path: 
     env = Env(tmp_path)
     env.seed()
     env.plan()
+    env.write_ok()
     s = ready_screen(pty, env, "--type", "Bug")
     s.line("y")
-    assert s.wait_exit() == 1
+    assert s.wait_exit() == 0
     assert env.row().type == "Bug" and env.row().overrides == ("type",)
-    clean(env, s)
+    clean(env, s, wrote=True)
 
 
 def test_a_scope_override_after_an_attempt_exits_20_before_the_screen(
@@ -339,6 +340,7 @@ def long_env(tmp_path: Path) -> Env:
     env = Env(tmp_path)
     env.seed(body_md=LONG_BODY, notes="\n".join(f"note {i}" for i in range(30)))
     env.plan(plan_doc(description=LONG_BODY), times=None)
+    env.write_ok()
     return env
 
 
@@ -362,9 +364,9 @@ def test_v_shows_every_cut_item_and_y_is_offered_after_the_last_page(
     s.wait_for("cut item 1 of 2, page 1 of")
     page_through(s)  # every cut item was shown: the normal prompt
     s.line("y")
-    assert s.wait_exit() == 1
-    assert NOT_IMPLEMENTED in s.screen
-    clean(env, s)
+    assert s.wait_exit() == 0
+    assert "DEMO-4" in s.screen
+    clean(env, s, wrote=True)
 
 
 def test_q_in_the_viewer_before_the_last_page_leaves_the_item_unseen(
@@ -633,13 +635,14 @@ def test_the_edit_of_a_ready_draft_then_yes_is_approved(pty: Pty, tmp_path: Path
     env.seed()
     env.plan(plan_doc(sha256=HASH1))
     env.plan(plan_doc(description="New body", sha256=HASH2))
+    env.write_ok()
     s = ready_screen(pty, env)
     s.line("e")
     drawn(s, f"plan: {HASH2}")
     s.line("y")
-    assert s.wait_exit() == 1
-    assert NOT_IMPLEMENTED in s.screen
-    clean(env, s)
+    assert s.wait_exit() == 0
+    assert "DEMO-4" in s.screen
+    clean(env, s, wrote=True)
 
 
 def test_a_flag_override_and_an_edit_in_one_call_are_listed_in_order(

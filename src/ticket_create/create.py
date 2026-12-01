@@ -693,7 +693,6 @@ _FAILED_CODES = {  # the fixed ``code`` of the audit outcome record of a definit
     "internal": "internal",
     "tool_missing": "tool_missing",
 }
-_SAME_AS_PLAN = ("title", "body_md", "type", "parent", "assignee", "ticket_labels", "fields")
 
 
 class _Escalated(Exception):
@@ -796,9 +795,14 @@ def _plan_inputs(
 def _check_plan_still_holds(row: Draft, planned: Planned, again: bool, approved: Approved) -> None:
     """The stored draft is the one that was planned (the files were made from it): else exit 1
     before anything is written."""
-    if row.generation + (1 if again else 0) != planned.generation or any(
-        getattr(row, name) != getattr(planned.draft, name)
-        for name in ("site", "project", *_SAME_AS_PLAN)
+    stored, wanted = row, planned.draft
+    if (
+        row.generation + (1 if again else 0) != planned.generation
+        or (stored.site, stored.project) != (wanted.site, wanted.project)
+        or (stored.title, stored.body_md, stored.type)
+        != (wanted.title, wanted.body_md, wanted.type)
+        or (stored.parent, stored.assignee) != (wanted.parent, wanted.assignee)
+        or (stored.ticket_labels, stored.fields) != (wanted.ticket_labels, wanted.fields)
     ):
         raise CliError("internal", "the draft changed after the plan was made; nothing was sent")
     if row.status not in ("ready", "unknown", "created", "sprint_failed"):

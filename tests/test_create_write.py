@@ -13,7 +13,6 @@ import json
 import os
 import signal
 import sys
-import threading
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -204,6 +203,18 @@ def test_created_json_and_golden(env: Env) -> None:
     assert doc["ticket"] == {"key": KEY, "url": URL, "reused": False}
     assert doc["dry_run"] is False and doc["sprint_step"] == "none"
     golden.assert_golden("cli", "create", "write-created", doc)
+
+
+def test_outcome_unknown_json_golden(env: Env) -> None:
+    answer_fail(env, 12, "timeout", outcome_unknown=True)
+    code, out, _ = go(env, "--json")
+    assert code == 12 and out.isascii()
+    doc = json.loads(out)
+    stamp = "2026-01-02T03:04:05.123456Z"
+    for a in [*doc["draft"]["attempts"], doc["attempt"], doc["error"]["details"]["attempt"]]:
+        a.update(attempt_id="A" * 22, started_at=stamp)
+    assert doc["error"]["code"] == "outcome_unknown" and doc["ticket"] is None
+    golden.assert_golden("cli", "create", "write-outcome-unknown", doc)
 
 
 def test_the_post_create_attempt_facts_are_set(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -427,7 +438,7 @@ def test_a_signal_remembered_before_a_refused_t10_is_raised_by_end_write(
 
     def sig_then_refuse(conn: Any, draft_id: str, tid: str, **kw: Any) -> Any:
         if tid == "T10":
-            os.kill(os.getpid(), signal.SIGTERM)  # deferred: remembered, not raised
+            signal.raise_signal(signal.SIGTERM)  # deferred: remembered, not raised
             raise lease.LeaseLost("gone")
         return real(conn, draft_id, tid, **kw)
 
@@ -461,36 +472,47 @@ def test_a_lost_lease_after_the_call_reports_the_key_and_keeps_the_audit(
     assert attempts(env) == [("unknown", 0)]  # the transaction did not commit
 
 
-def test_a_signal_during_the_call_never_changes_a_landed_write(env: Env) -> None:
-    env.scenario.add(
-        "ticketctl",
-        match=["create", "--yes"],
-        stdout_json=OK,
-        schema=CREATE_SCHEMA,
-        delay=0.6,
-    )
-    timer = threading.Timer(0.25, os.kill, args=(os.getpid(), signal.SIGINT))
-    timer.start()
-    try:
-        code, out, _ = go(env)
-    finally:
-        timer.cancel()
-        timer.join(5)
+def signal_during_the_call(monkeypatch: pytest.MonkeyPatch, signum: int) -> None:
+    """The signal arrives after the write call was marked sent, while ticketctl runs."""
+    real = tc.Client.create_write
+
+    def write(self: tc.Client, *args: Any, **kw: Any) -> tc.CreateWrite:
+        signal.raise_signal(signum)  # remembered, not raised: the signals are deferred
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(tc.Client, "create_write", write)
+
+
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGHUP, signal.SIGTERM])
+def test_a_signal_during_the_call_never_changes_a_landed_write(
+    env: Env, monkeypatch: pytest.MonkeyPatch, signum: int
+) -> None:
+    answer_ok(env)
+    signal_during_the_call(monkeypatch, signum)
+    code, out, _ = go(env)
     assert code == 0 and KEY in out
     assert env.row().status == "created" and attempts(env) == [("created", 0)]
     assert_clean(env)
 
 
-def test_a_signal_during_an_unknown_answer_is_still_outcome_unknown(env: Env) -> None:
-    env.scenario.add("ticketctl", match=["create", "--yes"], stdout="{", exit=1, delay=0.6)
-    timer = threading.Timer(0.25, os.kill, args=(os.getpid(), signal.SIGHUP))
-    timer.start()
-    try:
-        code, _, _ = go(env)
-    finally:
-        timer.cancel()
-        timer.join(5)
+def test_a_signal_during_an_unknown_answer_is_still_outcome_unknown(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env.scenario.add("ticketctl", match=["create", "--yes"], stdout="{", exit=1)
+    signal_during_the_call(monkeypatch, signal.SIGHUP)
+    code, _, _ = go(env)
     assert code == 12 and attempts(env) == [("unknown", 0)]
+
+
+def test_a_signal_during_a_definite_failure_is_raised_once_nothing_was_written(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    answer_fail(env, 12, "rejected")
+    signal_during_the_call(monkeypatch, signal.SIGTERM)
+    code, _, _ = go(env)
+    assert code == 143 and attempts(env) == [("failed", 0)]  # end_write raised the signal
+    assert audit_records(env)[-1]["result"]["outcome"] == "failed"
+    assert_clean(env)
 
 
 def test_the_write_budget_does_not_outlive_the_lease(
