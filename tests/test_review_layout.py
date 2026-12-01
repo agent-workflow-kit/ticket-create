@@ -133,6 +133,12 @@ def test_clip_into_less_room_than_the_marker_cuts_the_marker(cells: int) -> None
     assert cell_width(out) <= cells
 
 
+@pytest.mark.parametrize("cells", [0, 1, 2, 3, 4, 7])
+def test_clip_cuts_a_wide_custom_marker_by_cells(cells: int) -> None:
+    out = clip("a" * 50, cells, marker="éééé")
+    assert cell_width(out) <= cells
+
+
 def test_clip_does_not_choke_on_a_megabyte() -> None:
     start = time.monotonic()
     out = clip("中" * 500_000, 79)
@@ -296,11 +302,48 @@ def test_the_allocator_hands_out_spare_rows_one_at_a_time_in_item_order() -> Non
     assert [len(p.rows) for p in layout.items] == [4, 3, 3]
 
 
+def test_one_spare_row_goes_to_the_first_open_item_whatever_the_heights() -> None:
+    items = [Item("a", "x\n" * 10), Item("b", "y\n" * 30), Item("c", "z\n" * 5)]
+    # B = 10 - 1 - 1 - 1 = 7; floors 2+2+2 = 6; exactly one spare row
+    layout = allocate_rows(items, 10, 80, fact_rows=1, prompt_rows=1)
+    assert [len(p.rows) for p in layout.items] == [3, 2, 2]
+
+
+def test_the_round_robin_continues_across_passes_in_item_order() -> None:
+    items = [Item("a", "x\n" * 10), Item("b", "y\n" * 3), Item("c", "z\n" * 10)]
+    # folds of 11, 3 and 11 rows (the label shares the first row); B = 12 - 3 = 9; floors 6; spare 3
+    layout = allocate_rows(items, 12, 80, fact_rows=1, prompt_rows=1)
+    assert [len(p.rows) for p in layout.items] == [3, 3, 3]
+    # spare 4: pass one gives a, b, c a row each (b is now full); pass two gives the last one to a
+    layout = allocate_rows(items, 13, 80, fact_rows=1, prompt_rows=1)
+    assert [len(p.rows) for p in layout.items] == [4, 3, 3]
+    # spare 2 of three open items: the first two, never the last two
+    layout = allocate_rows(items, 11, 80, fact_rows=1, prompt_rows=1)
+    assert [len(p.rows) for p in layout.items] == [3, 3, 2]
+
+
 def test_a_short_item_stops_taking_rows_and_the_spare_goes_on() -> None:
     items = [Item("a", "short"), Item("b", "y\n" * 30)]
     layout = allocate_rows(items, 20, 80, fact_rows=1, prompt_rows=1)
     assert len(layout.items[0].rows) == 1
     assert len(layout.items[1].rows) == 17 - 1
+
+
+def test_a_base_character_keeps_its_combining_marks_on_one_row() -> None:
+    marks = "́" * 8
+    item = Item("d", "a" * 33 + "b" + marks)
+    layout = allocate_rows([item], 24, 40, fact_rows=3, prompt_rows=1)
+    rows = layout.items[0].rows
+    assert all(not r[len(GUTTER) :].startswith("́") for r in rows)
+    assert any(r.endswith("b" + marks) for r in rows)
+    assert all(cell_width(r) <= 40 for r in rows)
+
+
+def test_a_mark_cluster_wider_than_the_row_is_still_broken_by_cells() -> None:
+    rows = fold("b" + "́" * 8, 4)
+    assert len(rows) > 1
+    assert all(cell_width(r) <= cell_width(GUTTER) + 4 for r in rows)
+    assert "".join(r[len(GUTTER) :] for r in rows) == "b" + "́" * 8
 
 
 def test_a_cut_item_always_ends_with_the_marker_row() -> None:

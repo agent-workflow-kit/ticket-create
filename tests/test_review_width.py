@@ -1,9 +1,13 @@
 """The width rule against a terminal model, and the layout drawn on a pseudo-terminal (issue #31).
 
 The emulator advances every code point by ``tests.terminal.cell_width`` (0 for a control
-character, 1 for printable ASCII, 2 for everything else) and an independent Unicode-database
-reference gives what a real terminal does at most; ``review.cell_width`` must never be smaller
-than either, and equal to the emulator for every code point the sanitizer leaves alone.
+character, 1 for printable ASCII, 2 for everything else); ``review.cell_width`` must never be
+smaller than that, and equal to it for every code point the sanitizer leaves alone. The real
+guarantee is that no terminal assigns more than 2 cells to one code point, and that the sanitizer
+replaces the characters that can combine into longer clusters (ZWJ, variation selectors, tags,
+bidi controls, C0 and C1 controls, line separators). The Unicode-database reference sweep checks
+that nothing kept is zero-width-or-control-like and that no printable ASCII is wider than 1; it
+returns at most 2 by construction, so it cannot detect a code point a terminal renders wider.
 """
 
 from __future__ import annotations
@@ -32,7 +36,12 @@ def child(mode: str, *args: str) -> list[str]:
 
 
 def reference_advance(char: str) -> int:
-    """What a real terminal advances at most for ``char``, from the Unicode database."""
+    """An advance of 0, 1 or 2 for ``char`` from the Unicode database.
+
+    It is at most 2 by construction, so comparing it with the counted width cannot detect a code
+    point that a terminal renders wider than 2; it only flags kept zero-width or control-like
+    characters and printable ASCII wider than 1.
+    """
     if unicodedata.category(char) in ("Mn", "Me", "Cf", "Cc", "Zl", "Zp"):
         return 0
     return 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
@@ -156,7 +165,7 @@ def test_the_allocator_at_24_rows_with_20_fields_refuses_with_the_rows_needed(
     assert GUTTER not in s.screen
 
 
-def test_20_fields_fit_at_24_rows_when_each_is_a_row_and_the_last_row_is_a_fact_row(
+def test_14_one_row_fields_are_drawn_and_the_last_row_before_the_prompt_is_a_fact_row(
     pty: Pty, tmp_path: Path
 ) -> None:
     items = [(f"f{i}", "x") for i in range(14)]

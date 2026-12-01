@@ -18,6 +18,7 @@ the string it is given.
 from __future__ import annotations
 
 import hashlib
+import unicodedata
 from dataclasses import dataclass
 
 from .sanitize import CUT_MARKER, sanitize
@@ -41,7 +42,8 @@ def cell_width(text: str) -> int:
     The rule is literal: a control character counts 2 here, although a terminal advances 0
     for it. That is the safe side (never smaller than the real advance), and the sanitizer
     leaves none of them in text that reaches a row (``fold`` turns tab and newline into a
-    space and a row break before measuring).
+    space and a row break before measuring). It assumes sanitized text: ``fold``, ``clip`` and
+    ``allocate_rows`` sanitize first.
     """
     if text.isascii() and text.isprintable():
         return len(text)
@@ -66,6 +68,16 @@ def _single_line(text: str) -> str:
     return text.replace("\t", " ").replace("\n", " ")
 
 
+def _head(text: str, cells: int) -> str:
+    """The longest prefix of ``text`` of at most ``cells`` cells (by accumulated width)."""
+    used = 0
+    for i, ch in enumerate(text):
+        used += 1 if 0x20 <= ord(ch) <= 0x7E else 2
+        if used > cells:
+            return text[:i]
+    return text
+
+
 def clip(text: str, cells: int, marker: str = CUT_MARKER) -> str:
     """``text`` cut to at most ``cells`` cells; a cut text ends with ``marker``.
 
@@ -76,7 +88,8 @@ def clip(text: str, cells: int, marker: str = CUT_MARKER) -> str:
     clean = _single_line(sanitize(text))
     if cell_width(clean) <= cells:
         return clean
-    marker = marker[: max(cells, 0)] if cell_width(marker) > cells else marker
+    if cell_width(marker) > cells:
+        marker = _head(marker, cells)
     room = cells - cell_width(marker)
     used = 0
     count = 0
@@ -95,8 +108,18 @@ class _Row:
     consumed: int  # source characters this row accounts for (a final newline included)
 
 
+def _is_mark(ch: str) -> bool:
+    """True for a combining mark, the characters the sanitizer keeps and counts as marks."""
+    return unicodedata.category(ch) in ("Mn", "Mc", "Me")
+
+
 def _wrap(line: str, width: int) -> list[str]:
-    """One line (no newline, no tab) as pieces of at most ``width`` cells, at least one."""
+    """One line (no newline, no tab) as pieces of at most ``width`` cells, at least one.
+
+    Assumes sanitized text (a run of combining marks is at most ``COMBINING_RUN_CAP`` long). A
+    base character keeps its combining marks on one row: the break moves back before the base.
+    A cluster wider than ``width`` is broken by cells, so the width bound and termination hold.
+    """
     if cell_width(line) <= width:
         return [line]
     if line.isascii():
@@ -107,15 +130,27 @@ def _wrap(line: str, width: int) -> list[str]:
     for i, ch in enumerate(line):
         w = 1 if 0x20 <= ord(ch) <= 0x7E else 2
         if used + w > width:
-            pieces.append(line[start:i])
-            start = i
-            used = 0
+            cut = i
+            if _is_mark(ch):
+                base = i
+                while base > start and _is_mark(line[base]):
+                    base -= 1
+                if base > start:
+                    cut = base
+            pieces.append(line[start:cut])
+            start = cut
+            used = cell_width(line[cut:i])
+            if used + w > width:  # the cluster itself is wider than a row: break by cells
+                pieces.append(line[start:i])
+                start = i
+                used = 0
         used += w
     pieces.append(line[start:])
     return pieces
 
 
 def _fold_rows(clean: str, width: int) -> list[_Row]:
+    """The rows of already sanitized text (callers sanitize first); ``width`` is at least 2."""
     if width < 2:
         raise ValueError("fold width must hold one 2-cell code point")
     lines = clean.replace("\t", " ").split("\n")
@@ -135,7 +170,9 @@ def fold(text: str, width: int, gutter: str = GUTTER) -> list[str]:
     """``text`` sanitized and folded into rows of at most ``width`` cells behind ``gutter``.
 
     A tab is one space, a newline starts a row, a code point is never split, and empty text is
-    one row. A final newline does not add an empty row.
+    one row. A final newline does not add an empty row. Callers guarantee ``width >= 2`` (a wide
+    code point must fit; ``allocate_rows`` does so through ``MIN_COLS``): a smaller width raises
+    ``ValueError``.
     """
     return [gutter + r.text for r in _fold_rows(sanitize(text), width)]
 
