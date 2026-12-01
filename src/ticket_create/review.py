@@ -380,7 +380,10 @@ def build_items(
 
 @dataclass(frozen=True)
 class FactValues:
-    """The values of the facts block. Optional rows are left out when their value is empty."""
+    """The values of the facts block. Optional rows are left out when their value is empty.
+
+    ``origin`` is not optional: its row is always shown, as given.
+    """
 
     site: str
     project: str
@@ -392,7 +395,7 @@ class FactValues:
     fields: int
     sprint_id: int | None
     sprint_board: str | None
-    origin: str | None
+    origin: str
     overridden: Sequence[str]
     warnings: Sequence[tuple[str, int]]
     plan: str
@@ -402,8 +405,10 @@ class FactValues:
 
 
 def _title_row(title: str, width: int) -> str:
-    # Sanitize the whole title once. Each remaining character takes at least one cell and an
-    # escape only adds more, so a row never shows more than ``width`` of them: refit on that head.
+    # Sanitize the whole title, not a raw prefix: sanitize can shorten text (runs of combining
+    # marks), so a raw prefix could cut the wrong text. Each remaining character takes at least
+    # one cell and an escape only adds more, so a row never shows more than ``width`` of them:
+    # refit on that head.
     raw = _single_line(sanitize(title))[: max(width, 0)]
     prefix = 'title: "'
     suffix = f'" ({len(title)} chars)'
@@ -434,8 +439,7 @@ def build_facts(v: FactValues, cols: int) -> list[str]:
     if v.sprint_id is not None:
         board = f" board {_quoted(v.sprint_board)}" if v.sprint_board is not None else ""
         rows.append(f"sprint: id {v.sprint_id}{board}")
-    if v.origin:
-        rows.append(f"origin: {v.origin}")
+    rows.append(f"origin: {v.origin}")
     if v.overridden:
         rows.append("overridden: " + ", ".join(v.overridden))
     if v.warnings:
@@ -504,7 +508,9 @@ def render_screen(
     fact_rows = [clip(f, cols - 1) for f in facts]
 
     def closed(cut: int) -> str:  # what terminal.prompt will write: sanitized, plus one space
-        return sanitize(prompt_for(cut)) + " "
+        # one line: a newline or tab would move the cursor past what prompt_rows counted, and
+        # sanitizing again in terminal.prompt then changes nothing (measured == written)
+        return _single_line(sanitize(prompt_for(cut))) + " "
 
     reserved = max(prompt_rows(closed(0), cols), prompt_rows(closed(len(items)), cols))
     layout = allocate_rows(list(items), rows, cols, fact_rows=len(fact_rows), prompt_rows=reserved)

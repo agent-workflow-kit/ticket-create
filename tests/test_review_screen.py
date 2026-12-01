@@ -28,27 +28,30 @@ from ticket_create.review import (
     render_screen,
     suggested_value,
 )
+from ticket_create.sanitize import sanitize
+from ticket_create.screen_state import derive_screen, prompt_line
+from ticket_create.ticketctl_client import CreatePlan
 
 from .pty_session import PtySession
 from .terminal import Emulator
+from .test_screen_state import already as ss_already
+from .test_screen_state import blocked as ss_blocked
+from .test_screen_state import draft as ss_draft
+from .test_screen_state import ready as ss_ready
 
 CHILD = str(Path(__file__).parent / "pty_child.py")
 Pty = Callable[..., PtySession]
 
 ROOT = Path(__file__).parent.parent
 
-# todo(#35): build prompt_for from the closed prompt table in screen_state; these copies are the
-# renderer's test fixtures and test_the_closed_prompt_lines_are_the_interface_table guards drift.
-READY = "Create this ticket? [y/N]"
-CUT = "{k} item(s) are cut. v shows them in full, e edits, anything else cancels:"
-BLOCKED = "Cannot create (see above). e edits the title and body; anything else stops:"
-EXISTS_KEY = (
-    "A ticket for this draft already exists (KEY-1). Edits to title, type, body, parent, labels, "
-    "assignee and fields are not applied to it. Type accept to record it, anything else cancels:"
-)
-EXISTS_NOKEY = (
-    "A ticket for this draft already exists but its key is not known. Anything else than e cancels:"
-)
+# The closed lines come from screen_state.prompt_line; the escalation and sprint lines belong to
+# the loop (#35) and stay literal. test_the_closed_prompt_lines_are_the_interface_table guards
+# drift.
+READY = prompt_line(derive_screen(ss_ready(), ss_draft()))
+CUT = prompt_line(derive_screen(ss_ready(), ss_draft()), 3).replace("3", "{k}", 1)
+BLOCKED = prompt_line(derive_screen(ss_blocked("empty_body"), ss_draft()))
+EXISTS_KEY = prompt_line(derive_screen(ss_already("KEY-1"), ss_draft()))
+EXISTS_NOKEY = prompt_line(derive_screen(ss_already(None), ss_draft()))
 ESCALATION = "A hook asked for review. Override and create? [y/N]"
 SPRINT = "Add KEY-1 to sprint? [y/N]"
 ALL_PROMPTS = [READY, CUT.format(k=3), BLOCKED, EXISTS_KEY, EXISTS_NOKEY, ESCALATION, SPRINT]
@@ -695,3 +698,53 @@ def test_the_cut_marker_is_clipped_never_folded_at_40_and_80(pty: Pty, tmp_path:
         markers = [ln for ln in s.lines if ln.startswith(GUTTER + "[... ")]
         assert len(markers) == 2 and all(cell_width(m) <= cols for m in markers)
         assert not any(ln.strip().startswith("sha256") for ln in s.lines)
+
+
+# --- control characters in a prompt line (fix round 2) -------------------------------------
+
+
+@pytest.mark.parametrize("cols", [40, 80])
+def test_a_prompt_with_newlines_and_tabs_is_one_line_and_keeps_row_zero(cols: int) -> None:
+    prompt = "k\n" * 30 + "t\t" * 10 + "end:"
+    items = [Item(f"f{i}", "z" * 400) for i in range(6)]
+    emu, drawn, _ = draw_model(items, ["site: s"] * 5, prompt, cols=cols)
+    assert "\n" not in drawn.prompt and "\t" not in drawn.prompt
+    assert emu.lines()[0].startswith(GUTTER + "f0")  # nothing scrolled off the top
+    # terminal.prompt sanitizes again: what is measured is what is written
+    assert sanitize(drawn.prompt) == drawn.prompt
+
+
+# --- origin ---------------------------------------------------------------------------------
+
+
+def test_an_empty_origin_is_shown_as_is() -> None:
+    assert "origin: " in build_facts(values(origin=""), 80)
+
+
+# --- the real screen state feeds the renderer -----------------------------------------------
+
+
+ANSWERS = [ss_ready(), ss_already(), ss_already(None), ss_blocked("empty_body")]
+
+
+@pytest.mark.parametrize("answer", ANSWERS)
+@pytest.mark.parametrize("big", [False, True])
+def test_the_renderer_draws_the_screen_state_prompt(answer: CreatePlan, big: bool) -> None:
+    screen = derive_screen(answer, ss_draft())
+    items = build_items(title="T", body=("x" * 3000) if big else "B")
+    facts = build_facts(values(), 80)
+    tty = RecordingTty()
+    drawn = render_screen(
+        tty,  # type: ignore[arg-type]
+        items,
+        facts,
+        lambda k: prompt_line(screen, k),
+        rows=24,
+        cols=80,
+    )
+    cut = drawn.cut if screen.state == "ready" else 0
+    assert drawn.prompt == prompt_line(screen, cut) + " "
+    assert (cut > 0) is (big and screen.state == "ready")
+    sequences = re.findall("\x1b\\[[0-9;?]*[A-Za-z]", tty.text)
+    assert sorted(sequences) == sorted(["\x1b[H", "\x1b[2J", "\x1b[?7l", "\x1b[?7h"])
+    assert tty.text.count("\x1b") == 4
