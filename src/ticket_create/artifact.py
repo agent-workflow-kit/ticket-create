@@ -19,7 +19,8 @@ file's content.
 
 Numbers come back as ``int`` or ``Decimal``. A consumer renders a ``Decimal`` with
 ``format(d, "f")``, never ``str(d)``: ``0.0000001`` reads as ``Decimal("1E-7")``, whose ``str`` has
-an exponent and fails the slot grammar. ``-0`` reads as the integer 0; ``-0.0`` keeps its sign.
+an exponent and fails the slot grammar. ``-0`` reads as the integer 0; ``-0.0`` keeps its sign in
+the reader; ``slot.canonical_number`` renders either zero without a sign.
 
 Only the final path component is protected by ``O_NOFOLLOW``. Parent directories are trusted, and
 the sha256 check binds the frozen content.

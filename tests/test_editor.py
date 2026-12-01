@@ -7,6 +7,7 @@ import re
 import shlex
 import signal
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -284,7 +285,7 @@ def test_a_background_child_left_in_the_editor_group_is_killed(pty: Pty, tmp_pat
     out = finish(s)
     assert "edited title='T'" in out
     pid = int((tmp_path / "home" / "sleeper.pid").read_text())
-    assert not _alive(pid)
+    assert _gone(pid)
 
 
 @pytest.mark.parametrize(
@@ -314,8 +315,18 @@ def test_an_editor_that_ignores_the_signal_is_killed_after_the_grace(
     out = finish(s)
     assert "signal-exit 143" in out
     assert "restored=True fg-after=True" in out
-    assert not _alive(pid)
+    assert _gone(pid)
     assert s.wait_exit() == 143
+
+
+def _gone(pid: int) -> bool:
+    """True once the process is dead; a kill only queues the signal, so poll for up to 3 s."""
+    deadline = time.monotonic() + 3.0
+    while _alive(pid):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.01)
+    return True
 
 
 def _alive(pid: int) -> bool:

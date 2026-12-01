@@ -129,9 +129,10 @@ class ArtifactContent:
     ``labels`` is ``None`` when the artifact omitted the key. ``sha256`` and ``size`` are
     those of the frozen file.
 
-    TODO(#26): the commands of #26 and #27 build this from the raw artifact JSON, not from
-    ``slot.Slots``: ``Slots`` cannot signal "labels omitted" (``None`` against empty) and
-    may hold ``Decimal`` values. ``apply`` checks the shape (T5) and never trusts it.
+    ``outcomes.read_content`` builds this from the raw artifact JSON, not from ``slot.Slots``:
+    ``Slots`` cannot signal "labels omitted" (``None`` against empty) and may hold ``Decimal``
+    values (stored here as their canonical decimal text). ``apply`` checks the shape (T5) and
+    never trusts it.
     """
 
     type: str
