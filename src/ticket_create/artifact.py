@@ -4,6 +4,7 @@ It reads the frozen artifact, the template, an idea file, the editor's file and 
 ``--set NAME=@FILE`` file. Public API (every function returns a result, none raises):
 
     read_text(path, *, cap)             strict UTF-8 text      -> TextFile | Failure
+    decode_text(data)                   strict UTF-8 of bytes  -> TextFile | Failure
     read_json(path, *, cap)             strict JSON            -> JsonFile | Failure
     read_artifact(path, report, *, cap) frozen draft.json      -> JsonFile | Failure
 
@@ -127,7 +128,11 @@ def _load(path: str | os.PathLike[str], cap: int) -> tuple[bytes, str] | Failure
         return _open_failure(exc)
     finally:
         os.close(fd)
-    data = b"".join(chunks)
+    return _decode(b"".join(chunks))
+
+
+def _decode(data: bytes) -> tuple[bytes, str] | Failure:
+    """Strict UTF-8 without a byte order mark."""
     if data.startswith(_BOM):
         return _bad("frozen_file", "the file starts with a byte order mark")
     try:
@@ -272,6 +277,14 @@ def read_text(path: str | os.PathLike[str], *, cap: int) -> TextFile | Failure:
         return TextFile(text, len(data), hashlib.sha256(data).hexdigest())
     except Exception as exc:
         return _internal(exc)
+
+
+def decode_text(data: bytes) -> TextFile | Failure:
+    """Bytes the caller read (stdin, within its own cap) under the reader's UTF-8 rules."""
+    decoded = _decode(data)
+    if isinstance(decoded, Failure):
+        return decoded
+    return TextFile(decoded[1], len(data), hashlib.sha256(data).hexdigest())
 
 
 def read_json(path: str | os.PathLike[str], *, cap: int) -> JsonFile | Failure:
