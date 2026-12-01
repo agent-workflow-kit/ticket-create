@@ -39,6 +39,7 @@ _SCROLLBACK_LIMIT = 10_000
 _CSI_LIMIT = 64
 _STRING_LIMIT = 1024
 _UNHANDLED_LIMIT = 1000
+_MOUSE_MODES = frozenset({9, 1000, 1002, 1003, 1004, 1005, 1006, 1015})  # 1004: focus events
 _PARAM_LIMIT = 99_999
 
 
@@ -69,6 +70,8 @@ class Emulator:
         self.autowrap = True
         self.bracketed_paste = False
         self.cursor_visible = True
+        self.alternate_screen = False
+        self.mouse_modes: set[int] = set()
         self.unhandled: list[str] = []
         self._dropped = 0
         self._saved = (0, 0)
@@ -291,6 +294,13 @@ class Emulator:
                     self.bracketed_paste = on
                 elif mode == 25:
                     self.cursor_visible = on
+                elif mode == 1049:
+                    self.alternate_screen = on
+                elif mode in _MOUSE_MODES:
+                    if on:
+                        self.mouse_modes.add(mode)
+                    else:
+                        self.mouse_modes.discard(mode)
                 else:
                     self._record(f"CSI ?{mode} {final}")
             return

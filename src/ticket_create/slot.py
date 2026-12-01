@@ -210,7 +210,8 @@ def _dash_free(*values: str | None) -> bool:
     return all(v is None or not v.startswith("-") for v in values)
 
 
-def _bad_text(value: object, keep: str, limit: int) -> bool:
+def bad_text(value: object, keep: str, limit: int) -> bool:
+    """True when ``value`` is not text the slot contract allows (the editor result uses it too)."""
     return not isinstance(value, str) or len(value) > limit or _text_problem(value, keep)
 
 
@@ -239,7 +240,7 @@ def _validate(value: object, draft_id: str, run_token: str, title_chars: int) ->
         return _schema("type is not a valid issue type name")
 
     title = value["title"]
-    if _bad_text(title, "", MAX_TITLE_CHARS):
+    if bad_text(title, "", MAX_TITLE_CHARS):
         return _schema("title is not valid one-line text")
     assert isinstance(title, str)
     trimmed = len(title.strip())
@@ -247,10 +248,10 @@ def _validate(value: object, draft_id: str, run_token: str, title_chars: int) ->
         return _schema("title is empty or longer than the limit after trimming")
 
     body = value["body_md"]
-    if _bad_text(body, "\n\t", MAX_BODY_CHARS):
+    if bad_text(body, "\n\t", MAX_BODY_CHARS):
         return _schema("body_md is not valid text or is too long")
     notes = value.get("notes", "")
-    if _bad_text(notes, "\n\t", MAX_NOTES_CHARS):
+    if bad_text(notes, "\n\t", MAX_NOTES_CHARS):
         return _schema("notes is not valid text or is too long")
     assert isinstance(body, str) and isinstance(notes, str)
 
