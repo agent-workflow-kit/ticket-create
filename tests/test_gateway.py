@@ -877,3 +877,35 @@ def test_without_waitid_a_signal_between_the_reap_and_done_signals_nobody(
             signal.signal(sig, handler)
     assert res.returncode == 0
     assert signal.SIGTERM not in sent
+
+
+def test_a_set_cancel_event_ends_the_call_and_kills_the_group(tmp_path: Path) -> None:
+    """``cancel`` (how the hook runner stops an async hook) ends the call like a timeout."""
+    pidfile = tmp_path / "child.pid"
+    code = f"import os, time\nopen({str(pidfile)!r}, 'w').write(str(os.getpid()))\ntime.sleep(30)\n"
+    cancel = threading.Event()
+    box: list[gateway.GatewayResult] = []
+    worker = threading.Thread(target=lambda: box.append(run_py(code, timeout=60, cancel=cancel)))
+    worker.start()
+    deadline = time.monotonic() + 10
+    while not pidfile.exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    pid = int(pidfile.read_text())
+    cancel.set()
+    worker.join(15)
+    assert not worker.is_alive()
+    assert box[0].timed_out
+    assert box[0].returncode is None
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the cancelled child survived")
+
+
+def test_an_unset_cancel_event_changes_nothing() -> None:
+    res = run_py("print('ok')", timeout=30, cancel=threading.Event())
+    assert (res.returncode, res.stdout) == (0, "ok\n")
