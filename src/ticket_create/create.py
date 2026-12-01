@@ -556,6 +556,7 @@ class Review:
         if done.body != draft.body_md:
             changes["body_md"] = done.body
         if not changes:
+            self._note(tty, "nothing changed")
             return False
         self._apply_edits(changes)
         return True
@@ -613,6 +614,7 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
     actor = _actor(ctx, config)
     flags = overrides.flags_from_args(args)
     review: Review | None = None
+    entered: gate.Entered | None = None
     tty: Tty | None = None
     store: Store | None = None
     try:
@@ -649,6 +651,11 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
     finally:
         if review is not None:
             review.close()
+        elif entered is not None and store is not None:  # refused before the review began
+            try:
+                entered.release(store.conn)
+            except StateError:
+                pass
         if tty is not None:
             tty.close()
         if store is not None:
