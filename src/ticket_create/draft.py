@@ -12,12 +12,12 @@ The order, for a new draft (``--continue`` is ``TODO(#29)``):
    skill preflight, then the seed (``missing_seed``) and, for an interactive draft, the terminal
    (``no_terminal``). Nothing is written. ``--dry-run`` stops after the kind check.
 2. Record: take the lease, write the ``drafting`` row (T1). From here until a session exists, any
-   error deletes the row (T2); ``pre-draft`` runs here (``TODO(#28)``).
+   error deletes the row (T2); ``pre-draft`` runs here (a veto or an escalation ends the call).
 3. Prefetch, the prompt file (and the staged template), the kind check.
 4. Launch, then ``outcomes.settle``: the row becomes ``ready``, ``failed`` or ``abandoned``, or it
    stays ``drafting`` (an orphan) when the run could not be read. The prompt file goes with the
    ``with`` block that wrote it.
-5. Finish: the audit record, the post-draft duplicate check, ``post-draft`` (``TODO(#28)``), the
+5. Finish: the audit record, the post-draft duplicate check, ``post-draft``, the
    review offer (``TODO(#40)``) and the result.
 
 Signals. The handlers of ``terminal.raise_on_signals`` are installed first, so before the launch a
@@ -49,6 +49,7 @@ from . import (
     audit,
     drafts,
     errors,
+    hooks,
     lease,
     log,
     outcomes,
@@ -107,36 +108,16 @@ def stdin_fd() -> int:
     return 0
 
 
-# --- the hooks (issue #28 owns them) ---------------------------------------------------------
-
-
-def pre_draft_hook(**payload: Any) -> None:
-    """The ``pre-draft`` hook runs here, after T1 and before the prefetch.
-
-    TODO(#28): run the configured hooks with the payload (``origin``, ``site``, ``project``,
-    ``type``, ``mode``, ``skill``, ``has_seed``, ``seed_bytes``, ``continue``). A veto (exit 11)
-    or an escalation (exit 13) raises the ``CliError``; the caller deletes the new row.
-    """
-
-
-def post_draft_hook(**payload: Any) -> None:
-    """The ``post-draft`` hook runs here, after the store, for every run that ends in ``ready``,
-    ``failed`` or ``abandoned``.
-
-    TODO(#28): run the configured hooks with the payload (``origin``, ``status``, ``failure``,
-    ``outcome``, ``site``, ``project``, ``type``, ``sizes``, ``artifact_sha256``, ``event_id``).
-    A ``post-`` hook cannot undo anything and never changes the exit code.
-    """
+# --- the review offer ------------------------------------------------------------------------
 
 
 def offer_review(**facts: Any) -> None:
     """Called after a ``ready`` run, with the lease already released.
 
     TODO(#40): for an interactive run on a terminal, when neither ``--json``, ``--result-file``
-    nor ``--no-review`` was given, run ``post-draft`` first (TODO(#28) places it before this
-    call) and ask ``Review and create now? [y/N]``; on yes run the ``create`` flow for the draft
-    and exit with its code. ``facts`` carries ``draft_id``, ``mode``, ``json``, ``result_file``
-    and ``no_review``. A headless run never asks.
+    nor ``--no-review`` was given, ask ``Review and create now? [y/N]``; on yes run the
+    ``create`` flow for the draft and exit with its code. ``facts`` carries ``draft_id``,
+    ``mode``, ``json``, ``result_file`` and ``no_review``. A headless run never asks.
     """
 
 
@@ -592,6 +573,13 @@ def _run_new(
     draft_id, run_token = new_hex(), new_hex()
     trace.draft_id = draft_id
     with ExitStack() as stack:
+        # First in, last out: an async hook is awaited (or, on an error, cancelled) after the lease
+        # is released, and a hook still running never outlives the call.
+        runner = stack.enter_context(
+            hooks.HookRunner(
+                config.hooks, env=ctx.env, credential_env=config.credential_env, logger=logger
+            )
+        )
         tty = None if prep.headless else stack.enter_context(open_tty())
         store = stack.enter_context(state.open_store(ctx.env))
         try:
@@ -631,10 +619,14 @@ def _run_new(
                 )  # fmt: skip
                 _log_state(logger, draft_id, None, "drafting", "draft_started")
                 try:
-                    pre_draft_hook(
-                        origin=prep.mode, site=prep.site, project=prep.project, type=prep.type,
-                        mode=prep.mode, skill=config.skill, has_seed=seed.has_seed,
-                        seed_bytes=seed.seed_bytes, **{"continue": False},
+                    runner.pre(
+                        "pre-draft", draft_id,
+                        {
+                            "origin": prep.mode, "site": prep.site, "project": prep.project,
+                            "type": prep.type, "mode": prep.mode, "skill": config.skill,
+                            "has_seed": seed.has_seed, "seed_bytes": seed.seed_bytes,
+                            "continue": False,
+                        },
                     )  # fmt: skip
                     staged = _stage(work, prep, paths, draft_id, run_token)
                     spec = _spec(ctx, prep, draft_id, staged)
@@ -683,11 +675,12 @@ def _run_new(
             row = settled.applied.draft if settled.applied is not None else None
             notice = _record(ctx, prep, auditor, logger, trace, draft_id, result, settled, row)
         final = _finish(ctx, args, prep, paths, trace, draft_id, result, settled, row, staged,
-                        kind_warnings, notice)  # fmt: skip
+                        kind_warnings, notice, runner)  # fmt: skip
         pending.raise_if_any()
-        if isinstance(final, CliError):
-            raise final
-    # The lease is released here (the stack is closed), as the review offer needs.
+    # The lease is released here (the stack is closed, the async hooks are done), as the review
+    # offer needs. A returned error is raised only now: leaving the stack by it would cancel them.
+    if isinstance(final, CliError):
+        raise final
     if row is not None and row.status == "ready":
         offer_review(
             draft_id=draft_id, mode=prep.mode, json=ctx.json, result_file=args.result_file,
@@ -756,7 +749,7 @@ def _finish(
     ctx: Context, args: argparse.Namespace, prep: Prepared, paths: state.StatePaths,
     trace: _Trace, draft_id: str, result: Launched | LaunchError, settled: outcomes.Settled,
     row: drafts.Draft | None, staged: Staged | None,
-    kind_warnings: tuple[Mapping[str, str], ...], notice: str,
+    kind_warnings: tuple[Mapping[str, str], ...], notice: str, runner: hooks.HookRunner,
 ) -> Outcome | CliError:  # fmt: skip
     """Build the result (or the error) and run the steps after the store."""
     config = prep.config
@@ -793,12 +786,8 @@ def _finish(
             tmp_dir=paths.subdir("tmp"),
         )
         warnings = _merge(warnings, found)
-    if row is not None:
-        post_draft_hook(
-            origin=row.origin, status=row.status, failure=row.failure, outcome=out.error_code,
-            site=row.site, project=row.project, type=row.type,
-            artifact_sha256=trace.artifact_sha256,
-        )  # fmt: skip
+    if row is not None and row.status in ("ready", "failed", "abandoned"):
+        runner.post("post-draft", draft_id, _post_draft_fields(row, result))
     if err is None:
         assert row is not None
         doc = _document(_summary(row), _session_doc(result), warnings)
@@ -826,6 +815,33 @@ def _finish(
     return CliError(
         err.code, message, reason=err.reason, details=err.details, draft_id=draft_id, result=doc
     )
+
+
+def _post_draft_fields(row: drafts.Draft, result: Launched | LaunchError) -> dict[str, Any]:
+    """The ``post-draft`` fields of a stored row: enums, counts and a hash, never a text."""
+    failure = row.failure
+    if failure is not None:
+        outcome = failure.outcome
+    else:
+        outcome = result.run.outcome if isinstance(result, Launched) else None
+    stored = row.artifact is not None
+    return {
+        "origin": row.origin,
+        "status": row.status,
+        "failure": (
+            {"code": failure.code, "outcome": failure.outcome, "detail": failure.detail}
+            if failure is not None
+            else None
+        ),
+        "outcome": outcome,
+        "site": row.site,
+        "project": row.project,
+        "type": row.type,
+        "sizes": (
+            {"title": len(row.title or ""), "body": len(row.body_md or "")} if stored else None
+        ),
+        "artifact_sha256": row.artifact.sha256 if row.artifact is not None else None,
+    }
 
 
 def _real_run(ctx: Context, args: argparse.Namespace, prep: Prepared) -> Outcome:
