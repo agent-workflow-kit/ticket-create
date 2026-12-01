@@ -521,12 +521,14 @@ def _run(
     # so the async hooks were joined rather than cancelled.
     if isinstance(final, CliError):
         raise final
-    if after_row is not None and after_row.status == "ready":
-        d.offer_review(
-            draft_id=row.draft_id, mode=run_prep.mode, json=ctx.json,
-            result_file=args.result_file, no_review=args.no_review,
-        )  # fmt: skip
     assert isinstance(final, Outcome)
+    if after_row is not None and after_row.status == "ready":
+        follow_up = d.offer_review(
+            draft_id=row.draft_id, mode=run_prep.mode, json=ctx.json,
+            result_file=args.result_file, no_review=args.no_review, ctx=ctx,
+        )  # fmt: skip
+        if follow_up is not None:
+            final = replace(final, follow_up=follow_up)
     return final
 
 

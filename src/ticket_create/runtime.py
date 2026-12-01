@@ -23,6 +23,10 @@ class Outcome:
     records: tuple[Mapping[str, Any], ...] | None = None
     # Warning text for stderr (hidden by --quiet).
     notice: str = ""
+    # Work that comes after this result was printed (draft's review offer): ``main`` prints the
+    # result, runs this, prints what it returns (``None``: nothing more) and exits with its code.
+    # A handler's result file and exit code are those of ``result`` alone.
+    follow_up: Callable[[], Outcome | None] | None = None
 
 
 def normalize_actor_name(name: str) -> str:

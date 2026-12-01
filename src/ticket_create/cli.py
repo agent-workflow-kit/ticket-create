@@ -344,7 +344,13 @@ def main(
             raise err from None
         if command.check is not None:
             command.check(ctx, args)
-        return _report_success(command.run(ctx, args), ctx, result_file)
+        outcome = command.run(ctx, args)
+        code = _report_success(outcome, ctx, result_file)
+        if outcome.follow_up is None:
+            return code
+        result_file = None  # the follow-up's own document is never the handler's result file
+        after = outcome.follow_up()
+        return code if after is None else _report_success(after, ctx, None)
     except CliError as err:
         return _report_error(err, ctx, ctx.json if ctx else wants_json, result_file)
     except SignalExit as sig:  # Ctrl-C at a prompt, SIGHUP, SIGTERM: nothing is printed
