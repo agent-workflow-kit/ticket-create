@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from .deadline import DEFAULT_SECONDS, deadline
 from .manage_support import world  # noqa: F401  (the fixture of the list/show/discard/prune tests)
 from .pty_session import DEFAULT_TIMEOUT, PtySession, finalize_sessions, launch
 
@@ -38,6 +39,17 @@ def pty(tmp_path: Path) -> Iterator[Callable[..., PtySession]]:
         yield start
     finally:
         finalize_sessions(sessions)
+
+
+@pytest.fixture(autouse=True)
+def _per_test_deadline(request: pytest.FixtureRequest) -> Iterator[None]:
+    """A test (with its fixtures' setup and teardown) that runs past 60 s fails with ``TestDeadline``.
+
+    Linux only; see ``tests/deadline.py``. ``faulthandler_timeout`` in pyproject.toml dumps
+    every thread's stack at the same moment, so the hang's location is in the log.
+    """
+    with deadline(DEFAULT_SECONDS, request.node.nodeid):
+        yield
 
 
 @pytest.fixture(autouse=True)
