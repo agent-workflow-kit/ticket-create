@@ -31,7 +31,7 @@
             "type": "boolean"
           },
           "code": {
-            "description": "Null when the check passed. A check code, not always an error code: skill_not_found for the skill check, template_invalid for the templates check (check-only), tool_missing, tool_too_old or lower_failed for the others.",
+            "description": "Null when the check passed. A check code, not always an error code: skill_not_found for the skill check, template_invalid for the templates check (check-only), probe_problems for the ticketctl check when the probe found problems (check-only), and for the ticketctl check also the code of a failed probe call (a ticketctl error code, or lower_failed); tool_missing, tool_too_old or lower_failed for the others.",
             "oneOf": [
               {
                 "$ref": "../defs.json#/$defs/code"

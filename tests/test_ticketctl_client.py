@@ -19,7 +19,8 @@ from ticket_create import gateway, sanitize, siblings
 from ticket_create import ticketctl_client as tc
 from ticket_create.errors import CliError
 
-PLAN = load_sample("ticketctl", "create-dry-run")
+DEDUPE_KEY = "ticket-create:" + "a" * 32
+PLAN = {**load_sample("ticketctl", "create-dry-run"), "dedupe_key": DEDUPE_KEY}
 OK = load_sample("ticketctl", "create-ok")
 REUSED = load_sample("ticketctl", "create-reused")
 HASH = PLAN["plan_sha256"]
@@ -77,7 +78,7 @@ class Fixture:
             "type": "Task",
             "title_file": self.title,
             "body_file": self.body,
-            "dedupe_key": "ticket-create:" + "a" * 32,
+            "dedupe_key": DEDUPE_KEY,
         }
         return tc.CreateRequest(**{**base, **kw})
 
@@ -529,7 +530,7 @@ def test_a_ready_plan_exposes_the_description_and_the_hash(f: Fixture) -> None:
     assert got.plan is not None
     assert got.plan.description == "Drafted with AI assistance and posted via ticketctl."
     assert got.plan.plan_sha256 == HASH
-    assert got.plan.dedupe_key == "k1" and got.plan.dedupe_match is None
+    assert got.plan.dedupe_key == DEDUPE_KEY and got.plan.dedupe_match is None
     assert got.plan.steps and got.plan.warnings == ()
     assert got.existing_key is None and got.blocked is None
 
@@ -858,12 +859,12 @@ def test_exit_0_with_an_unknown_result_word_is_unknown(f: Fixture) -> None:
     assert write(f).outcome == "unknown"
 
 
-def test_a_url_that_is_not_http_is_dropped_not_kept(f: Fixture) -> None:
+def test_a_url_that_is_not_http_is_never_kept_the_outcome_is_unknown(f: Fixture) -> None:
     body = copy.deepcopy(OK)
     body["url"] = "javascript:alert(1)"
     f.sc.add("ticketctl", match=["create", "--yes"], stdout=json.dumps(body))
     got = write(f)
-    assert got.outcome == "created" and got.url is None
+    assert got.outcome == "unknown" and got.url is None
 
 
 def test_row_exit_11_vetoed(f: Fixture) -> None:
@@ -1318,3 +1319,264 @@ def test_lower_error_is_sanitized_and_capped(f: Fixture) -> None:
     assert got.error is not None
     msg = got.error.details["lower_error"]["message"]
     assert "\x1b" not in msg and len(msg) <= tc.MAX_LOWER_MESSAGE
+
+
+# --- round 1 review fixes (F1-F15) --------------------------------------------------------
+
+
+def sprint_write(f: Fixture) -> tc.SprintWrite:
+    return f.client.sprint_add_write(
+        "DEMO-4", sprint_id=2, site="main", actor="human:me", expect_plan="b" * 64
+    )
+
+
+# F1: an exit 12 envelope that says outcome_unknown is unknown, whatever its code.
+@pytest.mark.parametrize(
+    "code", ["provider_changed", "timeout", "unavailable", "rejected", "rate_limited"]
+)
+def test_f1_exit_12_with_the_outcome_unknown_flag_keeps_a_create_unknown(
+    f: Fixture, code: str
+) -> None:
+    f.fail(["create", "--yes"], 12, envelope(code, outcome_unknown=True))
+    got = write(f)
+    assert (got.outcome, got.kind) == ("unknown", "outcome_unknown")
+    assert got.error is not None and got.error.code == "outcome_unknown"
+
+
+@pytest.mark.parametrize(
+    "code", ["provider_changed", "timeout", "unavailable", "rejected", "rate_limited"]
+)
+def test_f1_exit_12_with_the_outcome_unknown_flag_keeps_a_sprint_add_unknown(
+    f: Fixture, code: str
+) -> None:
+    f.fail(["sprint", "add"], 12, envelope(code, outcome_unknown=True))
+    got = sprint_write(f)
+    assert (got.step, got.kind) == ("unknown", "outcome_unknown")
+
+
+@pytest.mark.parametrize("code", ["provider_changed", "timeout", "unavailable"])
+def test_f1_exit_12_with_the_flag_false_is_still_failed(f: Fixture, code: str) -> None:
+    f.fail(["create", "--yes"], 12, envelope(code, outcome_unknown=False))
+    got = write(f)
+    assert (got.outcome, got.kind) == ("failed", "lower_failed")
+    f.fail(["sprint", "add"], 12, envelope(code, outcome_unknown=False))
+    assert sprint_write(f).step == "failed"
+
+
+def test_f1_a_flag_that_is_not_the_boolean_true_does_not_count(f: Fixture) -> None:
+    body = envelope("timeout")
+    body["error"]["outcome_unknown"] = "true"
+    f.sc.add("ticketctl", match=["create", "--yes"], exit=12, stdout=json.dumps(body))
+    assert write(f).outcome == "failed"
+    del body["error"]["outcome_unknown"]
+    f.sc.add("ticketctl", match=["create", "--yes"], exit=12, stdout=json.dumps(body))
+    assert write(f).outcome == "failed"
+
+
+# F2 / F4: a malformed probe answer is a failure, never a crash and never ok.
+@pytest.mark.parametrize("key", ["problems", "queries"])
+@pytest.mark.parametrize("value", [5, True, False, {}, {"a": 1}, "x", ""])
+def test_f2_probe_members_that_are_not_lists_are_lower_failed(
+    f: Fixture, key: str, value: Any
+) -> None:
+    body = {"probe": True, "valid": True, "warnings": [], "sites": [{"site": "main", key: value}]}
+    f.sc.add("ticketctl", match=["validate"], stdout=json.dumps(body))
+    with pytest.raises(CliError) as e:
+        f.client.validate_probe()
+    assert e.value.code == "lower_failed"
+
+
+def test_f2_absent_or_null_probe_members_are_fine(f: Fixture) -> None:
+    body = {
+        "probe": True,
+        "valid": True,
+        "warnings": [],
+        "sites": [{"site": "main", "problems": None, "queries": None}, {"site": "b"}],
+    }
+    f.sc.add("ticketctl", match=["validate"], stdout=json.dumps(body))
+    assert f.client.validate_probe().ok is True
+
+
+@pytest.mark.parametrize("probe", [False, None, "true", 1, 0])
+def test_f4_a_probe_flag_that_is_not_true_is_lower_failed(f: Fixture, probe: Any) -> None:
+    body = {"probe": probe, "valid": True, "warnings": [], "sites": []}
+    f.sc.add("ticketctl", match=["validate"], stdout=json.dumps(body))
+    with pytest.raises(CliError) as e:
+        f.client.validate_probe()
+    assert e.value.code == "lower_failed"
+
+
+@pytest.mark.parametrize("sites", ["missing", None, {}, "x", 5])
+def test_f4_sites_that_is_not_a_list_is_lower_failed(f: Fixture, sites: Any) -> None:
+    body: dict[str, Any] = {"probe": True, "valid": True, "warnings": []}
+    if sites != "missing":
+        body["sites"] = sites
+    f.sc.add("ticketctl", match=["validate"], stdout=json.dumps(body))
+    with pytest.raises(CliError) as e:
+        f.client.validate_probe()
+    assert e.value.code == "lower_failed"
+
+
+# F3: the write budget is above ticketctl's own 120 s deadline plus its hooks.
+def test_f3_the_write_budget_is_above_ticketctls_own_deadline() -> None:
+    assert tc.WRITE_TIMEOUT >= 300.0
+
+
+def test_f3_a_write_call_uses_the_write_budget_and_a_read_the_read_budget(
+    f: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[float] = []
+    real = gateway.run
+
+    def spy(argv: Any, **kw: Any) -> Any:
+        seen.append(kw["timeout"])
+        return real(argv, **kw)
+
+    monkeypatch.setattr(tc.gateway, "run", spy)
+    f.add(["create", "--yes"], OK, "ticketctl/cli/create.json")
+    f.add(["get"], load_sample("ticketctl", "get-fields"), "ticketctl/cli/get.json")
+    write(f)
+    f.client.get("DEMO-2", site="main")
+    assert seen == [tc.WRITE_TIMEOUT, tc.CALL_TIMEOUT]
+    assert tc.CALL_TIMEOUT == 60.0
+
+
+# F5: a plan must echo the request.
+def test_f5_a_create_plan_with_another_action_is_lower_failed(f: Fixture) -> None:
+    f.sc.add(
+        "ticketctl",
+        match=["create", "--dry-run"],
+        stdout=json.dumps({**PLAN, "action": "sprint_add"}),
+    )
+    with pytest.raises(CliError) as e:
+        f.client.create_plan(f.request())
+    assert e.value.code == "lower_failed"
+
+
+@pytest.mark.parametrize("echoed", ["other-key", None])
+def test_f5_a_create_plan_with_another_dedupe_key_is_lower_failed(
+    f: Fixture, echoed: str | None
+) -> None:
+    f.sc.add(
+        "ticketctl",
+        match=["create", "--dry-run"],
+        stdout=json.dumps({**PLAN, "dedupe_key": echoed}),
+    )
+    with pytest.raises(CliError) as e:
+        f.client.create_plan(f.request())
+    assert e.value.code == "lower_failed"
+
+
+def test_f5_a_sprint_plan_with_another_action_is_lower_failed(f: Fixture) -> None:
+    f.sc.add(
+        "ticketctl",
+        match=["sprint", "add"],
+        stdout=json.dumps({**SPRINT_PLAN, "action": "create"}),
+    )
+    with pytest.raises(CliError) as e:
+        sprint_plan(f)
+    assert e.value.code == "lower_failed"
+
+
+# F8: exit 21 is ambiguity for every read, even with an unreadable body.
+@pytest.mark.parametrize("body", ["<html>", ""])
+def test_f8_exit_21_with_an_unreadable_body_is_ambiguous_with_no_candidates(
+    f: Fixture, body: str
+) -> None:
+    f.raw(["get"], 21, body)
+    with pytest.raises(CliError) as e:
+        f.client.get("DEMO-2", site="main")
+    assert (e.value.code, e.value.exit_code) == ("ambiguous", 21)
+    assert e.value.details["candidates"] == []
+    f.raw(["create", "--dry-run"], 21, body)
+    with pytest.raises(CliError) as e2:
+        f.client.create_plan(f.request())
+    assert (e2.value.code, e2.value.exit_code) == ("ambiguous", 21)
+
+
+def test_f8_an_unreadable_exit_21_write_stays_unknown(f: Fixture) -> None:
+    f.raw(["create", "--yes"], 21, "<html>")
+    assert write(f).outcome == "unknown"
+
+
+# F9: the retry advice is for create only.
+def test_f9_the_unknown_message_of_a_sprint_add_has_no_same_key_clause(f: Fixture) -> None:
+    f.fail(["sprint", "add"], 12, envelope("outcome_unknown", outcome_unknown=True))
+    got = sprint_write(f)
+    assert got.error is not None and "same key" not in got.error.message
+    f.fail(["create", "--yes"], 12, envelope("outcome_unknown", outcome_unknown=True))
+    got_create = write(f)
+    assert got_create.error is not None and "same key" in got_create.error.message
+
+
+# F10: a landed create needs a key and an http(s) url.
+@pytest.mark.parametrize("url", [None, "javascript:alert(1)", "ftp://x/y", ""])
+def test_f10_exit_0_without_a_usable_url_is_unknown(f: Fixture, url: str | None) -> None:
+    body = copy.deepcopy(OK)
+    body["url"] = url
+    f.sc.add("ticketctl", match=["create", "--yes"], stdout=json.dumps(body))
+    got = write(f)
+    assert (got.outcome, got.kind) == ("unknown", "outcome_unknown")
+    assert got.key is None and got.error is not None
+
+
+def test_f10_exit_0_with_no_url_member_is_unknown(f: Fixture) -> None:
+    body = copy.deepcopy(OK)
+    del body["url"]
+    f.sc.add("ticketctl", match=["create", "--yes"], stdout=json.dumps(body))
+    assert write(f).outcome == "unknown"
+
+
+# F11: a create plan carries its dedupe members (null allowed).
+@pytest.mark.parametrize("key", ["dedupe_key", "dedupe_match", "action"])
+def test_f11_a_create_plan_missing_a_dedupe_member_is_lower_failed(f: Fixture, key: str) -> None:
+    plan = copy.deepcopy(PLAN)
+    del plan[key]
+    f.sc.add("ticketctl", match=["create", "--dry-run"], stdout=json.dumps(plan))
+    with pytest.raises(CliError) as e:
+        f.client.create_plan(f.request())
+    assert e.value.code == "lower_failed"
+
+
+# F12: an interrupted write is unknown, whatever it printed.
+@pytest.mark.parametrize("exit", [129, 130, 143])
+def test_f12_a_signal_end_answer_with_an_envelope_is_unknown_for_a_create(
+    f: Fixture, exit: int
+) -> None:
+    f.raw(["create", "--yes"], exit, json.dumps(envelope("internal")))
+    got = write(f)
+    assert (got.outcome, got.kind) == ("unknown", "unknown")
+
+
+@pytest.mark.parametrize("exit", [129, 130, 143])
+def test_f12_a_signal_end_answer_with_an_envelope_is_unknown_for_a_sprint_add(
+    f: Fixture, exit: int
+) -> None:
+    f.raw(["sprint", "add"], exit, json.dumps(envelope("internal")))
+    assert sprint_write(f).step == "unknown"
+
+
+# F14: --set names follow the field-name rules, reserved names included.
+@pytest.mark.parametrize("name", ["title", "Description", "labels", "parent", "Bad\x00", ""])
+def test_f14_a_reserved_or_invalid_set_name_is_internal_and_nothing_is_sent(
+    f: Fixture, name: str
+) -> None:
+    value = f.tmp / "v.txt"
+    value.write_text("v")
+    with pytest.raises(CliError) as e:
+        f.client.create_plan(f.request(set_files=((name, value),)))
+    assert e.value.code == "internal"
+    assert f.sc.calls("ticketctl") == []
+
+
+# F15: a board follows the board grammar, categories included.
+@pytest.mark.parametrize("bad", ["a b", "a\ud800b", "a​b", "ab", "a͸b", ""])
+def test_f15_a_board_with_a_rejected_category_is_refused_before_a_call(
+    f: Fixture, bad: str
+) -> None:
+    with pytest.raises(CliError) as e:
+        f.client.sprints_list(site="main", board=bad)
+    assert e.value.code == "internal"
+    with pytest.raises(CliError):
+        f.client.sprint_add_plan("DEMO-4", sprint_id=2, site="main", actor="human:me", board=bad)
+    assert f.sc.calls("ticketctl") == []

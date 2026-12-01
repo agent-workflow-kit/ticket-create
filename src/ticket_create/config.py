@@ -234,7 +234,7 @@ def _duration(*units: str, nullable: bool = False) -> Validator:
 def _abs_path_value(value: Any, key: str) -> Path:
     if not isinstance(value, str):
         raise _fail(key, "must be an absolute path string")
-    if not 2 <= len(value) <= 4096 or not value.startswith("/") or "\x00" in value:
+    if not 2 <= len(value) <= 4096 or not value.startswith("/") or "\x00" in value or "\n" in value:
         raise _fail(key, "must be an absolute path")
     if not _utf8_ok(value):
         raise _fail(key, "must be text that can be encoded as UTF-8")

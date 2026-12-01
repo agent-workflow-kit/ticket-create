@@ -28,6 +28,7 @@ The calls and their results:
 
 from __future__ import annotations
 
+import argparse
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -41,8 +42,11 @@ from .sanitize import sanitize
 
 CALL_TIMEOUT = 60.0
 """Seconds a read or a ``--dry-run`` may take (the Prefetch budget)."""
-WRITE_TIMEOUT = 120.0
-"""Seconds a ``--yes`` write may take; a timeout leaves the outcome unknown."""
+WRITE_TIMEOUT = 300.0
+"""Seconds a ``--yes`` write may take; a timeout leaves the outcome unknown. It sits well above
+ticketctl's own default deadline of 120 seconds, which excludes the confirmation and pre hooks
+and to which a dedupe lock wait and the ``after_confirm`` hooks add time, so a slow but healthy
+write is not cut off by the gateway."""
 MAX_CALL_OUTPUT = 1024 * 1024
 MAX_LOWER_MESSAGE = 256
 MAX_HOOK_REASON = 4096
@@ -136,7 +140,11 @@ def _site(value: object) -> str:
 
 def _board(value: object) -> str:
     # One ``--board=value`` token: even a value that starts with a dash is not read as a flag.
-    return _full(grammars.BOARD, value, "the board", limit=grammars.BOARD_MAX)
+    text = _full(grammars.BOARD, value, "the board", limit=grammars.BOARD_MAX)
+    try:
+        return grammars.board(text)
+    except argparse.ArgumentTypeError:
+        raise _internal("the board") from None
 
 
 def _sprint_id(value: object) -> int:
@@ -168,6 +176,7 @@ class _Err:
     reason: str | None
     message: str
     details: Mapping[str, Any]
+    outcome_unknown: bool = False
 
 
 @dataclass(frozen=True)
@@ -205,6 +214,7 @@ def _error_of(body: Mapping[str, Any]) -> _Err:
         reason=reason,
         message=_clean(message, MAX_LOWER_MESSAGE),
         details=details if isinstance(details, Mapping) else {},
+        outcome_unknown=raw.get("outcome_unknown") is True,
     )
 
 
@@ -280,7 +290,8 @@ def _read_failure(reply: _Reply, what: str) -> CliError:
     """The ``CliError`` of a read (or a ``--dry-run``) that did not answer."""
     if reply.status == "missing_tool":
         return _tool_missing()
-    if reply.status == "error" and reply.exit == 21:
+    if reply.exit == 21 and reply.status in ("error", "broken"):
+        # Exit 21 is ambiguity even when the body is unreadable (no candidates then).
         return _ambiguous(reply.err)
     return _lower_failed(what, reply.err)
 
@@ -587,6 +598,16 @@ def _list_of(data: Mapping[str, Any], key: str) -> list[Any]:
     return value  # pyright: ignore[reportUnknownVariableType]
 
 
+def _opt_list(data: Mapping[str, Any], key: str) -> list[Any]:
+    """A list member that may be absent or null (an empty list then); another type is ``_Bad``."""
+    value = data.get(key)
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise _Bad
+    return value  # pyright: ignore[reportUnknownVariableType]
+
+
 def _opt_str(value: object, pattern: str, limit: int = 4096) -> str | None:
     if value is None:
         return None
@@ -595,9 +616,20 @@ def _opt_str(value: object, pattern: str, limit: int = 4096) -> str | None:
     return value
 
 
-def _plan(data: Mapping[str, Any], *, need_description: bool) -> Plan:
-    """Read a plan; a missing required key, a wrong type or (for a create plan) a ``description``
-    change that is not a string is ``_Bad``."""
+def _plan(
+    data: Mapping[str, Any],
+    *,
+    need_description: bool,
+    action: str,
+    dedupe_key: str | None = None,
+) -> Plan:
+    """Read a plan; a missing required key, a wrong type, an ``action`` other than ``action``,
+    a ``dedupe_key`` that differs from the requested one (when given) or (for a create plan) a
+    ``description`` change that is not a string is ``_Bad``."""
+    if data.get("action") != action:
+        raise _Bad
+    if dedupe_key is not None and data.get("dedupe_key") != dedupe_key:
+        raise _Bad
     steps = [s for s in _list_of(data, "steps")]
     if not all(isinstance(s, Mapping) for s in steps):
         raise _Bad
@@ -671,6 +703,7 @@ def _labels_refused(err: _Err) -> bool:
 
 # --- the mapping of a write's answer ------------------------------------------------------
 
+_SIGNAL_EXITS = (129, 130, 143)  # an answer that ends in SIGHUP, SIGINT or SIGTERM
 _UNREADABLE = "ticketctl gave no readable answer; whether it wrote is not known"
 
 
@@ -701,10 +734,11 @@ def _verdict(reply: _Reply, *, action: Literal["create", "sprint"]) -> _Verdict:
     if reply.status == "missing_tool":
         return _Verdict("failed", "tool_missing", _tool_missing())
     err, code = reply.err, reply.exit
-    if reply.status == "broken" or err is None or code == 1:
+    if reply.status == "broken" or err is None or code in (1, *_SIGNAL_EXITS):
         return _Verdict("unknown", "unknown", _unknown_error(), _attempt_id(err))
     attempt = _attempt_id(err)
     what = "create" if action == "create" else "sprint add"
+    retry = "; run it again with the same key" if action == "create" else ""
     if code == 11:
         details: dict[str, Any] = {"lower_error": _lower_error(err)}
         if isinstance(err.details.get("hook"), str):
@@ -716,14 +750,13 @@ def _verdict(reply: _Reply, *, action: Literal["create", "sprint"]) -> _Verdict:
             "vetoed",
             CliError("vetoed", f"a ticketctl hook vetoed the {what}", details=details),
         )
-    if code == 12 and err.code in ("outcome_unknown", "partial"):
+    if code == 12 and (err.outcome_unknown or err.code in ("outcome_unknown", "partial")):
         return _Verdict(
             "unknown",
             "outcome_unknown",
             CliError(
                 "outcome_unknown",
-                f"ticketctl could not tell whether the {what} landed; "
-                "run it again with the same key",
+                f"ticketctl could not tell whether the {what} landed{retry}",
                 details={"lower_error": _lower_error(err)},
             ),
             attempt,
@@ -793,21 +826,22 @@ def _verdict(reply: _Reply, *, action: Literal["create", "sprint"]) -> _Verdict:
     return _Verdict("failed", "lower_failed", _lower_failed(what, err), attempt)
 
 
-def _result_key(data: Mapping[str, Any]) -> tuple[str, bool, str | None, str | None] | None:
-    """``(key, reused, url, attempt_id)`` of a landed create, or ``None`` when unusable."""
+def _result_key(data: Mapping[str, Any]) -> tuple[str, bool, str, str | None] | None:
+    """``(key, reused, url, attempt_id)`` of a landed create, or ``None`` when the key or the
+    http(s) URL is unusable."""
     result = data["result"]
     if result not in ("ok", "unchanged"):
         return None
     key = _ticket_key_or_none(data.get("key"))
-    if key is None:
-        return (
-            None  # the ticket may exist but its key is not known: the caller treats it as unknown
-        )
+    url = _url(data.get("url"))
+    if key is None or url is None:
+        # The ticket may exist but its key or URL is not usable: the caller treats it as unknown.
+        return None
     attempt = data.get("attempt_id")
     return (
         key,
         data.get("reused") is True or result == "unchanged",
-        _url(data.get("url")),
+        url,
         attempt if isinstance(attempt, str) and re.fullmatch(_ATTEMPT_ID, attempt) else None,
     )
 
@@ -954,7 +988,12 @@ class Client:
         board: str | None = None,
         limit: int | None = None,
     ) -> tuple[Sprint, ...]:
-        """``sprints list``; the caller passes ``limit=500`` when it needs every future sprint."""
+        """``sprints list``; the caller passes ``limit=500`` when it needs every future sprint.
+
+        ticketctl gives no truncation flag for this list, so a result with ``len(result) ==
+        limit`` may have been cut off; a caller that needs every row must treat that as possibly
+        truncated.
+        """
         args = ["sprints", "list", "--json", *self._scope(site)]
         if project is not None:
             args.append(_flag("project", _full(grammars.PROJECT, project, "the project")))
@@ -994,16 +1033,18 @@ class Client:
         """``validate --probe``: authenticates and checks the field mappings and named queries.
         Problems are data (exit 0); a failure of the call is a ``CliError``."""
         args = ["validate", "--probe", "--json", *self._scope(site)]
-        data = self._read(args, "validate --probe", ["valid", "probe", "warnings"])
+        data = self._read(args, "validate --probe", ["valid", "probe", "warnings", "sites"])
         assert data is not None
         problems: list[ProbeProblem] = []
         bad: list[tuple[str, str]] = []
         try:
-            for raw in _list_of(data, "sites") if "sites" in data else []:
+            if data["probe"] is not True:
+                raise _Bad
+            for raw in _list_of(data, "sites"):
                 if not isinstance(raw, Mapping) or not isinstance(raw.get("site"), str):  # pyright: ignore[reportUnknownMemberType]
                     raise _Bad
                 name = _clean(raw["site"], 64)  # pyright: ignore[reportUnknownArgumentType]
-                for p in raw.get("problems") or []:  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+                for p in _opt_list(raw, "problems"):  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
                     if not isinstance(p, Mapping) or not isinstance(p.get("problem"), str):  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
                         raise _Bad
                     problems.append(
@@ -1011,7 +1052,7 @@ class Client:
                             name, _opt_text(p.get("logical"), 64), _clean(p["problem"], 64)
                         )
                     )  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
-                for q in raw.get("queries") or []:  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+                for q in _opt_list(raw, "queries"):  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
                     if not isinstance(q, Mapping) or not isinstance(q.get("name"), str):  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
                         raise _Bad
                     if q.get("valid") is not True:  # pyright: ignore[reportUnknownMemberType]
@@ -1052,6 +1093,8 @@ class Client:
             args.append(_flag("label", _full(slot.LABEL_PATTERN, label, "a label")))
         for name, path in req.set_files:
             _full(slot.FIELD_NAME_PATTERN, name, "a field name")
+            if slot.check_field_name(name) is not None:
+                raise _internal("a field name")
             args.append(_flag("set", f"{name}=@{_path(path, 'a field file path')}"))
         if req.dedupe_key is not None:
             key = _full(_DEDUPE_KEY, req.dedupe_key, "the dedupe key", limit=128)
@@ -1071,11 +1114,16 @@ class Client:
         """
         reply = self._call(
             self._create_args(req, "--dry-run", need_key=False),
-            ["steps", "changes", "warnings", "plan_sha256"],
+            ["action", "steps", "changes", "warnings", "plan_sha256", "dedupe_key", "dedupe_match"],
         )
         if reply.status == "ok" and reply.data is not None:
             try:
-                plan = _plan(reply.data, need_description=True)
+                plan = _plan(
+                    reply.data,
+                    need_description=True,
+                    action="create",
+                    dedupe_key=req.dedupe_key,
+                )
             except _Bad:
                 raise _lower_failed("create --dry-run", None) from None
             if plan.steps:
@@ -1122,7 +1170,7 @@ class Client:
         if reply.status == "ok" and reply.data is not None:
             landed = _result_key(reply.data)
             if landed is None:
-                return CreateWrite("unknown", "unknown", error=_unknown_error())
+                return CreateWrite("unknown", "outcome_unknown", error=_unknown_error())
             key, reused, url, attempt = landed
             kind: WriteKind = "reused" if reused else "created"
             return CreateWrite(kind, kind, key=key, url=url, ticketctl_attempt_id=attempt)
@@ -1161,7 +1209,7 @@ class Client:
     ) -> Plan:
         """``sprint add KEY --sprint ID --dry-run``; an empty ``steps`` means already in it."""
         args = self._sprint_args("--dry-run", key, sprint_id, site, board, actor)
-        reply = self._call(args, ["steps", "changes", "warnings", "plan_sha256"])
+        reply = self._call(args, ["action", "steps", "changes", "warnings", "plan_sha256"])
         if (
             reply.status == "error"
             and reply.exit == 20
@@ -1173,7 +1221,7 @@ class Client:
             raise _read_failure(reply, "sprint add --dry-run")
         data = reply.data
         try:
-            return _plan(data, need_description=False)
+            return _plan(data, need_description=False, action="sprint_add")
         except _Bad:
             raise _lower_failed("sprint add --dry-run", None) from None
 

@@ -490,6 +490,17 @@ def test_an_unusable_probe_answer_is_data_too(s: Setup) -> None:
     assert_valid(doc)
 
 
+def test_a_ticketctl_config_path_the_client_refuses_is_a_failed_check_not_a_crash() -> None:
+    from types import SimpleNamespace
+
+    cfg = SimpleNamespace(
+        credential_env=(), ticketctl_config=Path("/a\nb.yaml"), ticketctl_site=None
+    )
+    ctx = SimpleNamespace(env={"PATH": ""})
+    got = validate._ticketctl_check(ctx, cfg)  # type: ignore[arg-type]
+    assert got["name"] == "ticketctl" and got["ok"] is False
+
+
 def test_a_missing_sibling_skips_the_ticketctl_probe(s: Setup) -> None:
     versions(s.sc, *GOOD)
     s.sc.add(

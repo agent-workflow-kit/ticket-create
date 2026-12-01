@@ -205,10 +205,11 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
 
 def _ticketctl_check(ctx: Context, config: Any) -> dict[str, Any]:
     """``ticketctl validate --probe --json``: problems it finds are data (``ok: false``)."""
-    client = ticketctl_client.Client(
-        ticketctl_client.build_env(ctx.env, config.credential_env), config=config.ticketctl_config
-    )
     try:
+        client = ticketctl_client.Client(
+            ticketctl_client.build_env(ctx.env, config.credential_env),
+            config=config.ticketctl_config,
+        )
         report = client.validate_probe(site=config.ticketctl_site)
     except CliError as err:
         lower = err.details.get("lower_error")
