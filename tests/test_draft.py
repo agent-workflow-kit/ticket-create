@@ -519,6 +519,7 @@ def test_the_review_offer_comes_after_the_lease_is_released(
     seen: list[dict[str, Any]] = []
 
     def offer(**facts: Any) -> None:
+        assert facts.pop("ctx").json is True
         seen.append({**facts, "leases": h.leases()})
 
     monkeypatch.setattr(draft, "offer_review", offer)
