@@ -15,6 +15,7 @@ Public API:
     blocked_hint(blocked)               the closed hint of a blocked reason
     prompt_line(screen, cut=0)          the closed prompt line
     plan_round(client, request, draft)  ``create --dry-run`` with the key, then ``derive_screen``
+    plan_and_screen(...)                the same, with ticketctl's answer (the plan) as well
     existing_ticket(client, screen)     ``get KEY`` (type, title) for ``already_created``
 """
 

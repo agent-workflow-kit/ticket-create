@@ -81,6 +81,12 @@ def page_through(s: PtySession) -> None:
     raise AssertionError(f"the viewer did not end\n{s.dump()}")
 
 
+def drawn(s: PtySession, text: str) -> None:
+    """Wait for ``text`` on a redrawn screen and for its closed prompt: a key typed before the
+    prompt is written would be dropped (the reader flushes typed-ahead input)."""
+    s.wait_for(lambda e: text in e.text() and READY in e.text())
+
+
 def back_on_screen(s: PtySession, gone: str) -> None:
     """Wait until ``gone`` is no longer shown and the ready screen is."""
     s.wait_for(lambda e: gone not in e.text() and READY in e.text())
@@ -395,7 +401,7 @@ def test_e_clears_the_set_of_shown_items(pty: Pty, tmp_path: Path) -> None:
     s.line("v")
     page_through(s)
     s.line("e")
-    s.wait_for("edit abandoned")
+    s.wait_for("Press Enter to go back")
     s.send(ENTER)
     s.wait_for(lambda e: "edit abandoned" not in e.text() and CUT_PROMPT in e.text())
     # shown items are forgotten
@@ -536,7 +542,7 @@ def test_e_saves_the_edit_lists_it_in_overrides_and_plans_again(pty: Pty, tmp_pa
     s = ready_screen(pty, env)
     assert f"plan: {HASH1}" in s.screen
     s.line("e")
-    s.wait_for(f"plan: {HASH2}")  # a changed plan returns to the screen with the new hash
+    drawn(s, f"plan: {HASH2}")  # a changed plan returns to the screen with the new hash
     assert "title: New title" in s.screen and "body: New body" in s.screen
     assert "overridden: title, body" in s.screen
     s.line("n")
@@ -559,7 +565,7 @@ def test_the_edit_of_a_ready_draft_then_yes_is_approved(pty: Pty, tmp_path: Path
     env.plan(plan_doc(description="New body", sha256=HASH2))
     s = ready_screen(pty, env)
     s.line("e")
-    s.wait_for(f"plan: {HASH2}")
+    drawn(s, f"plan: {HASH2}")
     s.line("y")
     assert s.wait_exit() == 1
     assert NOT_IMPLEMENTED in s.screen
@@ -580,7 +586,8 @@ def test_an_editor_abort_keeps_the_draft_and_returns_to_the_screen(
     s = ready_screen(pty, env)
     s.expect_unhandled = True  # the "die" editor leaves odd terminal modes behind
     s.line("e")
-    s.wait_for("edit abandoned")
+    s.wait_for("Press Enter to go back")
+    assert "edit abandoned" in s.screen
     assert "<U+" not in s.screen  # no control character is shown as a marker
     s.send(ENTER)
     back_on_screen(s, "edit abandoned")
@@ -598,7 +605,8 @@ def test_an_unchanged_edit_is_no_override_and_no_new_plan(pty: Pty, tmp_path: Pa
     env.plan(times=None)
     s = ready_screen(pty, env)
     s.line("e")
-    s.wait_for("nothing changed")
+    s.wait_for("Press Enter to go back")
+    assert "nothing changed" in s.screen
     s.send(ENTER)
     back_on_screen(s, "nothing changed")
     s.line("n")
@@ -623,7 +631,7 @@ def test_a_title_edit_searches_for_duplicates_again_and_a_body_edit_does_not(
     s = ready_screen(pty, env)
     assert "possible duplicates: DEMO-1" in s.screen
     s.line("e")
-    s.wait_for("title: Another title")
+    drawn(s, "title: Another title")
     s.line("n")
     assert s.wait_exit() == 20
     assert len([c for c in env.calls() if c[0] == "search"]) == 2  # title changed: searched again
@@ -643,7 +651,7 @@ def test_a_body_edit_does_not_search_again(pty: Pty, tmp_path: Path) -> None:
     )
     s = ready_screen(pty, env)
     s.line("e")
-    s.wait_for("overridden: body")
+    drawn(s, "overridden: body")
     s.line("n")
     assert s.wait_exit() == 20
     assert len([c for c in env.calls() if c[0] == "search"]) == 1
@@ -670,8 +678,8 @@ def test_a_terminal_too_narrow_offers_only_e_and_never_y(pty: Pty, tmp_path: Pat
     env.seed()
     env.plan()
     s = start(pty, env, cols=39)
-    s.wait_for("terminal too narrow: 40 columns needed")
-    assert "e edits, anything else cancels:" in s.screen
+    s.wait_for("e edits, anything else cancels:")
+    assert "terminal too narrow: 40 columns needed" in s.screen
     s.line("y")
     assert s.wait_exit() == 20
     clean(env, s)
@@ -682,7 +690,8 @@ def test_a_terminal_too_small_offers_only_e_and_never_y(pty: Pty, tmp_path: Path
     env.seed(notes="\n".join(f"n{i}" for i in range(10)))
     env.plan()
     s = start(pty, env, rows=12)
-    s.wait_for("terminal too small")
+    s.wait_for("e edits, anything else cancels:")
+    assert "terminal too small" in s.screen
     s.line("yes")
     assert s.wait_exit() == 20
     clean(env, s)
@@ -711,7 +720,7 @@ def test_the_key_never_changes_with_an_edit(pty: Pty, tmp_path: Path) -> None:
     env.plan(plan_doc(), times=None)
     s = ready_screen(pty, env, "--type", "Bug", "--set", "Points=3")
     s.line("e")
-    s.wait_for("title: New title")
+    drawn(s, "title: New title")
     s.line("n")
     assert s.wait_exit() == 20
     keys = {a for call in env.plan_calls() for a in call if a.startswith("--dedupe-key")}
@@ -792,7 +801,7 @@ def test_e_on_an_already_created_screen_without_a_key_edits_and_plans_again(
     s = start(pty, env)
     s.wait_for("its key is not known.")
     s.line("e")
-    s.wait_for(f"plan: {HASH2}")
+    drawn(s, f"plan: {HASH2}")
     s.line("n")
     assert s.wait_exit() == 20
     clean(env, s)

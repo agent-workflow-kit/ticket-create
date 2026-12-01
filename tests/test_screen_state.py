@@ -32,6 +32,7 @@ from ticket_create.screen_state import (
     dedupe_inputs,
     derive_screen,
     existing_ticket,
+    plan_and_screen,
     plan_round,
     prompt_line,
 )
@@ -574,6 +575,13 @@ def test_plan_round_passes_the_key_of_the_generation_to_ticketctl() -> None:
     client = FakeClient(ready())
     plan_round(client, request(), draft())
     assert client.requests[0].dedupe_key == f"ticket-create:{D0}"
+
+
+def test_plan_and_screen_returns_the_answer_and_the_same_screen_as_plan_round() -> None:
+    answer = ready()
+    got_answer, got_screen = plan_and_screen(FakeClient(answer), request(), draft())
+    assert got_answer is answer
+    assert got_screen == plan_round(FakeClient(answer), request(), draft())
 
 
 def test_plan_round_under_again_passes_the_next_key() -> None:
