@@ -94,11 +94,9 @@ class SiblingOutputError(ValueError):
     """A sibling tool's output was not the JSON object the caller needs."""
 
 
-# todo(#30): the interactive editor and the review screen need a program that talks to
-# the human's own terminal (an inherited-tty call with no pipes). Add that entry point
-# here, in the gateway, so the no-subprocess-outside-gateway test keeps holding.
 # ``run`` below never gives a child the caller's terminal; ``spawn_pty`` (further down)
-# gives a child a pseudo-terminal the caller owns, which is what the test harness uses.
+# gives a child a pseudo-terminal the caller owns, which is what the test harness uses;
+# ``start_interactive`` gives a child the human's own terminal (the editor, issue #30).
 def run(
     argv: Sequence[str],
     *,
@@ -649,3 +647,191 @@ def _set_window_size(fd: int, rows: int, cols: int) -> None:
     if not (0 < rows < 65536 and 0 < cols < 65536):
         raise ValueError("rows and cols must be between 1 and 65535")
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+
+class InteractiveStartError(OSError):
+    """:func:`start_interactive` could not start the program (the message says why)."""
+
+
+class InteractiveProcess:
+    """A child that owns the human's terminal while it runs (made by :func:`start_interactive`).
+
+    The child leads its own process group and shares the caller's session, so its
+    ``/dev/tty`` is the human's terminal. That group is the terminal's foreground group
+    from the start until the child is over (:meth:`close` hands the terminal back), so
+    the child can read the keyboard and its Ctrl-C reaches it and never the caller.
+    Every wait is bounded. Signals go only to the process group this object created, and
+    only while its leader is unreaped (so the group id cannot have been recycled). A
+    descendant that leaves the group with ``setsid`` is out of reach. A child that
+    stops itself (Ctrl-Z) is continued by :meth:`wait`: there is no shell to resume it.
+    """
+
+    def __init__(self, proc: subprocess.Popen[bytes], tty_fd: int) -> None:
+        self._proc = proc
+        self._tty_fd = tty_fd
+        self._lock = threading.Lock()
+        self._given_back = False
+        self.pid = proc.pid
+        self.returncode: int | None = None
+
+    def send_signal(self, sig: int) -> bool:
+        """Signal the child's process group; False when the leader is already reaped."""
+        with self._lock:
+            if self.returncode is not None:
+                return False
+            _signal_group(self.pid, sig)
+            return True
+
+    def wait(self, timeout: float) -> bool:
+        """True once the child has exited (its group is then killed, the leader reaped).
+
+        Returns after at most ``timeout`` seconds (one check when it is 0), so a caller
+        can poll between handling its own signals. The terminal goes back to the caller's
+        group as soon as the child is over.
+        """
+        deadline = time.monotonic() + max(timeout, 0.0)
+        while True:
+            with self._lock:
+                if self.returncode is not None or self._exited():
+                    self._take_terminal_back()
+                    return True
+                self._resume_if_stopped()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.01, remaining))
+
+    def _exited(self) -> bool:
+        """With the lock held: reap the leader if it has exited, killing the group first."""
+        if _HAS_WAITID:
+            if os.waitid(os.P_PID, self.pid, os.WEXITED | os.WNOWAIT | os.WNOHANG) is None:
+                return False
+            _kill_group(self.pid)
+            self.returncode = self._proc.wait()
+            return True
+        status = self._proc.poll()
+        if status is None:
+            return False
+        self.returncode = status
+        _kill_group(self.pid)
+        return True
+
+    def _resume_if_stopped(self) -> None:
+        """With the lock held: if the leader stopped itself (Ctrl-Z), continue the group.
+
+        There is no shell to resume it, so a stop would hang the caller and the terminal.
+        Without ``waitid`` (no stop report) the stop goes unnoticed.
+        """
+        if not _HAS_WAITID:
+            return
+        try:
+            stopped = os.waitid(os.P_PID, self.pid, os.WSTOPPED | os.WNOHANG)
+        except ChildProcessError:
+            return
+        if stopped is not None:
+            _signal_group(self.pid, signal.SIGCONT)
+
+    def close(self) -> None:
+        """Kill the group, reap the leader and hand the terminal back; safe to call twice."""
+        stuck = False
+        with self._lock:
+            if self.returncode is None:
+                _kill_group(self.pid)
+                try:
+                    self.returncode = self._proc.wait(timeout=_JOIN_GRACE)
+                except subprocess.TimeoutExpired:
+                    stuck = True
+            self._take_terminal_back()
+        if stuck:
+            raise PtyCloseError(
+                f"pid {self.pid} was still alive {_JOIN_GRACE} seconds after SIGKILL"
+            )
+
+    def _take_terminal_back(self) -> None:
+        if not self._given_back:
+            self._given_back = True
+            _set_foreground_group(self._tty_fd, os.getpgrp())
+
+
+def start_interactive(
+    argv: Sequence[str],
+    *,
+    env: Mapping[str, str],
+    tty_fd: int,
+    cwd: str | os.PathLike[str] | None = None,
+) -> InteractiveProcess:
+    """Start ``argv`` (no shell) with the terminal open on ``tty_fd`` as stdin, stdout and stderr.
+
+    The program lookup, the explicit ``env`` and the ``cwd`` check are those of
+    :func:`run`. The child gets its own process group (``process_group=0``, done by
+    ``Popen`` in C before the exec, so no Python code runs in the forked child and a lock
+    held by another thread, such as the lease renewal thread, cannot deadlock it) but stays
+    in the caller's session, so it keeps the controlling terminal. The group is made the
+    terminal's foreground group right after the start; if the child touched the terminal in
+    the few instructions before that, the kernel stopped it (SIGTTIN or SIGTTOU) and the
+    SIGCONT sent after the hand-over resumes it. Raises :class:`InteractiveStartError` when
+    the program cannot be started or the terminal cannot be handed over.
+    """
+    args = tuple(argv)
+    if not args:
+        raise ValueError("argv must not be empty")
+    if not all(isinstance(a, str) for a in args):
+        raise TypeError("argv must contain only strings")
+    if env is None:
+        raise TypeError("env is required: build an explicit environment (None is not accepted)")
+    early = _start_failure(args, dict(env), cwd)
+    if isinstance(early, GatewayResult):
+        raise InteractiveStartError(early.stderr)
+    try:
+        proc = subprocess.Popen(
+            args,
+            executable=early,
+            stdin=tty_fd,
+            stdout=tty_fd,
+            stderr=tty_fd,
+            env=dict(env),
+            cwd=None if cwd is None else Path(cwd),
+            process_group=0,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise InteractiveStartError(f"{args[0]}: cannot start: {exc}") from exc
+    try:
+        _set_foreground_group(tty_fd, proc.pid, strict=True)
+        _signal_group(proc.pid, signal.SIGCONT)
+    except BaseException as exc:
+        _set_foreground_group(tty_fd, os.getpgrp())  # never leave the terminal with a dead group
+        _kill_group(proc.pid)  # the leader is unreaped, so the group id is still ours
+        proc.wait()
+        if isinstance(exc, OSError):
+            raise InteractiveStartError(f"{args[0]}: cannot take the terminal: {exc}") from exc
+        raise
+    return InteractiveProcess(proc, tty_fd)
+
+
+def _set_foreground_group(tty_fd: int, pgid: int, *, strict: bool = False) -> None:
+    """Make ``pgid`` the terminal's foreground group (SIGTTOU blocked: the caller may not be)."""
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTTOU})
+    try:
+        try:
+            os.tcsetpgrp(tty_fd, pgid)
+        except OSError:
+            if strict:
+                raise
+        finally:
+            _drop_pending_sigttou(old)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+
+def _drop_pending_sigttou(old_mask: set[signal.Signals] | set[int]) -> None:
+    """Discard a SIGTTOU that arrived while it was blocked (it would stop us at the unblock)."""
+    if signal.SIGTTOU in old_mask:
+        return  # it was blocked before we started: the caller's own business
+    if hasattr(signal, "sigtimedwait"):
+        signal.sigtimedwait({signal.SIGTTOU}, 0)
+    elif signal.SIGTTOU in signal.sigpending() and threading.current_thread() is (
+        threading.main_thread()
+    ):
+        # No sigtimedwait (macOS): ignoring a signal discards it when it is pending.
+        previous = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+        signal.signal(signal.SIGTTOU, signal.SIG_DFL if previous is None else previous)
