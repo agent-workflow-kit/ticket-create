@@ -11,7 +11,8 @@ a ``BaseException`` from one finalizer would skip every later finalizer, includi
 deadline fixture's own ``finally``, and leave the following tests without a deadline. The
 conftest hooks call ``begin_teardown`` / ``end_teardown`` around the teardown phase;
 ``begin_teardown`` also arms a fresh one-shot timer, because the timer is spent when it fired
-in the test body.
+in the test body. It does both only while a ``deadline`` block is open: a skipped test never
+runs the autouse fixture, so nothing would clear that timer.
 
 What bounds a hang after the deadline already fired: a teardown gets its own fresh
 ``DEFAULT_SECONDS`` timer (above), so a hang in one teardown fails that test with an error and
@@ -37,6 +38,7 @@ from contextlib import contextmanager
 DEFAULT_SECONDS = 60.0
 
 _in_teardown = False
+_active = 0  # how many deadline blocks (with an installed handler) are open
 
 
 class TestDeadline(BaseException):
@@ -60,6 +62,10 @@ def available() -> bool:
 def begin_teardown() -> None:
     """Switch the deadline to ``TeardownDeadline`` and arm a fresh timer for the teardown."""
     global _in_teardown
+    if not _active:
+        # No deadline block is open (the test was skipped, or its setup failed before the autouse
+        # fixture ran): nothing would ever clear a timer armed now, and SIGALRM may be SIG_DFL.
+        return
     _in_teardown = True
     if available():
         signal.setitimer(signal.ITIMER_REAL, DEFAULT_SECONDS)
@@ -83,12 +89,15 @@ def deadline(seconds: float, name: str) -> Iterator[None]:
             raise TeardownDeadline(message)
         raise TestDeadline(message)
 
+    global _active
     entered = time.monotonic()
     old_handler = signal.signal(signal.SIGALRM, on_alarm)
     old_remaining, old_interval = signal.setitimer(signal.ITIMER_REAL, seconds)
+    _active += 1
     try:
         yield
     finally:
+        _active -= 1
         signal.setitimer(signal.ITIMER_REAL, 0)
         # signal.signal returns None for a handler not installed from Python
         signal.signal(signal.SIGALRM, signal.SIG_DFL if old_handler is None else old_handler)

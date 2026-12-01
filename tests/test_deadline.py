@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from . import deadline as deadline_module
 from .deadline import (
     DEFAULT_SECONDS,
     TeardownDeadline,
@@ -228,6 +229,28 @@ def test_a_teardown_gets_a_fresh_timer_after_the_body_one_fired() -> None:
         finally:
             end_teardown()
     finally:
+        signal.setitimer(signal.ITIMER_REAL, *saved)
+
+
+@needs_alarm
+def test_a_teardown_without_an_open_deadline_arms_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A skipped test never runs the autouse fixture, so nothing would clear a timer armed here."""
+    saved = signal.setitimer(signal.ITIMER_REAL, 0)
+    original = signal.getsignal(signal.SIGALRM)
+    sentinel = signal.SIG_DFL
+    monkeypatch.setattr(deadline_module, "_active", 0)
+    signal.signal(signal.SIGALRM, sentinel)
+    try:
+        begin_teardown()
+        assert signal.getitimer(signal.ITIMER_REAL) == (0.0, 0.0)
+        assert signal.getsignal(signal.SIGALRM) == sentinel
+        assert not deadline_module._in_teardown
+    finally:
+        end_teardown()
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, original)
         signal.setitimer(signal.ITIMER_REAL, *saved)
 
 
