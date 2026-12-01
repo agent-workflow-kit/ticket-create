@@ -133,7 +133,9 @@ def run(
     ``forward_signals`` and ``ignore_signals`` are for a long call the caller does not want to
     abandon (the draft session launch). While the child runs, each forwarded signal is sent to
     the child's process group (the call goes on waiting for it) and each ignored one is dropped;
-    the caller's handlers come back afterwards, on every exit. They take effect only in the
+    the caller's handlers come back afterwards, on every exit (a signal held for a child that never
+    started is then re-raised to the caller). An ignored signal gets a no-op handler, not SIG_IGN,
+    so the child does not inherit it as ignored across the exec. They take effect only in the
     main thread, and only for a child that started.
     """
     args = tuple(argv)
@@ -172,12 +174,29 @@ def run(
             )
         except FileNotFoundError as exc:
             return GatewayResult(
-                args, None, "", f"{args[0]}: {exc.strerror or 'not found'}", not_found=True
+                args,
+                None,
+                "",
+                f"{args[0]}: {exc.strerror or 'not found'}",
+                not_found=True,
+                forwarded_signal=router.forwarded,
             )
         except ValueError as exc:  # for example an environment name containing "="
-            return GatewayResult(args, None, "", f"{args[0]}: cannot start: {exc}")
+            return GatewayResult(
+                args,
+                None,
+                "",
+                f"{args[0]}: cannot start: {exc}",
+                forwarded_signal=router.forwarded,
+            )
         except OSError as exc:
-            return GatewayResult(args, None, "", f"{args[0]}: {exc.strerror or exc}")
+            return GatewayResult(
+                args,
+                None,
+                "",
+                f"{args[0]}: {exc.strerror or exc}",
+                forwarded_signal=router.forwarded,
+            )
 
         router.attach(proc)
         out = _Capture(proc.stdout, max_output)
@@ -195,18 +214,17 @@ def run(
             router.done = True  # from here a forwarded signal must not reach the group
             proc.wait()
         else:
-            # Fallback (no ``os.waitid``, for example macOS): ``wait`` reaps the leader, so
-            # the group id is no longer reserved when it is killed. The window is tiny and
-            # the group is one this call created; it is the documented weaker order.
-            try:
-                proc.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                timed_out = True
+            # Fallback (no ``os.waitid``, for example macOS): the leader is reaped before the
+            # group is killed, so the group id is no longer reserved then; the window is tiny
+            # and the group is one this call created (the documented weaker order). The reap
+            # and ``done`` are made atomic against the forwarded signals by blocking them
+            # around each poll, so the forwarder cannot killpg a recycled group in between.
+            timed_out = not router.wait_reaping(proc, timeout)
+            if timed_out:
                 _kill_group(proc.pid)
                 router.done = True
                 proc.wait()
             else:
-                router.done = True
                 _kill_group(proc.pid)
     except BaseException:
         # Signal the group only while the leader is unreaped (its pid is still reserved).
@@ -217,6 +235,7 @@ def run(
         raise
     finally:
         router.restore()
+        router.redeliver()
 
     deadline = time.monotonic() + _JOIN_GRACE
     for t in threads:
@@ -233,6 +252,10 @@ def run(
         incomplete=incomplete,
         forwarded_signal=router.forwarded,
     )
+
+
+def _drop(_signum: int, _frame: object) -> None:
+    """Handler for an ignored signal: unlike SIG_IGN it resets to the default on exec."""
 
 
 class _SignalRouter:
@@ -264,7 +287,9 @@ class _SignalRouter:
             for sig in self._forward:
                 self._previous.append((sig, signal.signal(sig, self._handle)))
             for sig in self._ignore:
-                self._previous.append((sig, signal.signal(sig, signal.SIG_IGN)))
+                # A no-op handler, not SIG_IGN: an ignored disposition would survive the exec
+                # and the child (and its whole tree) would start with the signal ignored.
+                self._previous.append((sig, signal.signal(sig, _drop)))
         except BaseException:
             self.restore()
             raise
@@ -277,6 +302,34 @@ class _SignalRouter:
             except IndexError:
                 break
             self._send(signum)
+
+    def wait_reaping(self, proc: subprocess.Popen[bytes], timeout: float | None) -> bool:
+        """Wait for the leader (reaping it) with ``done`` set atomically; False on a timeout."""
+        if not hasattr(signal, "pthread_sigmask") or not self._forward or not self._active:
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return False
+            self.done = True
+            return True
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            old = signal.pthread_sigmask(signal.SIG_BLOCK, self._forward)
+            try:
+                if proc.poll() is not None:
+                    self.done = True  # still blocked: a pending signal sees ``done``
+                    return True
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK, old)
+            if deadline is not None and time.monotonic() >= deadline:
+                return False
+            time.sleep(0.01)
+
+    def redeliver(self) -> None:
+        """Hand signals held for a child that never started to the caller's own handlers."""
+        held, self._held = self._held, []
+        for signum in held:
+            signal.raise_signal(signum)
 
     def restore(self) -> None:
         previous, self._previous = self._previous, []

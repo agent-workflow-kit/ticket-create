@@ -796,3 +796,84 @@ def test_a_signal_after_the_leader_is_reaped_signals_nobody(
             signal.signal(sig, handler)
     assert res.returncode == 0
     assert [s for _pid, s in sent if s == signal.SIGTERM] == []
+
+
+# --- review fixes: ignored disposition across exec, early-return signals, fallback window ---
+
+
+def test_an_ignored_signal_is_not_ignored_in_the_child_but_the_caller_survives_it(
+    tmp_path: Path,
+) -> None:
+    ready = tmp_path / "ready"
+    code = (
+        "import signal, time\n"
+        f"open({str(ready)!r}, 'w').write('x')\n"
+        "time.sleep(1.0)\n"
+        "print(signal.getsignal(signal.SIGINT) == signal.SIG_IGN)\n"
+    )
+    before = signal.signal(signal.SIGINT, signal.SIG_DFL)
+    try:
+        thread = _raise_when_ready(ready, signal.SIGINT)  # SIGINT to ourselves during the run
+        res = run_py(code, timeout=25, ignore_signals=(signal.SIGINT,))
+        thread.join(5)
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert (res.returncode, res.stdout) == (0, "False\n")
+
+
+@pytest.mark.parametrize("failure", [FileNotFoundError("x"), ValueError("x"), OSError("x")])
+def test_a_held_signal_is_redelivered_when_the_child_cannot_start(
+    monkeypatch: pytest.MonkeyPatch, failure: Exception
+) -> None:
+    seen: list[int] = []
+
+    def caller_handler(signum: int, frame: object) -> None:
+        seen.append(signum)
+
+    def failing(*_args: object, **_kwargs: object) -> None:
+        os.kill(os.getpid(), signal.SIGTERM)  # lands while only the router is installed
+        time.sleep(0.05)
+        raise failure
+
+    before = signal.signal(signal.SIGTERM, caller_handler)
+    try:
+        monkeypatch.setattr(gateway.subprocess, "Popen", failing)
+        res = gateway.run(["/bin/true"], env={}, forward_signals=(signal.SIGTERM,))
+        assert signal.getsignal(signal.SIGTERM) is caller_handler
+    finally:
+        signal.signal(signal.SIGTERM, before)
+    assert seen == [signal.SIGTERM]
+    assert res.forwarded_signal == signal.SIGTERM
+
+
+def test_without_waitid_a_signal_between_the_reap_and_done_signals_nobody(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(gateway, "_HAS_WAITID", False)
+    real = subprocess.Popen
+    sent: list[int] = []
+
+    def record(pid: int, sig: int) -> None:
+        sent.append(sig)
+
+    class Racing(real):  # type: ignore[misc, valid-type]
+        raced = False
+
+        def _handle_exitstatus(self, *args: Any, **kwargs: Any) -> None:
+            # called right after the reap, before ``returncode`` is set
+            if not Racing.raced:
+                Racing.raced = True
+                os.kill(os.getpid(), signal.SIGTERM)
+                time.sleep(0.05)
+            super()._handle_exitstatus(*args, **kwargs)  # pyright: ignore[reportAttributeAccessIssue]
+
+    before = _raising_handlers(signal.SIGTERM)
+    try:
+        monkeypatch.setattr(gateway.subprocess, "Popen", Racing)
+        monkeypatch.setattr(gateway, "_signal_group", record)
+        res = run_py("pass", timeout=15, forward_signals=(signal.SIGTERM,))
+    finally:
+        for sig, handler in before.items():
+            signal.signal(sig, handler)
+    assert res.returncode == 0
+    assert signal.SIGTERM not in sent
