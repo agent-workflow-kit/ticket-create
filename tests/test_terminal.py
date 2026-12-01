@@ -15,8 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from ticket_create import gateway
-from ticket_create.terminal import Tty, prompt
+from ticket_create import gateway, terminal
+from ticket_create.terminal import SignalExit, Tty, prompt
 
 from .pty_session import BACKSPACE, ENTER, PtySession, base_env
 
@@ -202,6 +202,42 @@ def test_ctrl_c_at_the_prompt_exits_130_and_restores_the_terminal(pty: Pty) -> N
     assert "restored=True" in s.screen
     assert "accepted=" not in s.screen
     assert s.wait_exit() == 130
+
+
+class AnsweringTty(Tty):
+    """A terminal whose answer arrives with the question; the writes are recorded."""
+
+    def __init__(self, fd: int, master: int, answer: bytes) -> None:
+        super().__init__(fd)
+        self._master = master
+        self._answer = answer
+        self.written: list[str] = []
+
+    def write(self, text: str) -> None:
+        self.written.append(text)
+        super().write(text)
+        if len(self.written) == 1:
+            os.write(self._master, self._answer)
+
+
+@pytest.mark.parametrize("raised", [KeyboardInterrupt, SignalExit(130, signal.SIGINT)])
+def test_ctrl_c_while_draining_extra_input_closes_the_line_and_exits_130(
+    monkeypatch: pytest.MonkeyPatch, raised: BaseException
+) -> None:
+    def interrupted(fd: int) -> bool:
+        raise raised
+
+    monkeypatch.setattr(terminal, "_left_over", interrupted)
+    master, slave = os.openpty()
+    tty = AnsweringTty(slave, master, b"y\n")
+    try:
+        with pytest.raises(SignalExit) as caught:
+            prompt(tty, "Create? [y/N] ")
+        assert caught.value.code == 130
+        assert tty.written[1] == "\n"  # the question, then the closing newline
+    finally:
+        tty.close()
+        os.close(master)
 
 
 @pytest.mark.parametrize(

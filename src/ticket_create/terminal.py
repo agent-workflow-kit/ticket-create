@@ -212,7 +212,14 @@ def prompt(tty: Tty, question: str) -> bool:
             raise
         except OSError:
             data = b""
-        extra = data.endswith(b"\n") and _left_over(fd)
+        try:
+            extra = data.endswith(b"\n") and _left_over(fd)
+        except KeyboardInterrupt:
+            _close_line(tty)
+            raise SignalExit(130, signal.SIGINT) from None
+        except SignalExit:
+            _close_line(tty)
+            raise
         termios.tcflush(fd, termios.TCIFLUSH)
         try:
             tty.write(_PASTE_OFF)
