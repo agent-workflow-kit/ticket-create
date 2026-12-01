@@ -186,6 +186,10 @@ A lookup error (`AgentLookupError`, or an agent-spawn call that failed or timed 
 | `created` | exit 20 `already_created` | new generation, full create | sprint-only run | exit 20 `already_created` | allowed |
 | `sprint_failed` | sprint-only run (the stored sprint) | new generation, full create | sprint-only run | exit 20 `already_created` | allowed |
 
+`create --again` wins over `--sprint`: with both flags the cell is the `--again` cell and the new generation carries the sprint. On a `ready` draft that combination is exit 2 `invalid_combination`.
+
+`enter` applies the live check and the Gate cell before the lease and again under it. The re-read ignores the caller's own lease, so it never makes the draft live, and a change since the first read (a status, a new agent, a deleted draft) is refused by the second pass, which releases the lease. `--dry-run` runs the first read and both refusals only and takes no lease. A malformed agent record, or a record whose id differs from the stored one, is a lookup error (exit 12 `lower_failed`), never "no agent". Deleting a draft (T2, T18, T19) deletes its lease row; the holder's renewal, which reads the draft row and the lease rows in the same transaction as its update, ends without a `lost` event and its release returns false, which is not an error, but only when the draft row and every lease row of the draft are gone. A lease row with another token is a takeover (`lost`), whether or not the draft row exists, because `enter` holds the lease before a new draft's row exists.
+
 ## Draft order
 
 `draft` performs these steps in order. `draft --continue` follows the Continue order. An error before any run produced a session (steps 3 to 6: a prompt-file error, a failed kind check, or agent-spawn ending the launch with no run: exit 10, 11, 12, 13, 20 or 21) deletes the row of a new draft and tears down an agent record the launch made (read `agent_id` from the error envelope). When that teardown fails, the row of a new draft is kept as `failed` with `failure.code` `launch_failed` and the `agent_id` (T2), the warning names the agent and `agent-spawn teardown AGENT_ID`, and `discard` or `prune` retries it; for a continued draft a failed teardown is a warning and the draft stays as it was. Prefetch failures are warnings and never fail the draft.
@@ -635,7 +639,7 @@ Exit 13 escalates and any other non-zero exit vetoes (exit 11) for `pre-draft`; 
 | `agent-spawn launch`, `resume` | 0, 13 to 18 | the Session outcomes table (an exit 13 with `phase: launch` and no run is below) | none |
 | | 22 | cannot happen (no `--wait-timeout`) | none |
 | | any exit that produced no run | the pre-run error rule of the Draft order, mapped as the next table | none |
-| `agent-spawn show`, `list` (the agent lookup of Gate) | any failure other than exit 10 for a stored id, or two or more label hits | exit 12 `lower_failed` (`prune`: the draft is skipped, `list`: agent `unknown`); never read as no agent | none |
+| `agent-spawn show`, `list` (the agent lookup of Gate) | any failure other than exit 10 for a stored id, or two or more label hits | exit 12 `lower_failed` (`prune`: the draft is skipped, `list`: agent `unknown`); never read as no agent; the error carries `details.tool` only (no `lower_error`, no agent-spawn output); a missing program says it was not found | none |
 
 An error before any run produced a session (agent-spawn ending a launch or resume with no run, or the kind check) maps as follows.
 
