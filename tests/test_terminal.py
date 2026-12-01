@@ -164,6 +164,20 @@ def test_prompt_forces_canonical_mode_echo_and_signals_and_restores_them(pty: Pt
     assert "restored=True" in s.screen  # the raw mode it arrived in is back
 
 
+def test_a_typed_escape_is_echoed_as_caret_bracket_even_when_the_terminal_had_echoctl_off(
+    pty: Pty,
+) -> None:
+    """The prompt forces ECHOCTL on (issue #86), like the viewer: no raw ESC reaches the screen."""
+    s = pty(child("tc-prompt", "noctl"))
+    s.wait_for(PROMPT)
+    s.send("\x1b[31mX")  # no Enter: the bytes wait in the line editor and are echoed
+    s.wait_for("^[[31mX", timeout=5)  # a raw ESC would be eaten by the emulator as a color code
+    s.send("\x15" + ENTER)  # kill the line, then an empty answer
+    s.wait_for("restored=")
+    assert not s.emulator.unhandled
+    assert s.wait_exit() == 0
+
+
 class HangUpTty(Tty):
     """A terminal whose answer arrives with the question and whose later writes fail (EIO)."""
 
@@ -310,3 +324,37 @@ def test_terminal_session_restores_termios_and_the_modes_on_every_exit(
     assert e.cursor_visible
     assert e.autowrap
     assert s.wait_exit() == code
+
+
+# --- deferred signals -------------------------------------------------------------------------
+
+
+def test_deferred_signals_hold_a_signal_until_the_block_ends_then_raise_signal_exit() -> None:
+    from ticket_create.terminal import deferred_signals
+
+    seen: list[str] = []
+
+    def boom(signum: int, frame: object) -> None:  # what a signal does outside the block
+        raise AssertionError("the previous handler ran inside the block")
+
+    old = signal.signal(signal.SIGTERM, boom)
+    try:
+        with pytest.raises(SignalExit) as caught:
+            with deferred_signals():
+                signal.raise_signal(signal.SIGTERM)
+                signal.raise_signal(signal.SIGINT)  # only the first is remembered
+                seen.append("the block ran to its end")
+        assert signal.getsignal(signal.SIGTERM) is boom  # restored before the raise
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    assert seen == ["the block ran to its end"]
+    assert (caught.value.code, caught.value.signum) == (143, signal.SIGTERM)
+
+
+def test_deferred_signals_without_a_signal_change_nothing() -> None:
+    from ticket_create.terminal import deferred_signals
+
+    before = signal.getsignal(signal.SIGINT)
+    with deferred_signals():
+        pass
+    assert signal.getsignal(signal.SIGINT) is before

@@ -14,18 +14,21 @@ import re
 import shlex
 import signal
 import sys
+import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from ticket_create import drafts
-from ticket_create.create import NOT_IMPLEMENTED
+from ticket_create.create import NOT_IMPLEMENTED, Review
 from ticket_create.drafts import DraftWarning
+from ticket_create.screen_state import ScreenState
 from ticket_create.state import open_store
 
-from .create_support import BODY, D0, HASH1, HASH2, KEY0, Env, plan_doc
-from .pty_session import ENTER, PtySession
+from .create_support import BODY, D0, HASH1, HASH2, KEY0, PLAN_SCHEMA, Env, plan_doc
+from .pty_session import ENTER, PtySession, ScreenTimeout
 from .support import load_sample
 
 CHILD = str(Path(__file__).parent / "pty_child.py")
@@ -393,6 +396,72 @@ def test_a_resize_after_viewing_drops_the_next_y(pty: Pty, tmp_path: Path) -> No
     clean(env, s)
 
 
+def to_last_page(s: PtySession) -> None:
+    """Press Enter on the viewer until its last page of its last cut item is on the screen."""
+    pattern = r"cut item (\d+) of (\d+), page (\d+) of (\d+)"
+
+    def header(text: str) -> tuple[str, ...] | None:
+        match = re.search(pattern, text)
+        return match.groups() if match and viewer_page(text) is not None else None
+
+    s.wait_for(lambda e: header(e.text()) is not None)
+    for _ in range(60):
+        got = header(s.screen)
+        assert got is not None
+        if got[0] == got[1] and got[2] == got[3]:
+            return
+        s.send(ENTER)
+        s.wait_for(lambda e, got=got: header(e.text()) not in (None, got))
+    raise AssertionError(f"the viewer never reached its last page\n{s.dump()}")
+
+
+def test_a_resize_on_the_last_page_of_the_viewer_clears_what_was_seen(
+    pty: Pty, tmp_path: Path
+) -> None:
+    """The size read before the draw (not only the one read after the answer) drops ``seen``."""
+    env = long_env(tmp_path)
+    s = start(pty, env)
+    s.wait_for(CUT_PROMPT)
+    s.line("v")
+    to_last_page(s)
+    s.resize(24, 70)  # while the last page is shown: the item then counts as seen
+    s.send(ENTER)
+    # at 70 columns the cut prompt wraps, so only its first words are looked for
+    s.wait_for(
+        lambda e: (
+            viewer_page(e.text()) is None and ("item(s) are cut" in e.text() or READY in e.text())
+        )
+    )
+    assert "item(s) are cut" in s.screen and READY not in s.screen  # nothing counts as seen
+    s.line("y")
+    assert s.wait_exit() == 20
+    clean(env, s)
+
+
+def test_input_typed_before_the_screen_is_drawn_never_answers_it(pty: Pty, tmp_path: Path) -> None:
+    env = Env(tmp_path)
+    env.seed()
+    env.scenario.add(
+        "ticketctl",
+        match=["create", "--dry-run"],
+        stdout_json=plan_doc(),
+        schema=PLAN_SCHEMA,
+        delay=2.0,  # the plan call is recorded first and then takes 2 s: the terminal is open
+    )
+    s = start(pty, env)
+    deadline = time.monotonic() + 20
+    while not env.plan_calls():  # the call is recorded: the terminal is open, no screen yet
+        assert time.monotonic() < deadline, "the plan call was never made"
+        time.sleep(0.02)
+    s.send("y\n")  # typed ahead: nothing has asked a question yet
+    s.wait_for(READY)  # written after the reader flushed what was typed ahead
+    with pytest.raises(ScreenTimeout):  # a stale y that was kept would end the call now
+        s.wait_exit(timeout=1.0)
+    s.line("n")
+    assert s.wait_exit() == 20
+    clean(env, s)
+
+
 def test_e_clears_the_set_of_shown_items(pty: Pty, tmp_path: Path) -> None:
     env = Env(tmp_path, editor=editor("exit", "1"))  # an editor that fails: the draft is unchanged
     env.seed(body_md=LONG_BODY)
@@ -570,6 +639,28 @@ def test_the_edit_of_a_ready_draft_then_yes_is_approved(pty: Pty, tmp_path: Path
     s.line("y")
     assert s.wait_exit() == 1
     assert NOT_IMPLEMENTED in s.screen
+    clean(env, s)
+
+
+def test_a_flag_override_and_an_edit_in_one_call_are_listed_in_order(
+    pty: Pty, tmp_path: Path
+) -> None:
+    env = Env(tmp_path, editor=editor("write", "New title\\n\\nNew body"))
+    env.seed()
+    env.plan(plan_doc(sha256=HASH1))
+    env.plan(plan_doc(description="New body", sha256=HASH2))
+    s = start(pty, env, "--type", "Bug")
+    s.wait_for(READY)
+    s.line("e")
+    drawn(s, f"plan: {HASH2}")
+    assert "overridden: type, title, body" in s.screen
+    s.line("n")
+    assert s.wait_exit() == 20
+    row = env.row()
+    assert (row.type, row.title, row.body_md) == ("Bug", "New title", "New body")
+    assert row.overrides == ("type", "title", "body")
+    first, second = env.plan_calls()
+    assert "--type=Bug" in first and "--type=Bug" in second
     clean(env, s)
 
 
@@ -869,3 +960,41 @@ def test_the_result_file_holds_the_document_of_a_declined_call(pty: Pty, tmp_pat
     assert doc["dry_run"] is False and doc["plan"]["state"] == "ready"
     assert doc["error"]["code"] == "refused" and doc["error"]["reason"] == "declined"
     assert doc["plan"]["plan_sha256"] == HASH1
+
+
+# --- the answers a screen offers ----------------------------------------------------------------
+
+
+def _screen_state(state: str, existing_key: str | None) -> ScreenState:
+    return ScreenState(
+        state=state,  # type: ignore[arg-type]
+        existing_key=existing_key,
+        blocked=None,
+        reason_code=None,
+        hint=None,
+        provider_text="",
+        warnings=(),
+        warning_counts=(),
+        earlier_attempts=None,
+        prompt="",
+        decline_exit=20,
+    )
+
+
+@pytest.mark.parametrize(
+    ("state", "key", "offered"),
+    [
+        ("already_created", "PROJ-7", ("accept",)),
+        ("already_created", None, ("e",)),
+        ("ready", None, ("y", "yes", "v", "e")),
+    ],
+)
+def test_every_cut_item_seen_offers_y_only_on_a_ready_screen(
+    state: str, key: str | None, offered: tuple[str, ...]
+) -> None:
+    """Whatever ``seen`` holds, an ``already_created`` screen never offers ``y`` or ``yes``."""
+    planned = SimpleNamespace(screen=_screen_state(state, key))
+    got = Review._offered(None, planned, 2, True, False)  # type: ignore[arg-type]
+    assert got == offered
+    if state == "ready":  # a refused (too small) screen offers only e
+        assert Review._offered(None, planned, 2, True, True) == ("e",)  # type: ignore[arg-type]

@@ -79,6 +79,36 @@ def raise_on_signals() -> Iterator[None]:
             signal.signal(sig, old)
 
 
+@contextmanager
+def deferred_signals() -> Iterator[None]:
+    """Hold SIGINT, SIGHUP and SIGTERM until the block ends, then raise :class:`SignalExit`.
+
+    For a short cleanup that must run to its end (delete the work directory, release the lease)
+    and for the few lines between making a resource and handing it to its owner. The first
+    signal that arrives is remembered; the previous handlers come back first and then the
+    :class:`SignalExit` of that signal is raised (a block that raised on its own is replaced by
+    it: the human's signal wins). Outside the main thread nothing can be installed and the
+    block runs unchanged.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    got: list[int] = []
+
+    def remember(signum: int, _frame: FrameType | None) -> None:
+        if not got:
+            got.append(signum)
+
+    previous = {sig: signal.signal(sig, remember) for sig in _SIGNAL_CODES}
+    try:
+        yield
+    finally:
+        for sig, old in previous.items():
+            signal.signal(sig, old)
+        if got:
+            raise SignalExit(_SIGNAL_CODES[signal.Signals(got[0])], got[0])
+
+
 def human_present() -> bool:
     """True exactly when ``/dev/tty`` opens for reading and writing.
 
@@ -217,7 +247,9 @@ def read_answer(tty: Tty, question: str) -> str | None:
     with terminal_session(tty):
         attrs = termios.tcgetattr(fd)
         attrs[0] |= termios.ICRNL
-        attrs[3] |= termios.ICANON | termios.ECHO | termios.ISIG | termios.ECHOE
+        attrs[3] |= (
+            termios.ICANON | termios.ECHO | termios.ISIG | termios.ECHOE | termios.ECHOCTL
+        )  # ECHOCTL: a typed ESC shows as ^[, never raw (issue #86)
         termios.tcsetattr(fd, termios.TCSAFLUSH, attrs)  # also drops pending input
         termios.tcflush(fd, termios.TCIFLUSH)
         try:

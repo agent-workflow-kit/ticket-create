@@ -47,6 +47,19 @@ def test_each_text_is_one_0600_file_with_its_content_verbatim(tmp_path: Path) ->
         assert path.parent == w.path
 
 
+def test_a_restrictive_umask_still_gives_0700_and_0600_and_verifies(tmp_path: Path) -> None:
+    (tmp_path / "tmp").mkdir()  # the state directory exists (and is usable) before the call
+    old = os.umask(0o277)  # would leave 0400 files and a 0500 directory
+    try:
+        w = make(tmp_path, fields={"Points": "3"})
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(os.lstat(w.path).st_mode) == 0o700
+    for path in (w.title_file, w.body_file, w.field_files[0][1]):
+        assert stat.S_IMODE(os.lstat(path).st_mode) == 0o600
+    w.verify()  # an untouched directory is not "input_changed"
+
+
 def test_a_file_never_carries_a_name_taken_from_the_text(tmp_path: Path) -> None:
     w = make(tmp_path, fields={"a b.c": "y", "Other": "z"})
     for _, path in w.field_files:

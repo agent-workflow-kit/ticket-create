@@ -9,6 +9,10 @@ arguments the plan call is made with. The review loop on a pseudo-terminal is in
 from __future__ import annotations
 
 import json
+import os
+import signal
+import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -16,8 +20,12 @@ import pytest
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
-from ticket_create import drafts
+from ticket_create import drafts, lease
+from ticket_create.create import Cancelled, Review
 from ticket_create.drafts import DraftWarning
+from ticket_create.state import open_store
+from ticket_create.terminal import Tty
+from ticket_create.workdir import Workdir
 
 from .create_support import (
     BODY,
@@ -458,7 +466,10 @@ def test_a_fixed_type_the_artifact_changed_is_kept_and_adopted_with_create_type(
     doc = json.loads(out)
     assert code == 0 and arg(env.plan_calls()[0], "type") == "Task"  # the fixed value is kept
     assert doc["plan"]["type"] == "Task"
-    assert {"code": "fixed_field_changed", "message": "type"} in doc["warnings"]
+    assert {
+        "code": "fixed_field_changed",
+        "message": "the artifact changed the fixed field type",
+    } in doc["warnings"]
     # `create --type Bug` adopts the suggestion: it is an override, and the suggestion is spent.
     code, out, _ = env.run("--dry-run", "--json", "--type", "Bug")
     doc = json.loads(out)
@@ -614,3 +625,160 @@ def _ticket(key: str, type_: str, title: str) -> dict[str, Any]:
 def test_the_helpers_build_valid_documents() -> None:
     assert _ticket("PROJ-1", "Task", "T")["tickets"][0]["key"] == "PROJ-1"
     assert NOW.endswith("Z")
+
+
+# --- the sprint freeze and the facts text -----------------------------------------------------
+
+
+@pytest.mark.parametrize("step", ["pending", "done", "failed"])
+def test_a_dry_run_that_changes_a_frozen_sprint_is_refused_like_the_real_call(
+    env: Env, step: str
+) -> None:
+    env.seed(sprint=drafts.Sprint(selector="open", id="5", name="Sprint 5", step=step))
+    env.plan()
+    code, out, _ = env.run("--dry-run", "--json", "--sprint", "next")
+    assert code == 20, out
+    assert json.loads(out)["error"]["reason"] == "attempt_recorded"
+    assert env.calls() == []  # refused before the plan call
+
+
+def test_a_dry_run_with_the_same_sprint_selector_is_not_a_change(env: Env) -> None:
+    env.seed(sprint=drafts.Sprint(selector="open", id="5", name="Sprint 5", step="done"))
+    env.plan()
+    assert env.run("--dry-run", "--sprint", "open")[0] == 0
+
+
+def test_a_provider_text_with_line_breaks_cannot_forge_a_state_line(env: Env) -> None:
+    env.seed()
+    env.fail(
+        22,
+        "invalid_request",
+        reason="empty_body",
+        message="nope\n state: ready \nplan: " + "9" * 64 + "\r\nhint: x",
+    )
+    code, out, _ = env.run("--dry-run")
+    assert code == 22
+    lines = out.splitlines()
+    assert [ln for ln in lines if ln.startswith("state:")] == ["state: blocked"]
+    assert [ln for ln in lines if ln.startswith("plan:")] == ["plan: none"]
+    assert len([ln for ln in lines if ln.startswith("reason:")]) == 1
+    assert [ln for ln in lines if ln.startswith("hint:")] == [ln for ln in lines if "press e" in ln]
+
+
+def test_a_draft_warning_in_the_result_has_text_not_the_bare_field_name(env: Env) -> None:
+    env.seed(warnings=(DraftWarning("fixed_field_changed", "type", "Bug"),))
+    env.plan()
+    code, out, _ = env.run("--dry-run", "--json")
+    assert code == 0
+    doc = json.loads(out)
+    assert_create_doc(doc)
+    got = [w for w in doc["warnings"] if w["code"] == "fixed_field_changed"]
+    assert got == [
+        {"code": "fixed_field_changed", "message": "the artifact changed the fixed field type"}
+    ]
+
+
+# --- the lease, and signals during the cleanup -------------------------------------------------
+
+
+def _devnull_tty() -> Tty:
+    return Tty(os.open(os.devnull, os.O_RDWR))
+
+
+def _lease_count(env: Env) -> int:
+    with open_store(env.env) as store:
+        return store.conn.execute("SELECT count(*) FROM lease").fetchone()[0]
+
+
+def test_the_lease_is_renewed_while_the_prompt_is_open(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A review that outlasts the lease's time to live must not lose it (design: 20 s thread)."""
+    env.seed()
+    env.plan()
+    monkeypatch.setattr("ticket_create.create.open_tty", _devnull_tty)
+    acquire = lease.acquire
+    monkeypatch.setattr(lease, "acquire", lambda *a, **k: acquire(*a, **{**k, "interval": 0.05}))
+    seen: dict[str, bool] = {}
+
+    def expiry() -> float:
+        with open_store(env.env) as store:
+            return store.conn.execute("SELECT expires_at FROM lease").fetchone()[0]
+
+    def interactive(self: Review, tty: Tty) -> Cancelled:
+        planned = self.plan()
+        first = expiry()
+        deadline = time.monotonic() + 10
+        while expiry() == first and time.monotonic() < deadline:
+            time.sleep(0.05)
+        seen["renewed"] = expiry() != first
+        return Cancelled(planned)
+
+    monkeypatch.setattr(Review, "interactive", interactive)
+    code, _, _ = env.run(human=True)
+    assert code == 20
+    assert seen == {"renewed": True}
+    assert _lease_count(env) == 0
+
+
+class _Unhandled(BaseException):
+    """What a SIGTERM raises where the command had no handler installed (the test survives)."""
+
+
+@pytest.fixture
+def guarded_sigterm() -> Iterator[None]:
+    """A SIGTERM outside the command's own handlers raises instead of ending the test run."""
+
+    def boom(signum: int, frame: object) -> None:
+        raise _Unhandled
+
+    old = signal.signal(signal.SIGTERM, boom)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, old)
+
+
+def test_a_signal_during_the_cleanup_is_deferred_until_the_cleanup_is_done(
+    env: Env, monkeypatch: pytest.MonkeyPatch, guarded_sigterm: None
+) -> None:
+    env.seed()
+    env.plan()
+    monkeypatch.setattr("ticket_create.create.open_tty", _devnull_tty)
+    close = Review.close
+
+    def interrupted(self: Review) -> None:
+        signal.raise_signal(signal.SIGTERM)  # arrives while the work directory is still there
+        assert self.workdir is not None and self.workdir.path.exists()
+        close(self)
+
+    monkeypatch.setattr(Review, "close", interrupted)
+
+    def interactive(self: Review, tty: Tty) -> Cancelled:
+        return Cancelled(self.plan())
+
+    monkeypatch.setattr(Review, "interactive", interactive)
+    previous = signal.getsignal(signal.SIGTERM)
+    code, _, _ = env.run(human=True)
+    assert code == 143  # the signal ends the call, after the cleanup
+    assert _lease_count(env) == 0
+    assert list((env.state_home / "ticket-create" / "tmp").iterdir()) == []
+    assert signal.getsignal(signal.SIGTERM) == previous
+
+
+def test_a_signal_right_after_the_work_directory_is_made_leaves_none_behind(
+    env: Env, monkeypatch: pytest.MonkeyPatch, guarded_sigterm: None
+) -> None:
+    env.seed()
+    env.plan()
+    create = Workdir.create
+
+    def signalled(root: Path, draft: drafts.Draft) -> Workdir:
+        made = create(root, draft)
+        signal.raise_signal(signal.SIGTERM)  # between the directory and its owner
+        return made
+
+    monkeypatch.setattr(Workdir, "create", staticmethod(signalled))
+    code, _, _ = env.run("--dry-run")
+    assert code == 143
+    assert list((env.state_home / "ticket-create" / "tmp").iterdir()) == []

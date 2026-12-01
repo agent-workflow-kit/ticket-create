@@ -372,13 +372,26 @@ def existing_ticket(client: _GetClient, screen: ScreenState, *, site: str) -> tc
     return client.get(screen.existing_key, site=site, fields=EXISTING_FIELDS)
 
 
-def check_freeze(stored: Draft, *, site: str, project: str, again: bool = False) -> None:
+def check_freeze(
+    stored: Draft,
+    *,
+    site: str,
+    project: str,
+    again: bool = False,
+    sprint_changed: bool = False,
+) -> None:
     """Refuse a ``site`` or ``project`` that differs once an attempt could have landed.
 
     A pure helper of ``create`` step 2 (#35 calls it before the dry-run, for the dry-run path
     that never reaches T9). It shares T9's predicate (``transitions.attempt_recorded``), so both
     raise ``Refused("attempt_recorded")`` for the same drafts; ``again`` lifts the freeze.
+    ``sprint_changed`` (the call gave a sprint selector or board that differs from the stored
+    one) is refused once the sprint step has started, ``again`` or not, as T9 does.
     """
+    if sprint_changed and stored.sprint.step != "none":
+        raise transitions.Refused(
+            "refused", "attempt_recorded", "the sprint is frozen once its step has started"
+        )
     if again or not transitions.attempt_recorded(stored):
         return
     for column, given, kept in (("site", site, stored.site), ("project", project, stored.project)):

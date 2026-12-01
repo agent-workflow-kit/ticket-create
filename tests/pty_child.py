@@ -172,6 +172,10 @@ def mode_tc_prompt() -> None:
         attrs = termios.tcgetattr(tty.fd)
         attrs[3] &= ~(termios.ICANON | termios.ECHO | termios.ISIG)
         termios.tcsetattr(tty.fd, termios.TCSANOW, attrs)
+    if "noctl" in flags:  # a terminal that echoes control characters raw (ECHOCTL off)
+        attrs = termios.tcgetattr(tty.fd)
+        attrs[3] &= ~termios.ECHOCTL
+        termios.tcsetattr(tty.fd, termios.TCSANOW, attrs)
     before = termios.tcgetattr(tty.fd)
     out("booted\n")
     if "ahead" in flags:

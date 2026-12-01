@@ -52,6 +52,7 @@ from .screen_state import ScreenState, check_freeze, existing_ticket, plan_and_s
 from .state import StateError, Store, open_store
 from .terminal import (
     Tty,
+    deferred_signals,
     open_tty,
     raise_on_signals,
     read_answer,
@@ -229,7 +230,10 @@ def _warning_list(planned: Planned) -> list[dict[str, str]]:
     plan = planned.plan
     if plan is not None:
         out += [{"code": c} for c in plan.warnings]
-    out += [{"code": w.code, "message": w.field} for w in planned.draft.warnings]
+    out += [
+        {"code": w.code, "message": f"the artifact changed the fixed field {w.field}"}
+        for w in planned.draft.warnings
+    ]
     out += [{"code": w.code} for w in planned.screen.warnings]
     if planned.draft.assignee not in (None, "me", "none"):
         out.append({"code": "assignee_account"})
@@ -305,7 +309,8 @@ def facts_text(planned: Planned) -> str:
     lines = [f"state: {planned.screen.state}"]
     lines += build_facts(fact_values(planned), FACTS_COLUMNS)
     if planned.screen.provider_text:
-        lines.append(f"reason: {planned.screen.provider_text}")
+        # one line: line breaks in provider text must not forge a `state:` or `plan:` line
+        lines.append(f"reason: {' '.join(planned.screen.provider_text.split())}")
     if planned.screen.hint:
         lines.append(f"hint: {planned.screen.hint}")
     lines += [f"duplicate: {w['message']}" for w in planned.duplicates]
@@ -353,6 +358,7 @@ class Review:
                 site=applied.draft.site,
                 project=applied.draft.project,
                 again=self.again,
+                sprint_changed="sprint" in applied.edits,
             )
         except transitions.Refused as exc:
             raise _state_error(exc, entered.row.draft_id) from None
@@ -372,8 +378,9 @@ class Review:
             self.workdir.delete()  # the previous round's directory goes first
             self.workdir = None
         draft = self.draft
-        workdir = Workdir.create(self.tmp_root, draft)
-        self.workdir = workdir
+        with deferred_signals():  # no signal between the new directory and its owner
+            workdir = Workdir.create(self.tmp_root, draft)
+            self.workdir = workdir
         inputs = screen_state.dedupe_inputs(draft, again=self.again)
         request = tc.CreateRequest(
             site=draft.site,
@@ -618,8 +625,8 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
     entered: gate.Entered | None = None
     tty: Tty | None = None
     store: Store | None = None
-    try:
-        with raise_on_signals():  # first, before the gate: SIGINT, SIGHUP, SIGTERM end the call
+    with raise_on_signals():  # first, before the gate: SIGINT, SIGHUP, SIGTERM end the call
+        try:
             if not args.dry_run:
                 tty = open_tty()  # no terminal: exit 13 needs_human, before anything else
             try:
@@ -643,24 +650,34 @@ def run(ctx: Context, args: argparse.Namespace) -> Outcome:
             if args.dry_run:
                 return review.dry()
             assert tty is not None
-            decision = review.interactive(tty)
+            assert entered.lease is not None
+            with entered.lease.renewing():  # the prompt may stay open past the lease's TTL
+                decision = review.interactive(tty)
             if isinstance(decision, Cancelled):
                 raise _declined(decision, entered.row.draft_id)
             # TODO(#37): Approved goes to the write (attempt transaction, `create --yes`);
             # TODO(#38): AcceptChosen goes to accept; TODO(#36): the finish step wraps all of it.
             raise CliError("internal", NOT_IMPLEMENTED)
-    finally:
-        if review is not None:
-            review.close()
-        elif entered is not None and store is not None:  # refused before the review began
-            try:
-                entered.release(store.conn)
-            except StateError:
-                pass
-        if tty is not None:
-            tty.close()
-        if store is not None:
-            store.close()
+        finally:
+            with deferred_signals():  # the cleanup runs to its end; a signal then ends the call
+                _cleanup(review, entered, tty, store)
+
+
+def _cleanup(
+    review: Review | None, entered: gate.Entered | None, tty: Tty | None, store: Store | None
+) -> None:
+    """Delete the work directory, release the lease, close the terminal and the store."""
+    if review is not None:
+        review.close()
+    elif entered is not None and store is not None:  # refused before the review began
+        try:
+            entered.release(store.conn)
+        except StateError:
+            pass
+    if tty is not None:
+        tty.close()
+    if store is not None:
+        store.close()
 
 
 def _enter(ctx: Context, store: Store, args: argparse.Namespace) -> gate.Entered:

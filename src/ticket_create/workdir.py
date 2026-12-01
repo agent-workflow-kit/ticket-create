@@ -62,6 +62,7 @@ def _write(path: Path, text: str) -> str:
     data = text.encode("utf-8")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, FILE_MODE)
     try:
+        os.fchmod(fd, FILE_MODE)  # the umask only ever removes bits: a strict one must not
         view = memoryview(data)
         while view:
             view = view[os.write(fd, view) :]
