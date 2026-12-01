@@ -7,7 +7,7 @@
 
 Stdout and stderr: with ``--json`` stdout holds exactly one JSON document (the result
 object, or the error envelope on failure) and stderr only warnings. Without it, a
-result's text goes to stdout (unless ``--quiet``) and an error to stderr.
+result's text goes to stdout and an error to stderr; ``--quiet`` hides only stderr warnings.
 """
 
 from __future__ import annotations
@@ -16,9 +16,9 @@ import argparse
 import json
 import os
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any, NoReturn, TextIO
+from typing import Any, NoReturn, TextIO, TypeVar, overload
 
 from . import __version__, grammars
 from .commands import COMMANDS, Command
@@ -35,6 +35,7 @@ from .errors import (
 from .result_file import render, write_result_file
 from .runtime import Context, Outcome
 from .sanitize import sanitize
+from .terminal import SignalExit
 from .terminal import human_present as tty_present
 
 PROG = "ticket-create"
@@ -42,12 +43,45 @@ DESCRIPTION = "Skill-wrapper that drafts tickets with Claude and creates them af
 
 EXIT_SIGINT = 130
 
+_N = TypeVar("_N")
+
 
 class _Parser(argparse.ArgumentParser):
     """A parser whose errors raise exit 2 ``invalid_argument`` instead of exiting itself."""
 
+    _intermixing = False
+
+    def __init__(self, *args: Any, intermixed: bool = False, **kwargs: Any) -> None:
+        # A command whose positionals take several values (``discard A --yes B``) sets this.
+        self.intermixed = intermixed
+        super().__init__(*args, **kwargs)
+
     def error(self, message: str) -> NoReturn:
         raise invalid_argument(message)
+
+    @overload
+    def parse_known_args(
+        self, args: Iterable[str] | None = None, namespace: None = None
+    ) -> tuple[argparse.Namespace, list[str]]: ...
+
+    @overload
+    def parse_known_args(
+        self, args: Iterable[str] | None, namespace: _N
+    ) -> tuple[_N, list[str]]: ...
+
+    @overload
+    def parse_known_args(self, *, namespace: _N) -> tuple[_N, list[str]]: ...
+
+    def parse_known_args(
+        self, args: Iterable[str] | None = None, namespace: Any = None
+    ) -> tuple[Any, list[str]]:
+        if not self.intermixed or self._intermixing:
+            return super().parse_known_args(args, namespace)
+        self._intermixing = True  # parse_known_intermixed_args calls back into this method
+        try:
+            return self.parse_known_intermixed_args(args, namespace)
+        finally:
+            self._intermixing = False
 
 
 def _add_globals(parser: argparse.ArgumentParser, prefix: str) -> None:
@@ -89,7 +123,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_globals(parser, "")
     sub = parser.add_subparsers(dest="command", metavar="<command>", parser_class=_Parser)
     for command in COMMANDS:
-        child = sub.add_parser(command.name, help=command.help, allow_abbrev=False)
+        child = sub.add_parser(
+            command.name, help=command.help, allow_abbrev=False, intermixed=command.intermixed
+        )
         _add_globals(child, "sub_")
         command.add_arguments(child)
     return parser
@@ -183,6 +219,8 @@ def _prescan(argv: Sequence[str], parser: argparse.ArgumentParser) -> tuple[bool
 
 def _error_text(err: CliError, verbose: bool) -> str:
     lines = [f"{PROG}: error: {sanitize(err.message)}"]
+    if err.text:
+        lines.append(sanitize(err.text.rstrip("\n")))
     candidates = err.details.get("candidates")
     if isinstance(candidates, list):
         lines.extend(f"  candidate: {sanitize(str(c))}" for c in candidates)
@@ -265,7 +303,7 @@ def _report_success(outcome: Outcome, ctx: Context, result_file: str | None) -> 
         write_result_file(result_file, result)
     if ctx.json:
         _emit(sys.stdout, text)
-    elif outcome.text and not ctx.quiet:
+    elif outcome.text:  # data, not a warning: --quiet hides only stderr warnings
         _emit(sys.stdout, sanitize(outcome.text))
     return 0
 
@@ -307,6 +345,8 @@ def main(
         return _report_success(command.run(ctx, args), ctx, result_file)
     except CliError as err:
         return _report_error(err, ctx, ctx.json if ctx else wants_json, result_file)
+    except SignalExit as sig:
+        return sig.code
     except KeyboardInterrupt:
         return EXIT_SIGINT  # TODO(#36): signal handling and the exit-code rule of create
     except Exception as exc:

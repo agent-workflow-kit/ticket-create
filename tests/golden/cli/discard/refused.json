@@ -1,0 +1,27 @@
+{
+  "results": [
+    {
+      "draft_id": "01010101010101010101010101010101",
+      "result": "refused",
+      "reason": "live",
+      "agent": "none",
+      "csession_id": null
+    },
+    {
+      "draft_id": "02020202020202020202020202020202",
+      "result": "discarded",
+      "reason": null,
+      "agent": "none",
+      "csession_id": null
+    }
+  ],
+  "error": {
+    "code": "refused",
+    "message": "1 draft(s) are live and were kept",
+    "reason": "live",
+    "retryable": false,
+    "outcome_unknown": false,
+    "draft_id": null,
+    "details": {}
+  }
+}

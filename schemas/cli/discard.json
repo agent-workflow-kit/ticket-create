@@ -57,6 +57,10 @@
         "additionalProperties": false
       },
       "maxItems": 1000
+    },
+    "error": {
+      "$ref": "../defs.json#/$defs/error_body",
+      "description": "Set when the call exits 12 or 20: the items done so far are in results."
     }
   },
   "required": [

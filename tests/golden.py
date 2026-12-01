@@ -71,10 +71,6 @@ RECORDS = ("audit", "log")
 PENDING: dict[str, int] = {
     "cli/draft.json": 27,
     "cli/create.json": 35,
-    "cli/list.json": 19,
-    "cli/show.json": 19,
-    "cli/discard.json": 19,
-    "cli/prune.json": 19,
 }
 
 

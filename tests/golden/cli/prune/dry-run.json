@@ -1,0 +1,12 @@
+{
+  "dry_run": true,
+  "results": [
+    {
+      "object_type": "draft",
+      "id": "01010101010101010101010101010101",
+      "result": "would_delete",
+      "reason": null
+    }
+  ],
+  "warnings": []
+}

@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 
 from tests import golden
+from tests.manage_support import GOLDEN_CASES
 from tests.records_support import FIXED_NOW
 from tests.test_siblings import install_fakes, versions
 from tests.test_validate import FULL_DENY, GOOD, Setup, profile
@@ -614,6 +615,7 @@ def expected_goldens() -> set[str]:
         | {f"cli/validate/{case}.json" for case in VALIDATE}
         | {f"hooks/{hook}/{case}.json" for hook, case in HOOKS}
         | {"cli/export/audit.json", "cli/export/log.json"}
+        | {f"cli/{c}/{case}.json" for c, cases in GOLDEN_CASES.items() for case in cases}
         | {f"records/audit/{case}.json" for case in AUDIT}
         | {f"records/log/{case}.json" for case in LOG}
     )

@@ -29,7 +29,7 @@ import math
 import re
 import secrets
 import sqlite3
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -692,6 +692,34 @@ def draft_ids(conn: sqlite3.Connection) -> list[str]:
     return [r[0] for r in conn.execute("SELECT draft_id FROM drafts ORDER BY draft_id")]
 
 
+def draft_ids_newest(
+    conn: sqlite3.Connection, *, statuses: Collection[str] | None = None, origin: str | None = None
+) -> list[str]:
+    """Draft ids, newest first (``created_at``, then id), of the stored ``statuses`` and ``origin``.
+
+    ``None`` means no filter. Only the placeholders are formatted into the statement; every
+    value is a parameter, and each status and the origin is checked against the closed sets.
+    """
+    clauses: list[str] = []
+    params: list[object] = []
+    if statuses is not None:
+        wanted = sorted(statuses)
+        if not set(wanted) <= STATUSES:
+            raise ValueError("unknown status")
+        if not wanted:
+            return []
+        clauses.append(f"status IN ({', '.join('?' * len(wanted))})")
+        params.extend(wanted)
+    if origin is not None:
+        if origin not in ORIGINS:
+            raise ValueError("origin is interactive or headless")
+        clauses.append("origin = ?")
+        params.append(origin)
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    sql = f"SELECT draft_id FROM drafts{where} ORDER BY created_at DESC, draft_id DESC"  # noqa: S608
+    return [r[0] for r in conn.execute(sql, params)]
+
+
 # --- writing ---------------------------------------------------------------------
 
 
@@ -1003,6 +1031,11 @@ def rest_status(draft: Draft) -> str:
     if draft.created_key:
         return "created"
     return "ready"
+
+
+def failure_json(failure: Failure | None) -> dict[str, Any] | None:
+    """The ``failure`` member of the list row and of the draft object."""
+    return None if failure is None else _failure_to_json(failure)
 
 
 def _attempt_json(attempt: Attempt) -> dict[str, Any]:

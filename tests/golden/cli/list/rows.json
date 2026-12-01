@@ -1,0 +1,83 @@
+{
+  "drafts": [
+    {
+      "draft_id": "05050505050505050505050505050505",
+      "status": "created",
+      "origin": "interactive",
+      "site": "main",
+      "project": "PROJ",
+      "type": "Task",
+      "title": "Done",
+      "failure": null,
+      "created_key": "PROJ-1",
+      "agent_id": null,
+      "agent": "none",
+      "created_at": "2026-01-05T03:04:05.000000Z",
+      "updated_at": "2026-01-05T03:04:05.000000Z"
+    },
+    {
+      "draft_id": "04040404040404040404040404040404",
+      "status": "failed",
+      "origin": "interactive",
+      "site": "main",
+      "project": "PROJ",
+      "type": null,
+      "title": null,
+      "failure": {
+        "code": "outcome",
+        "outcome": "killed",
+        "detail": null
+      },
+      "created_key": null,
+      "agent_id": "ag-abcdefgh",
+      "agent": "parked",
+      "created_at": "2026-01-04T03:04:05.000000Z",
+      "updated_at": "2026-01-04T03:04:05.000000Z"
+    },
+    {
+      "draft_id": "03030303030303030303030303030303",
+      "status": "drafting",
+      "origin": "interactive",
+      "site": "main",
+      "project": "PROJ",
+      "type": null,
+      "title": null,
+      "failure": null,
+      "created_key": null,
+      "agent_id": null,
+      "agent": "none",
+      "created_at": "2026-01-03T03:04:05.000000Z",
+      "updated_at": "2026-01-03T03:04:05.000000Z"
+    },
+    {
+      "draft_id": "02020202020202020202020202020202",
+      "status": "orphan",
+      "origin": "interactive",
+      "site": "main",
+      "project": "PROJ",
+      "type": null,
+      "title": null,
+      "failure": null,
+      "created_key": null,
+      "agent_id": null,
+      "agent": "none",
+      "created_at": "2026-01-02T03:04:05.000000Z",
+      "updated_at": "2026-01-02T03:04:05.000000Z"
+    },
+    {
+      "draft_id": "01010101010101010101010101010101",
+      "status": "ready",
+      "origin": "interactive",
+      "site": "main",
+      "project": "PROJ",
+      "type": "Task",
+      "title": "Ready one",
+      "failure": null,
+      "created_key": null,
+      "agent_id": null,
+      "agent": "none",
+      "created_at": "2026-01-01T03:04:05.000000Z",
+      "updated_at": "2026-01-01T03:04:05.000000Z"
+    }
+  ]
+}
