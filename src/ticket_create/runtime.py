@@ -19,6 +19,10 @@ class Outcome:
 
     result: Mapping[str, Any]
     text: str = ""
+    # JSON lines instead of one document (export): printed one per line, with and without --json.
+    records: tuple[Mapping[str, Any], ...] | None = None
+    # Warning text for stderr (hidden by --quiet).
+    notice: str = ""
 
 
 def normalize_actor_name(name: str) -> str:

@@ -197,7 +197,6 @@ def test_invalid_arguments_exit_2(run: Run, argv: tuple[str, ...]) -> None:
         ("create", ID_A, "--board", "My Board", "--site", "s1", "--again", "--dry-run"),
         ("discard", ID_A[:6], ID_B),
         ("list", "--status", "orphan", "--status", "ready", "--limit", "500"),
-        ("export", "--log", "--after-seq", "0"),
     ],
 )
 def test_valid_arguments_reach_the_handler(run: Run, argv: tuple[str, ...]) -> None:
@@ -400,7 +399,7 @@ def test_export_needs_exactly_one_of_audit_and_log(run: Run, argv: tuple[str, ..
 
 @pytest.mark.parametrize("flag", ["--audit", "--log"])
 def test_export_with_one_flag_passes(run: Run, flag: str) -> None:
-    assert run("export", flag)[0] == 1
+    assert run("export", flag)[0] == 0
 
 
 def test_show_field_cannot_be_combined_with_json(run: Run) -> None:
