@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from . import drafts, gate, log, overrides, prefetch, screen_state, siblings, transitions
@@ -470,6 +470,13 @@ class Review:
             raise _state_error(exc, row.draft_id) from None
         assert applied.draft is not None
         self.draft = applied.draft
+        sprint = edits.get("sprint")
+        if isinstance(sprint, drafts.Sprint) and self.draft.sprint.step != "none":
+            # `--again` only: T9 left the stored sprint of the old generation alone (T10 resets
+            # it); this call still plans the new generation with the selector it gave, as the
+            # dry-run does.
+            names = tuple(dict.fromkeys((*self.draft.overrides, "sprint")))
+            self.draft = replace(self.draft, sprint=sprint, overrides=names)
 
     def save_overrides(self) -> None:
         """Save the overrides this call gave, once, when the prompt is reached (a decline too)."""

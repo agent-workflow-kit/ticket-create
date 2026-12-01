@@ -1034,6 +1034,25 @@ def test_check_freeze_allows_the_same_scope_a_failed_attempt_and_again() -> None
     check_freeze(draft(), site="x", project="Y")
 
 
+@pytest.mark.parametrize("step", ["pending", "done", "failed"])
+def test_check_freeze_refuses_a_changed_sprint_once_its_step_has_started(step: str) -> None:
+    d = draft(sprint=drafts.Sprint(selector="open", id="5", step=step))
+    with pytest.raises(Refused) as e:
+        check_freeze(d, site="main", project="PROJ", sprint_changed=True)
+    assert e.value.reason == "attempt_recorded"
+    check_freeze(d, site="main", project="PROJ", sprint_changed=False)
+
+
+@pytest.mark.parametrize("step", ["pending", "done", "failed"])
+def test_check_freeze_again_lifts_the_sprint_freeze(step: str) -> None:
+    d = draft(sprint=drafts.Sprint(selector="open", id="5", step=step))
+    check_freeze(d, site="main", project="PROJ", sprint_changed=True, again=True)
+
+
+def test_check_freeze_allows_a_changed_sprint_before_its_step_starts() -> None:
+    check_freeze(draft(), site="main", project="PROJ", sprint_changed=True)
+
+
 def test_check_freeze_ignores_attempts_of_another_generation() -> None:
     check_freeze(draft((attempt(1, "unknown", 0),), generation=1), site="x", project="Y")
 

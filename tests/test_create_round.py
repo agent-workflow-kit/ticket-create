@@ -642,6 +642,20 @@ def test_a_dry_run_that_changes_a_frozen_sprint_is_refused_like_the_real_call(
     assert env.calls() == []  # refused before the plan call
 
 
+@pytest.mark.parametrize("step", ["done", "failed"])
+def test_again_lifts_the_sprint_freeze_on_a_dry_run(env: Env, step: str) -> None:
+    env.seed(
+        status="sprint_failed" if step == "failed" else "created",
+        created_key="PROJ-1",
+        sprint=drafts.Sprint(selector="open", id="5", name="Sprint 5", step=step),
+    )
+    env.plan(plan_doc(key=f"{KEY0}:1"))
+    code, out, _ = env.run("--dry-run", "--json", "--again", "--sprint", "next")
+    assert code == 0, out
+    assert json.loads(out)["plan"]["generation"] == 1
+    assert env.row().sprint.step == step  # a dry-run writes nothing
+
+
 def test_a_dry_run_with_the_same_sprint_selector_is_not_a_change(env: Env) -> None:
     env.seed(sprint=drafts.Sprint(selector="open", id="5", name="Sprint 5", step="done"))
     env.plan()

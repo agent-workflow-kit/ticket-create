@@ -2275,6 +2275,42 @@ def test_t9_refuses_a_sprint_edit_once_the_sprint_step_has_started(store: Store,
     assert _get(store) == before
 
 
+@pytest.mark.parametrize("step", ["pending", "failed"])
+def test_t9_again_lifts_the_sprint_freeze_and_leaves_the_stored_sprint_for_t10(
+    store: Store, step: str
+) -> None:
+    build(store, "created")
+    apply(store.conn, D0, "T10", plan_sha256=SHA, again=True, sprint_selector="open")
+    apply(store.conn, D0, "T11", attempt_n=2, outcome="created", ticket_key="PROJ-8")
+    if step == "failed":
+        apply(store.conn, D0, "T16", step="failed")
+    before = _get(store)
+    assert before.status == "sprint_failed"
+    # Saving the new selector here would leave a created ticket whose sprint step is `none`
+    # under the status `sprint_failed`; T10 resets the sprint to the call's selector instead.
+    result = apply(
+        store.conn, D0, "T9", edits={"sprint": Sprint(selector="next", board="B")}, again=True
+    )
+    assert not result.changed
+    assert _get(store) == before
+
+
+def test_t9_again_still_saves_the_other_edits_beside_a_frozen_sprint(store: Store) -> None:
+    build(store, "created")
+    apply(store.conn, D0, "T10", plan_sha256=SHA, again=True, sprint_selector="open")
+    apply(store.conn, D0, "T11", attempt_n=2, outcome="created", ticket_key="PROJ-8")
+    row = apply(
+        store.conn,
+        D0,
+        "T9",
+        edits={"sprint": Sprint(selector="next"), "title": "Mine"},
+        again=True,
+    ).draft
+    assert row is not None
+    assert row.title == "Mine" and row.overrides == ("title",)
+    assert row.sprint == Sprint(selector="open", step="pending")
+
+
 def test_t9_a_sprint_edit_keeps_the_stored_board_when_the_call_gives_none(
     store: Store,
 ) -> None:

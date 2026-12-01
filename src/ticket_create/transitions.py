@@ -572,13 +572,19 @@ def _t9(ctx: _Ctx, *, edits: Mapping[str, object], again: bool = False) -> Appli
     if "sprint" in edits:
         _check_sprint_edit(edits["sprint"])
         if row.sprint.step != "none":
-            # The stored sprint holds the resolved id, name and step that `rest_status` reads.
-            raise Refused(
-                "refused", "attempt_recorded", "the sprint is frozen once its step has started"
-            )
-        edited = edits["sprint"]
-        if isinstance(edited, Sprint) and edited.board is None and row.sprint.board is not None:
-            edits = {**edits, "sprint": replace(edited, board=row.sprint.board)}
+            if not again:
+                # The stored sprint holds the resolved id, name and step that `rest_status` reads.
+                raise Refused(
+                    "refused", "attempt_recorded", "the sprint is frozen once its step has started"
+                )
+            # `--again`: T10 resets the sprint to the call's selector. Saving the edit now would
+            # leave the old ticket with a sprint step `none` under the status `sprint_failed`
+            # (and a declined `--again` must change nothing), so the stored sprint stays.
+            edits = {column: value for column, value in edits.items() if column != "sprint"}
+        else:
+            edited = edits["sprint"]
+            if isinstance(edited, Sprint) and edited.board is None and row.sprint.board is not None:
+                edits = {**edits, "sprint": replace(edited, board=row.sprint.board)}
     if not edits:
         return Applied(ctx.tid, row.status, row, False)
     # `--again` lifts the freeze: the new generation gets its own site and project.

@@ -386,9 +386,10 @@ def check_freeze(
     that never reaches T9). It shares T9's predicate (``transitions.attempt_recorded``), so both
     raise ``Refused("attempt_recorded")`` for the same drafts; ``again`` lifts the freeze.
     ``sprint_changed`` (the call gave a sprint selector or board that differs from the stored
-    one) is refused once the sprint step has started, ``again`` or not, as T9 does.
+    one) is refused once the sprint step has started, unless ``again``: T10 resets the sprint to
+    the call's selector for the new generation, so ``again`` lifts this freeze too (as in T9).
     """
-    if sprint_changed and stored.sprint.step != "none":
+    if sprint_changed and not again and stored.sprint.step != "none":
         raise transitions.Refused(
             "refused", "attempt_recorded", "the sprint is frozen once its step has started"
         )
