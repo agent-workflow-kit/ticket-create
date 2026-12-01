@@ -24,7 +24,7 @@ checked against the agent id grammar before it reaches an argument vector.
 Callers: ``prune`` catches :class:`AgentLookupError` (skip, reason ``agent_unknown``) and the
 ``live`` refusal (skip); ``list`` calls :func:`find_agent` itself and shows ``unknown`` on an
 :class:`AgentLookupError`; ``draft --continue`` and ``discard`` let both propagate.
-TODO(#19): the handlers for ``list``, ``show``, ``discard`` and ``prune`` call ``enter``.
+The handlers of ``discard`` and ``prune`` (``manage.py``, ``prune.py``) call ``enter``.
 TODO(#29): ``draft --continue`` calls ``enter(..., Request("continue"))``.
 TODO(#36): ``create`` calls ``enter(..., Request("create", again=..., sprint=...))``.
 """
@@ -63,6 +63,7 @@ __all__ = [
 
 AGENT_KIND: Final = "draft-ticket"
 AGENT_LABEL_OWNER: Final = "owner=ticket-create"
+CSESSION_ID_RE: Final = r"cs-[a-z2-7]{8}"
 LOOKUP_TIMEOUT: Final = 30.0
 MAX_LOOKUP_OUTPUT: Final = 4 * 1024 * 1024
 
@@ -200,6 +201,7 @@ class Agent:
     status: str
     kind: str | None
     labels: tuple[str, ...]
+    csession_id: str | None = None  # claude-session's id; a malformed one reads as None
 
     @property
     def live(self) -> bool:
@@ -271,7 +273,10 @@ def _agent(obj: object, draft_id: str) -> Agent:
         raise bad()
     if not isinstance(labels, list) or not all(type(x) is str for x in labels):  # pyright: ignore[reportUnknownVariableType]
         raise bad()
-    return Agent(agent_id, status, kind, tuple(labels))  # pyright: ignore[reportUnknownArgumentType]
+    csession = record.get("csession_id")
+    if type(csession) is not str or not re.fullmatch(CSESSION_ID_RE, csession):
+        csession = None
+    return Agent(agent_id, status, kind, tuple(labels), csession)  # pyright: ignore[reportUnknownArgumentType]
 
 
 def find_agent(row: Draft, spawn: AgentSpawn) -> Agent | None:

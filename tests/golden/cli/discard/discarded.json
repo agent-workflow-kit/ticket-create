@@ -1,0 +1,11 @@
+{
+  "results": [
+    {
+      "draft_id": "01010101010101010101010101010101",
+      "result": "discarded",
+      "reason": null,
+      "agent": "torn_down",
+      "csession_id": "cs-abcdefgh"
+    }
+  ]
+}

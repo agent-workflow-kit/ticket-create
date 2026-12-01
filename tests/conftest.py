@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from .manage_support import world  # noqa: F401  (the fixture of the list/show/discard/prune tests)
 from .pty_session import DEFAULT_TIMEOUT, PtySession, finalize_sessions, launch
 
 

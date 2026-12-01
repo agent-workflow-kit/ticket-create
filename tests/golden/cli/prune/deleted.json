@@ -1,0 +1,18 @@
+{
+  "dry_run": false,
+  "results": [
+    {
+      "object_type": "draft",
+      "id": "01010101010101010101010101010101",
+      "result": "deleted",
+      "reason": null
+    },
+    {
+      "object_type": "draft",
+      "id": "02020202020202020202020202020202",
+      "result": "deleted",
+      "reason": null
+    }
+  ],
+  "warnings": []
+}
