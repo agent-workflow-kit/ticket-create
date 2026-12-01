@@ -706,6 +706,28 @@ def test_a_signal_while_the_prompt_is_written_leaves_no_prompt_file(
     assert_clean(h)
 
 
+def test_a_signal_while_preparing_leaves_no_row_no_lease_and_no_file(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ticket_create import resolve
+
+    def interrupted(*a: Any, **k: Any) -> Any:
+        signal.raise_signal(signal.SIGHUP)
+
+    monkeypatch.setattr(resolve, "preflight_skill", interrupted)
+    assert h.headless().code == 129
+    assert h.ids() == [] and h.launches() == []
+    assert_clean(h)
+
+
+def test_an_unusable_state_directory_is_exit_1_and_starts_nothing(h: Harness) -> None:
+    blocked = h.tmp / "not-a-directory"
+    blocked.write_text("x")
+    r = h.headless(env={**h.env, "XDG_STATE_HOME": str(blocked)})
+    assert (r.code, r.error["code"]) == (1, "internal")
+    assert h.launches() == [] and h.kind_checks() == []
+
+
 # --- during and after the launch -------------------------------------------------------------
 
 

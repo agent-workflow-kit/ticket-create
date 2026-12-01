@@ -565,7 +565,8 @@
             "mcp_inherited",
             "profile_missing_deny",
             "skill_unchecked",
-            "version_unreadable"
+            "version_unreadable",
+            "teardown_failed"
           ]
         },
         {
