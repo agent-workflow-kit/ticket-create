@@ -20,18 +20,12 @@ the environment, and nothing the model wrote reaches the screen except through t
 
 What this module does not do, and who does:
 
-* the write (the attempt transaction T10 to T14, ``ticketctl create --yes``, escalation): issue #37.
-  ``write_step`` is its seam: it gets the :class:`~ticket_create.finish.CreateCall` (``open_write``,
-  ``mark_sent``, ``answer``, ``end_write`` and ``attempt_made`` keep the audit pair, the signal
-  deferral and ``post-create`` right) and the :class:`Approved` hand-off, which carries everything
-  it needs (the plan, its hash, the request and the work directory with its digests). Until it
-  lands the seam ends an approved round with exit 1 ``internal`` ("not implemented") and writes
-  nothing;
-* ``accept`` (T15): issue #38 (``accept_step``); ``--again``'s write half is T10 (issue #37);
+* ``accept`` (T15): issue #38 (``accept_step``);
 * the sprint step and the sprint-only run: issue #39 (``--sprint`` and ``--board`` are saved as
   the draft's selector here).
 
-The finish step, the deferral of signals in the write window and the exit-code rule are
+The write (step 6, issue #37) is :func:`write_step`: see its section below. The finish step, the
+deferral of signals in the write window and the exit-code rule are
 :mod:`ticket_create.finish` (issue #36); ``run`` below hands it the parts of this module's
 cleanup: the work directory, the lease, the hook runner, the terminal and the store.
 """
@@ -39,12 +33,13 @@ cleanup: the work directory, the lease, the hook runner, the terminal and the st
 from __future__ import annotations
 
 import argparse
+import hashlib
 import signal
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass, replace
-from typing import Any
+from typing import Any, NoReturn
 
 from . import (
     audit,
@@ -63,7 +58,8 @@ from .config import Config
 from .drafts import Draft
 from .editor import Edited, EditorAbort, edit_text
 from .errors import CliError, internal_error
-from .finish import CreateCall, Parts
+from .finish import AttemptFacts, CreateCall, OpenRecord, Parts
+from .grammars import MAX_DECISION_IDS
 from .records import RecordInvalid
 from .review import FactValues, Item, build_facts, build_items, render_screen, suggested_value
 from .runtime import Context, Outcome, normalize_actor_name
@@ -387,6 +383,7 @@ class Review:
         self.edits = dict(applied.edits)
         self.saved = False
         self.workdir: Workdir | None = None
+        self.tty: Tty | None = None  # set by the handler: the second question of a write needs it
         self.title_searched: str | None = None
         self.duplicates: tuple[dict[str, str], ...] = ()
         self.seen = Seen()
@@ -566,7 +563,6 @@ class Review:
                 return AcceptChosen(planned, self.actor, self.again)
             assert answer in ("y", "yes")
             assert planned.plan is not None
-            # TODO(#37): lease.check_fresh() runs before T10; the write also verifies workdir.
             return Approved(planned, planned.plan.plan_sha256, self.actor, self.again)
 
     # -- e (the editor)
@@ -682,11 +678,421 @@ class _Resources:
             self.store.close()
 
 
+# --- the write (Create order, step 6; issue #37) --------------------------------------------
+
+OVERRIDE_PROMPT = "A hook asked for review. Override and create? [y/N]"
+MAX_WRITES = 2
+"""One call writes at most twice: the plan's confirmation, and one override of an escalation."""
+_FAILED_CODES = {  # the fixed ``code`` of the audit outcome record of a definite failure
+    "vetoed": "vetoed",
+    "lower_failed": "lower_failed",
+    "escalated": "escalated",
+    "already_exists": "already_exists",
+    "ambiguous": "ambiguous",
+    "blocked": "blocked",
+    "internal": "internal",
+    "tool_missing": "tool_missing",
+}
+_SAME_AS_PLAN = ("title", "body_md", "type", "parent", "assignee", "ticket_labels", "fields")
+
+
+class _Escalated(Exception):
+    """A ticketctl hook asked for review of a write that wrote nothing (the second question)."""
+
+    def __init__(self, error: CliError, escalation: tc.Escalation) -> None:
+        super().__init__(error.message)
+        self.error = error
+        self.escalation = escalation
+
+
+def _log_state(call: CreateCall, draft_id: str, before: str | None, after: str, why: str) -> None:
+    if call.logger is None:
+        return
+    try:
+        call.logger.try_append(
+            "draft_state",
+            level="info",
+            draft_id=draft_id,
+            reason=why,
+            to=after,
+            **{"from": before},
+        )
+    except RecordInvalid:
+        pass
+
+
+def _log_lower_call(
+    call: CreateCall, draft_id: str, written: tc.CreateWrite, started: float
+) -> None:
+    if call.logger is None:
+        return
+    try:
+        call.logger.try_append(
+            "lower_call",
+            level="info",
+            tool="ticketctl",
+            call="create",
+            exit_code=written.exit_code,
+            duration_ms=int((time.monotonic() - started) * 1000),
+            draft_id=draft_id,
+        )
+    except RecordInvalid:
+        pass
+
+
+def _result_doc(
+    review: Review,
+    planned: Planned,
+    *,
+    attempt_n: int | None = None,
+    ticket: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """The result document of a write that got as far as T10 (the stored row, as it is now)."""
+    try:
+        row = drafts.get_draft(review.store.conn, planned.draft.draft_id)
+        if row is None:
+            return None
+        doc = document(replace(planned, draft=row), dry_run=False)
+        if attempt_n is not None:
+            shown = drafts.draft_json(row)["attempts"]
+            doc["attempt"] = next((a for a in shown if a["n"] == attempt_n), None)
+        doc["ticket"] = None if ticket is None else dict(ticket)
+        return doc
+    except Exception:  # noqa: BLE001 - the document is a convenience; the exit does not depend on it
+        return None
+
+
+def _with(err: CliError, review: Review, doc: dict[str, Any] | None) -> CliError:
+    err.draft_id = review.entered.row.draft_id
+    if doc is not None:
+        err.result = doc
+    return err
+
+
+def _decision_ids(call: CreateCall, escalation: tc.Escalation | None) -> tuple[str, ...] | None:
+    """The audit ids of an override record: the call's own and the escalation's (None: none)."""
+    if escalation is None:
+        return None
+    merged = dict.fromkeys((*call.decision_ids, *escalation.decision_ids))
+    return tuple(merged)[:MAX_DECISION_IDS]
+
+
+def _plan_inputs(
+    row: Draft, planned: Planned, approved: Approved, override: bool
+) -> dict[str, Any]:
+    body = row.body_md or ""
+    return {
+        "draft_id": row.draft_id,
+        "dedupe_key": planned.dedupe_key,
+        "plan_sha256": approved.plan_sha256,
+        "body_sha256": hashlib.sha256(body.encode("utf-8")).hexdigest(),
+        "origin": row.origin,
+        "overrides": list(row.overrides),
+        "override_count": len(row.overrides),
+        "override_escalation": "ticketctl" if override else None,
+    }
+
+
+def _check_plan_still_holds(row: Draft, planned: Planned, again: bool, approved: Approved) -> None:
+    """The stored draft is the one that was planned (the files were made from it): else exit 1
+    before anything is written."""
+    if row.generation + (1 if again else 0) != planned.generation or any(
+        getattr(row, name) != getattr(planned.draft, name)
+        for name in ("site", "project", *_SAME_AS_PLAN)
+    ):
+        raise CliError("internal", "the draft changed after the plan was made; nothing was sent")
+    if row.status not in ("ready", "unknown", "created", "sprint_failed"):
+        raise CliError("internal", "the draft cannot be written in its status; nothing was sent")
+    if not approved.plan_sha256:
+        raise CliError("internal", "there is no plan hash to write against")
+
+
+def _write_once(
+    call: CreateCall,
+    review: Review,
+    approved: Approved,
+    escalation: tc.Escalation | None,
+    *,
+    first: bool,
+) -> Outcome:
+    """One ``create --yes`` call with its attempt: steps 6 of the Create order, T10 to T14."""
+    planned = approved.planned
+    entered = review.entered
+    lease = entered.lease
+    if lease is None:
+        raise CliError("internal", "the write holds no lease")
+    conn = review.store.conn
+    draft_id = entered.row.draft_id
+    row = drafts.get_draft(conn, draft_id)
+    if row is None:
+        raise CliError("draft_not_found", "the draft is gone", draft_id=draft_id)
+    again = approved.again and first  # a second attempt of this call keeps the new generation
+    _check_plan_still_holds(row, planned, again, approved)
+    planned.workdir.verify()  # input_changed: nothing sent, no record written
+    try:
+        record = call.open_write(
+            "create",
+            f"{row.site}/{row.project}",
+            _plan_inputs(row, planned, approved, escalation is not None),
+            decision_ids=_decision_ids(call, escalation),
+        )
+    except audit.AuditWriteError:
+        raise CliError(
+            "internal", "the audit record could not be written; nothing was sent"
+        ) from None
+    except RecordInvalid:
+        raise CliError("internal", "the audit record was refused; nothing was sent") from None
+    # From here signals are deferred. Until the call starts, a refusal wrote nothing: end_write.
+    selector = review.edits.get("sprint")
+    try:
+        lease.check_fresh()
+        applied = transitions.apply(
+            conn,
+            draft_id,
+            "T10",
+            check_lease=entered.check_lease,
+            expect_status=row.status,
+            expect_generation=row.generation,
+            plan_sha256=approved.plan_sha256,
+            again=again,
+            sprint_selector=selector.selector
+            if again and isinstance(selector, drafts.Sprint)
+            else None,
+            attempt_id=record.attempt_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - nothing was written: signals work again
+        err = _state_error(exc, draft_id) if isinstance(exc, StateError) else internal_error(exc)
+        call.end_write(record)
+        raise err from None
+    assert applied.attempt is not None and applied.draft is not None
+    attempt = applied.attempt
+    _log_state(call, draft_id, row.status, "unknown", "create_started")
+    facts_of = lambda outcome, key=None: AttemptFacts(  # noqa: E731
+        outcome=outcome,
+        n=attempt.n,
+        plan_sha256=approved.plan_sha256,
+        dedupe_key=planned.dedupe_key,
+        key=key,
+    )
+    call.mark_sent(record)  # the write may have landed from here on
+    started = time.monotonic()
+    try:
+        with lease.renewing():  # the call may outlast the lease's time to live
+            written = review.client.create_write(
+                planned.request,
+                expect_plan=approved.plan_sha256,
+                decision_ids=escalation.decision_ids if escalation is not None else (),
+                override_escalation=escalation is not None,
+            )
+    except CliError as exc:  # the request failed its grammar: nothing was sent
+        call.answer(record, "failed", code="internal")
+        call.attempt_made(facts_of("failed"))
+        _resolve_failed(call, review, attempt.n, "internal", None)
+        call.end_write(record)
+        raise _with(exc, review, _result_doc(review, planned, attempt_n=attempt.n)) from None
+    _log_lower_call(call, draft_id, written, started)
+    if written.outcome in ("created", "reused"):
+        return _landed(call, review, approved, record, attempt.n, written, facts_of)
+    if written.outcome == "unknown":
+        _unknown(call, review, approved, record, attempt.n, written, facts_of)
+    return _definite_failure(call, review, approved, record, attempt.n, written, facts_of)
+
+
+def _resolve_failed(
+    call: CreateCall, review: Review, n: int, kind: str, ticketctl_attempt_id: str | None
+) -> None:
+    """T12 (``already_exists``) or T13: the attempt is ``failed`` and the status falls back.
+
+    A transition that cannot be applied (a lost lease) leaves the attempt ``unknown``, which is
+    the safe side: the answer is still reported as the definite failure it was.
+    """
+    entered = review.entered
+    draft_id = entered.row.draft_id
+    try:
+        applied = transitions.apply(
+            review.store.conn,
+            draft_id,
+            "T12" if kind == "already_exists" else "T13",
+            check_lease=entered.check_lease,
+            attempt_n=n,
+            ticketctl_attempt_id=ticketctl_attempt_id,
+        )
+    except (StateError, ValueError, TypeError):
+        call.note("attempt_not_resolved")
+        return
+    if applied.draft is not None:
+        _log_state(call, draft_id, "unknown", applied.draft.status, "create_failed")
+
+
+def _definite_failure(
+    call: CreateCall,
+    review: Review,
+    approved: Approved,
+    record: OpenRecord,
+    n: int,
+    written: tc.CreateWrite,
+    facts_of: Callable[..., AttemptFacts],
+) -> NoReturn:
+    """A definite answer (the call wrote nothing): T12 or T13, ``end_write``, the mapped error."""
+    err = written.error or CliError("lower_failed", "ticketctl did not create the ticket")
+    code = _FAILED_CODES.get(written.kind, "lower_failed")
+    call.answer(record, "failed", ticketctl_attempt_id=written.ticketctl_attempt_id, code=code)
+    call.attempt_made(facts_of("failed"))
+    _resolve_failed(call, review, n, written.kind, written.ticketctl_attempt_id)
+    doc = _result_doc(review, approved.planned, attempt_n=n)
+    call.end_write(record)  # a signal remembered meanwhile is raised here: nothing was written
+    err = _with(err, review, doc)
+    if written.kind == "escalated" and written.escalation is not None:
+        raise _Escalated(err, written.escalation)
+    raise err
+
+
+def _unknown(
+    call: CreateCall,
+    review: Review,
+    approved: Approved,
+    record: OpenRecord,
+    n: int,
+    written: tc.CreateWrite,
+    facts_of: Callable[..., AttemptFacts],
+) -> NoReturn:
+    """The answer is not known (T14): the attempt stays ``unknown`` and nothing is retried."""
+    call.answer(record, "unknown", ticketctl_attempt_id=written.ticketctl_attempt_id)
+    call.attempt_made(facts_of("unknown"))
+    doc = _result_doc(review, approved.planned, attempt_n=n)
+    details: dict[str, Any] = {}
+    if written.error is not None and written.error.code == "outcome_unknown":
+        details.update(written.error.details)
+    if doc is not None and doc["attempt"] is not None:
+        details["attempt"] = doc["attempt"]
+    raise _with(
+        CliError(
+            "outcome_unknown",
+            "ticketctl could not tell whether the create landed; run create again (same key)",
+            details=details,
+        ),
+        review,
+        doc,
+    )
+
+
+def _landed(
+    call: CreateCall,
+    review: Review,
+    approved: Approved,
+    record: OpenRecord,
+    n: int,
+    written: tc.CreateWrite,
+    facts_of: Callable[..., AttemptFacts],
+) -> Outcome:
+    """Exit 0 (T11): the ticket exists. The audit answer and the key come first, so a refused
+    transaction still reports the ticket."""
+    entered = review.entered
+    draft_id = entered.row.draft_id
+    key, url = written.key, written.url
+    assert key is not None and url is not None
+    reused = written.kind == "reused"
+    call.ticket_key = key
+    call.answer(
+        record,
+        written.kind,
+        key=key,
+        reused=reused,
+        ticketctl_attempt_id=written.ticketctl_attempt_id,
+    )
+    call.attempt_made(facts_of(written.kind, key))
+    try:
+        applied = transitions.apply(
+            review.store.conn,
+            draft_id,
+            "T11",
+            check_lease=entered.check_lease,
+            attempt_n=n,
+            outcome=written.kind,
+            ticket_key=key,
+            ticket_url=url,
+            ticketctl_attempt_id=written.ticketctl_attempt_id,
+        )
+    except (StateError, ValueError, TypeError) as exc:
+        lost = getattr(exc, "reason", None) == "locked"
+        raise _with(
+            CliError(
+                "unavailable",
+                "the ticket was created but the draft could not be updated",
+                reason="locked" if lost else None,
+                details={"key": key},
+            ),
+            review,
+            None,
+        ) from None
+    assert applied.draft is not None
+    _log_state(call, draft_id, "unknown", applied.draft.status, "created")
+    ticket = {"key": key, "url": url, "reused": reused}
+    doc = _result_doc(review, approved.planned, attempt_n=n, ticket=ticket)
+    # TODO(#39): the sprint step runs here when the draft has a sprint (step `pending`); it sets
+    #   call.sprint_ran and call.sprint_step and may end the call with exit 12 `partial`.
+    lines = [sanitize(key), sanitize(url)]
+    if reused:
+        lines.append("an existing ticket matched the dedupe key")
+    if applied.draft.sprint.step == "pending":
+        lines.append("sprint: pending")
+    return Outcome(
+        result=doc if doc is not None else {"ticket": ticket}, text="\n".join(lines) + "\n"
+    )
+
+
+def _override_question(review: Review, planned: Planned, escalation: tc.Escalation) -> bool:
+    """The second question; ``y`` only when the whole reason and the hook names were shown.
+
+    The screen holds the hook names and the reason (a gutter item each) and the facts; the
+    prompt line is the closed text. A size change since the draw drops the answer and draws again,
+    a refused or cut layout offers no ``y``, and anything but ``y`` or ``yes`` declines.
+    """
+    tty = review.tty
+    if tty is None:
+        return False
+    items = [
+        item
+        for item in build_items(
+            title="", body="", reason=escalation.reason or None, hooks=escalation.hooks
+        )
+        if item.label in ("reason", "hooks")
+    ]
+    with terminal_session(tty):
+        while True:
+            size = window_size(tty)
+            rows, cols = size
+            facts = build_facts(fact_values(planned), cols)
+            drawn = render_screen(
+                tty, items, facts, lambda _cut: OVERRIDE_PROMPT, rows=rows, cols=cols
+            )
+            answer = read_answer(tty, drawn.prompt)
+            if window_size(tty) == size:
+                break
+    return answer in ("y", "yes") and not drawn.refused and drawn.cut == 0
+
+
 def write_step(call: CreateCall, review: Review, approved: Approved) -> Outcome:
-    """Step 6: the write (issue #37). The seam ``run`` calls after the human's yes."""
-    # TODO(#37): workdir.verify(), the attempted record (call.open_write), T10, `create --yes`
-    #   (call.mark_sent, call.answer, call.attempt_made, call.end_write), escalation, T11 to T14.
-    raise CliError("internal", NOT_IMPLEMENTED)
+    """Step 6: the write (issue #37). The step ``run`` takes after the human's yes.
+
+    Per attempt (:func:`_write_once`): the work directory's digests, the audit ``attempted`` record
+    (``call.open_write``: signals are deferred from here), the lease's freshness, T10, the call
+    (``call.mark_sent``), then T11, T12/T13 or nothing (T14) and the answer for the audit pair.
+    A ticketctl hook that asks for review gets one second question; on yes the same call runs
+    again once, as a new attempt with the same key, ``--override-escalation=ticketctl`` and the
+    decision ids ticketctl returned. A write whose outcome is not known is never repeated.
+    """
+    escalation: tc.Escalation | None = None
+    for round_ in range(MAX_WRITES):
+        try:
+            return _write_once(call, review, approved, escalation, first=round_ == 0)
+        except _Escalated as asked:
+            if round_ + 1 == MAX_WRITES or not _override_question(
+                review, approved.planned, asked.escalation
+            ):
+                raise asked.error from None
+            escalation = asked.escalation
+    raise CliError("internal", "the write ended without a result")  # pragma: no cover
 
 
 def accept_step(call: CreateCall, review: Review, chosen: AcceptChosen) -> Outcome:
@@ -730,6 +1136,7 @@ def _steps(
     res.review = review = Review(
         ctx, args, store=res.store, entered=entered, flags=flags, actor=actor, config=repo_config
     )
+    review.tty = res.tty
     call.site, call.project = review.draft.site, review.draft.project
     if args.dry_run:
         return review.dry()

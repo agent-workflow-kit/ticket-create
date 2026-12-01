@@ -39,7 +39,6 @@ from .test_create_finish import (
     lease_count,
     log_events,
     pairs,
-    pty_tty,  # noqa: F401 - fixture
 )
 from .test_ticketctl_client import envelope
 
@@ -50,6 +49,17 @@ ERR_SCHEMA = "ticketctl/cli/error.json"
 KEY = OK["key"]
 URL = OK["url"]
 Pty = Callable[..., PtySession]
+
+
+@pytest.fixture
+def pty_tty() -> Iterator[Tty]:
+    master, slave = os.openpty()
+    tty = Tty(slave)
+    try:
+        yield tty
+    finally:
+        tty.close()  # the command closes it too; close is idempotent
+        os.close(master)
 
 
 def approve(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -185,15 +195,17 @@ def test_created_json_and_golden(env: Env) -> None:
         {**a, "attempt_id": "A" * 22, "started_at": "2026-01-02T03:04:05.123456Z"}
         for a in doc["draft"]["attempts"]
     ]
-    doc["attempt"] = {**doc["attempt"], "attempt_id": "A" * 22, "started_at": doc["draft"]["attempts"][0]["started_at"]}
+    doc["attempt"] = {
+        **doc["attempt"],
+        "attempt_id": "A" * 22,
+        "started_at": doc["draft"]["attempts"][0]["started_at"],
+    }
     assert doc["ticket"] == {"key": KEY, "url": URL, "reused": False}
     assert doc["dry_run"] is False and doc["sprint_step"] == "none"
     golden.assert_golden("cli", "create", "write-created", doc)
 
 
-def test_the_post_create_attempt_facts_are_set(
-    env: Env, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_post_create_attempt_facts_are_set(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     answer_ok(env)
     seen: list[Any] = []
     real = create.CreateCall.finish
@@ -214,8 +226,28 @@ def test_the_post_create_attempt_facts_are_set(
 ROWS: list[tuple[str, int, str, str | None, bool, str, str, str | None, int]] = [
     # name, exit, code, reason, outcome_unknown flag, attempt outcome, status, error code, exit
     ("vetoed", 11, "vetoed", None, False, "failed", "ready", "vetoed", 11),
-    ("unknown_flag", 12, "provider_changed", None, True, "unknown", "unknown", "outcome_unknown", 12),
-    ("unknown_code", 12, "outcome_unknown", None, False, "unknown", "unknown", "outcome_unknown", 12),
+    (
+        "unknown_flag",
+        12,
+        "provider_changed",
+        None,
+        True,
+        "unknown",
+        "unknown",
+        "outcome_unknown",
+        12,
+    ),
+    (
+        "unknown_code",
+        12,
+        "outcome_unknown",
+        None,
+        False,
+        "unknown",
+        "unknown",
+        "outcome_unknown",
+        12,
+    ),
     ("partial", 12, "partial", None, False, "unknown", "unknown", "outcome_unknown", 12),
     ("rejected", 12, "rejected", None, False, "failed", "ready", "lower_failed", 12),
     ("auth", 12, "auth_required", None, False, "failed", "ready", "lower_failed", 12),
@@ -449,9 +481,7 @@ def test_a_signal_during_the_call_never_changes_a_landed_write(env: Env) -> None
 
 
 def test_a_signal_during_an_unknown_answer_is_still_outcome_unknown(env: Env) -> None:
-    env.scenario.add(
-        "ticketctl", match=["create", "--yes"], stdout="{", exit=1, delay=0.6
-    )
+    env.scenario.add("ticketctl", match=["create", "--yes"], stdout="{", exit=1, delay=0.6)
     timer = threading.Timer(0.25, os.kill, args=(os.getpid(), signal.SIGHUP))
     timer.start()
     try:
@@ -501,9 +531,7 @@ def test_again_raises_the_generation_and_forgets_the_old_ticket(
     assert f"--dedupe-key={KEY0}:1" in argv
     row = e.row()
     assert row.generation == 1 and row.created_key == KEY and row.status == "created"
-    assert [(a.generation, a.key, a.outcome) for a in row.attempts] == [
-        (1, f"{KEY0}:1", "created")
-    ]
+    assert [(a.generation, a.key, a.outcome) for a in row.attempts] == [(1, f"{KEY0}:1", "created")]
 
 
 def test_again_with_an_unknown_answer_keeps_the_new_generation_unknown(
