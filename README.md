@@ -88,7 +88,7 @@ This starts an interactive Claude session (the skill `ticket-create:draft-ticket
 ticket-create create DRAFT_ID
 ```
 
-`DRAFT_ID` is the full id or any unique prefix of at least 6 characters. The review screen shows what ticketctl will send (its plan), the warnings and the near-duplicates. At the prompt `Create this ticket? [y/N]` press `e` to edit the title and body in your editor (`editor`, else `$VISUAL`, `$EDITOR`, `vi`). Both `y` and `yes` write the ticket. When some text is cut from the screen the prompt changes to `K item(s) are cut. v shows them in full, e edits, anything else cancels:`; it offers only `v` (read the cut text in full) and `e`, and `y` is refused until the text has been shown. Only `y` or `yes` writes the ticket; nothing, including `--json` or an `auto:` actor, skips the question. Flags such as `--type`, `--parent`, `--ticket-label`, `--sprint` and `--set NAME=VALUE` override the draft before you confirm.
+`DRAFT_ID` is the full id or any unique prefix of at least 6 characters. The review screen shows what ticketctl will send (its plan), the warnings and the near-duplicates. At the prompt `Create this ticket? [y/N]` press `e` to edit the title and body in your editor (`editor`, else `$VISUAL`, `$EDITOR`, `vi`). When some text is cut from the screen the prompt changes to `K item(s) are cut. v shows them in full, e edits, anything else cancels:`; it offers only `v` (read the cut text in full) and `e`, and `y` is refused until the text has been shown. Only `y` or `yes` writes the ticket; nothing, including `--json` or an `auto:` actor, skips the question. Flags such as `--type`, `--parent`, `--ticket-label`, `--sprint` and `--set NAME=VALUE` override the draft before you confirm.
 
 `create --dry-run` runs everything up to the question and prints the plan. If a call fails after the ticket may exist, run `create` again: the same dedupe key finds the ticket instead of making a second one.
 
@@ -106,13 +106,13 @@ Every flag is in [Commands](docs/interface.md#commands).
 
 The full table is in [Exit codes](docs/interface.md#exit-codes). With `--json` every failure prints an error envelope with a `code`, a `reason` and a closed set of `details`.
 
+- 10 `draft_not_found`: no draft has that id. A prefix shorter than 6 characters is 2 `invalid_argument`; a prefix that matches several drafts is 21 `ambiguous_draft`.
 - 12 `tool_missing` or `tool_too_old`: install or upgrade the sibling named in `details`.
 - 12 `skill_not_found`: the skill was not found in the plugin directories searched; check `skill` and `plugin_dirs`.
 - 2 `no_terminal`: an interactive draft needs a terminal; use `--mode headless` with a seed.
 - 13 `needs_human`: `create` and `discard` ask a human; run them in a terminal.
 - 14 to 18: the draft session did not report (quit, killed, timed out, lost, failed). The message names `draft --continue DRAFT_ID`.
 - 20 `refused`: see the `reason` (`already_created`, `draft_not_ready`, `live`, `declined`, ...).
-- 10 `draft_not_found`: no draft has that id. A prefix shorter than 6 characters is 2 `invalid_argument`; a prefix that matches several drafts is 21 `ambiguous_draft`.
 - 22: the draft's content is missing or invalid, or a required field is missing; `create --dry-run` names the required fields.
 - 12 `outcome_unknown` after a write: the ticket may exist. Run `create` again for the same draft.
 
