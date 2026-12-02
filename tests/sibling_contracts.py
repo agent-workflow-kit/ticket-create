@@ -378,8 +378,8 @@ FACTS: tuple[Fact, ...] = (
     Fact(
         "A-05",
         "agent-spawn",
-        "Exits: the result object for 0, 11 to 18 and 22; the error envelope for 10, 11, 12, 13, 20 "
-        "and 21; 13 to 18 are the run's outcome",
+        "Exits: the result object for 0, 11 to 18 and 22; the error envelope for 1, 2, 10, 11, 12, 13, "
+        "20 and 21; 13 to 18 are the run's outcome",
         "Exit codes, Output by exit code, schemas/cli/error.json",
         pins=("agent-spawn/cli/error.json",),
         tests=(
@@ -561,7 +561,10 @@ FACTS: tuple[Fact, ...] = (
         "is agent-spawn's default for an interactive launch, so ticket-create passes the placement "
         "every time; `--wait` and `--result-file` work for any placement and a window needs no "
         "terminal on the caller (the `here` usage checks apply to `here` only); "
-        "`--term-placement NAME` goes to `termctl open --placement` (V-21)",
+        "`--term-placement NAME` goes to `termctl open --placement` (V-21); tmux 3.2 or newer is "
+        "termctl's floor (its interface, tmux checks), not agent-spawn's; agent-spawn ignores "
+        "`--placement` with a headless run and warns, so ticket-create's `invalid_combination` "
+        "for a placement flag with a headless run is stricter",
         "Launch flags (`--placement`, `--term-placement`), Launch order (place), resume",
         tests=(
             f"{SC}::test_the_window_flags_are_documented_by_agent_spawn",
@@ -581,17 +584,19 @@ FACTS: tuple[Fact, ...] = (
         "`tmux_too_old` or `server_unavailable`), or exit 2 `usage` with `tool: termctl` "
         "(`not_supported`), before any run exists",
         "Launch order (window preflight, tool resolution), schemas/cli/error.json (`tool`, "
-        "`lower_code`)",
+        "`lower_code`); agent-spawn's own `--dry-run` runs the window preflight too, so the kind check "
+        "of a real draft can return it",
         pins=("agent-spawn/cli/error.json",),
         tests=(
             f"{SE}::test_a_termctl_failure_in_a_window_is_one_fixed_error_without_lower_text",
             f"{SE}::test_the_same_failure_without_a_window_is_the_ordinary_lower_failed",
+            "test_draft_window.py::test_a_window_the_kind_check_cannot_open_is_the_same_fixed_error",
+            "test_draft_continue.py::test_the_resume_check_of_a_window_continuation_maps_a_termctl_failure",
         ),
         status="unverified",
         note="the envelope shape is pinned; that a missing tmux really produces it is the live "
-        "run of V-21; agent-spawn's interface says exits 1 and 2 print an envelope too, but the "
-        "fake refuses one at exit 2 (test_pinned_schemas), so the exit-2 case is scripted "
-        "without the schema",
+        "run of V-21; agent-spawn's interface says exits 1 and 2 print an envelope, and the fake "
+        "and the pinned-schema tests allow it at both",
     ),
     # --- claude-session -----------------------------------------------------------------
     Fact(

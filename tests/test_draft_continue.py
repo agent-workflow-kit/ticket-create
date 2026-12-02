@@ -21,6 +21,7 @@ import pytest
 from tests import golden
 from tests.test_draft import DRAFT, TOKEN, Harness, Result, assert_clean
 from tests.test_draft_hooks import cmd, config
+from tests.test_draft_window import TERMCTL_ROWS, fail_dry_run, termctl_envelope
 from tests.test_hooks import runs
 from tests.test_session import (
     AGENT,
@@ -1300,3 +1301,45 @@ def test_a_window_continuation_never_opens_the_terminal(
     store(h, "failed", failure=Failure("artifact_invalid", "done", "schema"), seed=WINDOW_SEED)
     window_resume_ready(h)
     assert interactive(h).code == 0
+
+
+def test_a_term_placement_flag_wins_over_the_stored_one_for_one_run(h: Harness) -> None:
+    store(h, "failed", failure=Failure("artifact_invalid", "done", "schema"), seed=WINDOW_SEED)
+    window_resume_ready(h)
+    r = interactive(h, "--term-placement", "other")
+    assert r.code == 0, r.out
+    (argv,) = resumes(h)
+    assert argv[argv.index("--term-placement") + 1] == "other"
+    assert seed_of(h) == WINDOW_SEED  # the stored `side` stays
+
+
+@pytest.mark.parametrize(("exit_code", "code", "extra"), TERMCTL_ROWS)
+def test_the_resume_check_of_a_window_continuation_maps_a_termctl_failure(
+    h: Harness, exit_code: int, code: str, extra: dict[str, Any]
+) -> None:
+    store(h, "failed", failure=Failure("artifact_invalid", "done", "schema"), seed=WINDOW_SEED)
+    agent_known(h, "parked", worked_run(outcome="done"), mode="interactive")
+    fail_dry_run(h, ["resume", "--dry-run"], exit_code, termctl_envelope(code, extra))
+    r = interactive(h)
+    assert (r.code, r.error["code"]) == (12, "lower_failed"), r.out
+    assert r.error["details"] == {"tool": "termctl"}
+    assert "SECRET" not in r.out + r.err
+    assert resumes(h) == []
+
+
+@pytest.mark.parametrize(("exit_code", "code", "extra"), TERMCTL_ROWS)
+def test_the_kind_check_of_a_new_window_session_maps_a_termctl_failure(
+    h: Harness, exit_code: int, code: str, extra: dict[str, Any]
+) -> None:
+    store(h, "ready", artifact=True, seed=WINDOW_SEED)
+    no_agent(h)
+    h.search()
+    h.form()
+    fail_dry_run(h, ["launch", "--dry-run"], exit_code, termctl_envelope(code, extra))
+    r = interactive(h)
+    assert (r.code, r.error["code"]) == (12, "lower_failed"), r.out
+    assert r.error["details"] == {"tool": "termctl"}
+    assert "SECRET" not in r.out + r.err
+    assert h.launches() == []
+    row = h.row()
+    assert row is not None and row.status == "ready"

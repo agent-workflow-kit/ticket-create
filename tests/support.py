@@ -86,7 +86,7 @@ SIGNALS = ("SIGINT", "SIGTERM")
 # agent-spawn's documented exit codes by kind of output (its interface, "Output by exit code"):
 # the result object for 0, 11 to 18 and 22; the error envelope for the other failures.
 _AGENT_SPAWN_RESULT_EXITS = frozenset({0, 11, 12, 13, 14, 15, 16, 17, 18, 22})
-_AGENT_SPAWN_ENVELOPE_EXITS = frozenset({10, 11, 12, 13, 20, 21})
+_AGENT_SPAWN_ENVELOPE_EXITS = frozenset({1, 2, 10, 11, 12, 13, 20, 21})
 
 
 def _check_exit_matches_schema(schema: str, code: int) -> None:
@@ -111,7 +111,7 @@ def _check_exit_matches_schema(schema: str, code: int) -> None:
             if code not in _AGENT_SPAWN_ENVELOPE_EXITS:
                 raise ScenarioError(
                     f"{where}: agent-spawn prints an error envelope only for exits "
-                    "10, 11, 12, 13, 20, 21"
+                    "1, 2, 10, 11, 12, 13, 20, 21"
                 )
         elif name in ("launch.json", "resume.json"):
             if code not in _AGENT_SPAWN_RESULT_EXITS:

@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from tests.test_draft import Harness, Result, assert_clean
-from tests.test_session import _printed, envelope
+from tests.test_session import ERROR_SCHEMA, envelope
 from ticket_create import draft, drafts
 
 LOWER_TEXT = "SECRET-lower-text <b>sudo apt install tmux</b>"
@@ -231,14 +231,30 @@ def test_the_dry_run_plan_of_a_headless_draft_has_no_placement(h: Harness) -> No
 # --- failures ------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("exit_code", "code", "extra"),
-    [
-        (12, "failed", {"lower_code": "tmux_missing"}),
-        (12, "tool_missing", {}),
-        (2, "usage", {"lower_code": "not_supported"}),
-    ],
-)
+TERMCTL_ROWS = [
+    (12, "failed", {"lower_code": "tmux_missing"}),
+    (12, "tool_missing", {}),
+    (2, "usage", {"lower_code": "not_supported"}),
+]
+
+
+def termctl_envelope(code: str, extra: dict[str, Any]) -> dict[str, Any]:
+    return envelope(
+        code, tool="termctl", message=LOWER_TEXT,
+        lower_error={"code": "x", "message": LOWER_TEXT}, **extra,
+    )  # fmt: skip
+
+
+def fail_dry_run(h: Harness, match: list[str], exit_code: int, doc: dict[str, Any]) -> None:
+    """Script the dry-run call (the kind check) to fail, ahead of the harness's passing one."""
+    h.sc.add("agent-spawn", match=match, exit=exit_code, stdout_json=doc, schema=ERROR_SCHEMA,
+             times=None)  # fmt: skip
+    entries = h.sc._entries["agent-spawn"]  # pyright: ignore[reportPrivateUsage]
+    entries.insert(0, entries.pop())
+    h.sc.write()
+
+
+@pytest.mark.parametrize(("exit_code", "code", "extra"), TERMCTL_ROWS)
 def test_a_window_that_cannot_be_opened_is_one_fixed_error_and_the_row_is_gone(
     h: Harness, exit_code: int, code: str, extra: dict[str, Any]
 ) -> None:
@@ -246,10 +262,7 @@ def test_a_window_that_cannot_be_opened_is_one_fixed_error_and_the_row_is_gone(
     h.search()
     h.sc.add(
         "agent-spawn", match=["launch"], forbid=["--dry-run"], exit=exit_code,
-        **_printed(exit_code, envelope(
-            code, tool="termctl", message=LOWER_TEXT,
-            lower_error={"code": "x", "message": LOWER_TEXT}, **extra,
-        )),
+        stdout_json=termctl_envelope(code, extra), schema=ERROR_SCHEMA,
     )  # fmt: skip
     r = window(h)
     assert (r.code, r.error["code"]) == (12, "lower_failed"), r.out
@@ -258,3 +271,58 @@ def test_a_window_that_cannot_be_opened_is_one_fixed_error_and_the_row_is_gone(
     assert "SECRET" not in r.out + r.err
     assert h.ids() == []
     assert_clean(h)
+
+
+@pytest.mark.parametrize(("exit_code", "code", "extra"), TERMCTL_ROWS)
+def test_a_window_the_kind_check_cannot_open_is_the_same_fixed_error(
+    h: Harness, exit_code: int, code: str, extra: dict[str, Any]
+) -> None:
+    """The real path runs the kind check with the window spec, and agent-spawn's window
+    preflight answers there (not only at the launch)."""
+    h.form()
+    h.search()
+    fail_dry_run(h, ["launch", "--dry-run"], exit_code, termctl_envelope(code, extra))
+    r = window(h)
+    assert (r.code, r.error["code"]) == (12, "lower_failed"), r.out
+    assert r.error["details"] == {"tool": "termctl"}
+    assert "--placement here" in r.error["message"] and "SECRET" not in r.out + r.err
+    (kind,) = h.kind_checks()
+    assert kind[kind.index("--placement") + 1] == "window"
+    assert h.launches() == [] and h.ids() == []
+    assert_clean(h)
+
+
+def test_a_window_launch_failing_with_agent_spawn_as_the_tool_stays_an_ordinary_error(
+    h: Harness,
+) -> None:
+    h.form()
+    h.search()
+    h.sc.add(
+        "agent-spawn", match=["launch"], forbid=["--dry-run"], exit=12,
+        stdout_json=envelope("failed", tool="agent-spawn", message=LOWER_TEXT),
+        schema=ERROR_SCHEMA,
+    )  # fmt: skip
+    r = window(h)
+    assert (r.code, r.error["code"]) == (12, "lower_failed"), r.out
+    assert r.error["details"]["tool"] == "agent-spawn"
+    assert "--placement here" not in r.error["message"]
+    assert h.ids() == []
+
+
+def test_an_explicit_human_actor_without_a_terminal_gets_no_offer(h: Harness) -> None:
+    ready(h)
+    r = window(h, "--actor", "human:x", json_out=False, tty=False)
+    assert r.code == 0, r.out
+    assert "Review and create now?" not in r.out + r.err
+    row = h.row()
+    assert row is not None and row.status == "ready"
+
+
+def test_a_term_placement_in_config_is_not_used_by_the_placement_here(h: Harness) -> None:
+    config = PREFETCH_OFF + "placement: here\nterm_placement: side\n"
+    r = h.draft("--idea", "x", "--dry-run", config=config)
+    assert r.code == 0 and r.doc is not None, r.out
+    session = r.doc["plan"]["session"]
+    assert (session["placement"], session["term_placement"]) == ("here", None)
+    (kind,) = h.kind_checks()
+    assert "--term-placement" not in kind

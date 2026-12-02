@@ -318,7 +318,7 @@ def test_result_file_write_failure_is_a_warning_not_a_failure(tmp_path: Path) ->
 # --- agent-spawn error envelope: allowed only for the documented exits ---------------------
 
 
-@pytest.mark.parametrize("code", [10, 11, 12, 13, 20, 21])
+@pytest.mark.parametrize("code", [1, 2, 10, 11, 12, 13, 20, 21])
 def test_agent_spawn_error_envelope_is_allowed_for_the_documented_exits(
     tmp_path: Path, code: int
 ) -> None:
@@ -328,7 +328,7 @@ def test_agent_spawn_error_envelope_is_allowed_for_the_documented_exits(
     )
 
 
-@pytest.mark.parametrize("code", [0, 1, 2, 14, 15, 16, 17, 18, 19, 22, 23, 99, 130, 143])
+@pytest.mark.parametrize("code", [0, 14, 15, 16, 17, 18, 19, 22, 23, 99, 130, 143])
 def test_agent_spawn_error_envelope_is_rejected_for_any_other_exit(
     tmp_path: Path, code: int
 ) -> None:
