@@ -1,0 +1,4 @@
+{
+  "description": "lone surrogates",
+  "text": "a\ud800b\udfffc"
+}

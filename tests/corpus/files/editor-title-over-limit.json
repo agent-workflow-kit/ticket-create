@@ -1,0 +1,11 @@
+{
+  "description": "a title of 256 characters",
+  "build": {
+    "kind": "text",
+    "data": "tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\n\nbody"
+  },
+  "expect": {
+    "abort": "title_invalid"
+  },
+  "reader": "editor"
+}

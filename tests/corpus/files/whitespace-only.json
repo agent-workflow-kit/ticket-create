@@ -1,0 +1,11 @@
+{
+  "description": "spaces and newlines only",
+  "build": {
+    "kind": "text",
+    "data": " \n\t \n"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

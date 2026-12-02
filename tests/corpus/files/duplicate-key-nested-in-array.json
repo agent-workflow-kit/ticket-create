@@ -1,0 +1,11 @@
+{
+  "description": "a duplicate key inside an object inside an array",
+  "build": {
+    "kind": "text",
+    "data": "{\"fields\":{\"List\":[{\"k\":1,\"k\":2}]}}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

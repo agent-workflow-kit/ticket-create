@@ -1,0 +1,15 @@
+{
+  "description": "20001 empty arrays",
+  "build": {
+    "kind": "repeat",
+    "prefix": "[",
+    "unit": "[],",
+    "count": 20001,
+    "suffix": "[]]"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  },
+  "cap": 1048576
+}

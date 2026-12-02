@@ -1,0 +1,11 @@
+{
+  "description": "a raw NUL byte inside a string",
+  "build": {
+    "kind": "hex",
+    "hex": "7b227469746c65223a22610062227d"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

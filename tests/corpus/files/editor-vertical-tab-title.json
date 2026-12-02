@@ -1,0 +1,11 @@
+{
+  "description": "a vertical tab in the title",
+  "build": {
+    "kind": "text",
+    "data": "a\u000bb\n\nbody"
+  },
+  "expect": {
+    "abort": "title_invalid"
+  },
+  "reader": "editor"
+}

@@ -1,0 +1,10 @@
+{
+  "description": "a directory",
+  "build": {
+    "kind": "directory"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  }
+}

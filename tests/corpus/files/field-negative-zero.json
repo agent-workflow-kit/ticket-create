@@ -1,0 +1,11 @@
+{
+  "description": "negative zero as an integer",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\", \"fields\": {\"N\": -0}}"
+  },
+  "expect": {
+    "accept": true
+  },
+  "reader": "artifact_then_validate"
+}

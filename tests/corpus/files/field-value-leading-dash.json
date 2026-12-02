@@ -1,0 +1,12 @@
+{
+  "description": "a field value that starts with a dash",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\", \"fields\": {\"Flag\": \"--x\"}}"
+  },
+  "expect": {
+    "accept": true
+  },
+  "reader": "artifact_then_validate",
+  "note": "a field value may start with a dash; only names, labels, parent, assignee and type may not"
+}

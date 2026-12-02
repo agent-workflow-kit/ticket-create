@@ -1,0 +1,4 @@
+{
+  "description": "mouse tracking, alternate screen and bracketed paste on",
+  "text": "\u001b[?1000h\u001b[?1049h\u001b[?2004h"
+}

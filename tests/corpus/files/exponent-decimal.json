@@ -1,0 +1,11 @@
+{
+  "description": "a decimal with an exponent",
+  "build": {
+    "kind": "text",
+    "data": "{\"fields\":{\"N\":1.5e-3}}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "description": "a link that points at itself",
+  "build": {
+    "kind": "symlink",
+    "target": "self-loop"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  }
+}

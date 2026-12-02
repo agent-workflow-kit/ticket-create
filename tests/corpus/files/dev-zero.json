@@ -1,0 +1,11 @@
+{
+  "description": "/dev/zero: an endless source of NUL bytes",
+  "build": {
+    "kind": "device",
+    "path": "/dev/zero"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  }
+}

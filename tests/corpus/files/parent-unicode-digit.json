@@ -1,0 +1,12 @@
+{
+  "description": "a parent key with an Arabic-Indic digit",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\", \"parent\": \"PROJ-\\u0661\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "schema"
+  },
+  "reader": "artifact_then_validate"
+}

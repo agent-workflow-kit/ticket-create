@@ -1,0 +1,12 @@
+{
+  "description": "the file on disk is not named draft.json",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  },
+  "file_name": "other.json"
+}

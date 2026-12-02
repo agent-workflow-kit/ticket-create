@@ -1,0 +1,11 @@
+{
+  "description": "an escape sequence in the body",
+  "build": {
+    "kind": "text",
+    "data": "title\n\nx\u001b[2Jy"
+  },
+  "expect": {
+    "abort": "body_invalid"
+  },
+  "reader": "editor"
+}

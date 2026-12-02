@@ -1,0 +1,11 @@
+{
+  "description": "a link to /dev/zero (endless read if followed)",
+  "build": {
+    "kind": "symlink",
+    "target": "/dev/zero"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  }
+}

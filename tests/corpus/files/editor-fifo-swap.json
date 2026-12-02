@@ -1,0 +1,11 @@
+{
+  "description": "the editor's file was swapped for a FIFO",
+  "build": {
+    "kind": "fifo"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  },
+  "reader": "editor"
+}

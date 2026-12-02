@@ -1,0 +1,11 @@
+{
+  "description": "a raw ESC byte inside a string (JSON forbids raw controls)",
+  "build": {
+    "kind": "hex",
+    "hex": "7b227469746c65223a22611b5b324a227d"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

@@ -1,0 +1,4 @@
+{
+  "description": "zero-width characters and the byte order mark in the middle of text",
+  "text": "a\u200bb\u200cc\u200dd\u2060e\ufeff\u00adf"
+}

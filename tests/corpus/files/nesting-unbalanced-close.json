@@ -1,0 +1,11 @@
+{
+  "description": "a closing bracket with nothing open",
+  "build": {
+    "kind": "text",
+    "data": "]]]]"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

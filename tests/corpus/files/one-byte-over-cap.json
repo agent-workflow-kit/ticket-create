@@ -1,0 +1,14 @@
+{
+  "description": "cap plus one byte of padding",
+  "build": {
+    "kind": "repeat",
+    "prefix": "{\"a\":\"",
+    "unit": "x",
+    "count": 4089,
+    "suffix": "\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  }
+}

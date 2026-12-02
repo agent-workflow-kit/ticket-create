@@ -1,0 +1,12 @@
+{
+  "description": "the editor's file was swapped for a link",
+  "build": {
+    "kind": "symlink",
+    "target_text": "title\n\nbody"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  },
+  "reader": "editor"
+}

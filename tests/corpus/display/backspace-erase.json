@@ -1,0 +1,4 @@
+{
+  "description": "backspaces that erase what was printed",
+  "text": "visible\b\b\b\b\b\b\b       hidden"
+}

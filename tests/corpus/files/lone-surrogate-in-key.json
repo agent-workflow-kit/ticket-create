@@ -1,0 +1,11 @@
+{
+  "description": "a lone surrogate escape in a key",
+  "build": {
+    "kind": "text",
+    "data": "{\"\\ud800\":1}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

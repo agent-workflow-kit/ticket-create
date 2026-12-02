@@ -1,0 +1,11 @@
+{
+  "description": "a truncated unicode escape",
+  "build": {
+    "kind": "text",
+    "data": "{\"title\":\"\\u12\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "description": "a link to a FIFO nobody writes (a blocked open if followed)",
+  "build": {
+    "kind": "symlink",
+    "target_kind": "fifo"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  }
+}

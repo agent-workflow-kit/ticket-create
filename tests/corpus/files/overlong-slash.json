@@ -1,0 +1,11 @@
+{
+  "description": "an overlong two-byte encoding of a slash",
+  "build": {
+    "kind": "hex",
+    "hex": "7b227469746c65223a22c0af227d"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  }
+}

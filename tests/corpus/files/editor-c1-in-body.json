@@ -1,0 +1,11 @@
+{
+  "description": "a C1 control in the body",
+  "build": {
+    "kind": "text",
+    "data": "title\n\nx\u009dy"
+  },
+  "expect": {
+    "abort": "body_invalid"
+  },
+  "reader": "editor"
+}

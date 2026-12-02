@@ -1,0 +1,12 @@
+{
+  "description": "the echoed run token differs",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"11111111111111111111111111111111\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "run_token"
+  },
+  "reader": "artifact_then_validate"
+}

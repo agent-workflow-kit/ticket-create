@@ -1,0 +1,11 @@
+{
+  "description": "a zero-width joiner in a list item",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\", \"fields\": {\"Name\": [\"ok\", \"a\\u200db\"]}}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "field"
+  }
+}

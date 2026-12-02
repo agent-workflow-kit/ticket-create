@@ -1,0 +1,11 @@
+{
+  "description": "a raw line feed inside a string",
+  "build": {
+    "kind": "text",
+    "data": "{\"title\":\"a\nb\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

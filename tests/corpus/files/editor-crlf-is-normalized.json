@@ -1,0 +1,11 @@
+{
+  "description": "CRLF line ends are legal",
+  "build": {
+    "kind": "text",
+    "data": "title\r\n\r\nbody\r\nmore"
+  },
+  "expect": {
+    "accept": true
+  },
+  "reader": "editor"
+}

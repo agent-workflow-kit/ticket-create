@@ -1,0 +1,4 @@
+{
+  "description": "jump home and write over the screen",
+  "text": "line one\nline two\n\u001b[1;1Hspoofed"
+}

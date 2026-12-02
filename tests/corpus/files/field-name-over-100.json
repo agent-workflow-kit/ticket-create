@@ -1,0 +1,12 @@
+{
+  "description": "a field name of 101 characters",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\", \"fields\": {\"NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN\": \"x\"}}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "field"
+  },
+  "reader": "artifact_then_validate"
+}

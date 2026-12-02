@@ -1,0 +1,11 @@
+{
+  "description": "the artifact is a number",
+  "build": {
+    "kind": "text",
+    "data": "12"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "schema"
+  }
+}

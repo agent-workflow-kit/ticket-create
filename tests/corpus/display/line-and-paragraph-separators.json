@@ -1,0 +1,4 @@
+{
+  "description": "U+2028 and U+2029",
+  "text": "one\u2028two\u2029three"
+}

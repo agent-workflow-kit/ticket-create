@@ -1,0 +1,11 @@
+{
+  "description": "/dev/urandom: an endless source",
+  "build": {
+    "kind": "device",
+    "path": "/dev/urandom"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  }
+}

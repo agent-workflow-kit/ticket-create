@@ -1,0 +1,11 @@
+{
+  "description": "a file of spaces and newlines",
+  "build": {
+    "kind": "text",
+    "data": "   \n\n  \n"
+  },
+  "expect": {
+    "abort": "empty"
+  },
+  "reader": "editor"
+}

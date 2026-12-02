@@ -1,0 +1,11 @@
+{
+  "description": "single-quoted strings",
+  "build": {
+    "kind": "text",
+    "data": "{'a':'b'}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

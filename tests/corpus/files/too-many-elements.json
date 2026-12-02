@@ -1,0 +1,15 @@
+{
+  "description": "20001 elements in one array",
+  "build": {
+    "kind": "repeat",
+    "prefix": "[",
+    "unit": "0,",
+    "count": 20001,
+    "suffix": "0]"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  },
+  "cap": 1048576
+}

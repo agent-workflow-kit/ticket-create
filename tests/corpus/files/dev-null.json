@@ -1,0 +1,11 @@
+{
+  "description": "/dev/null",
+  "build": {
+    "kind": "device",
+    "path": "/dev/null"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  }
+}

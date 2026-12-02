@@ -1,0 +1,4 @@
+{
+  "description": "a blend of escapes, controls and invisible characters",
+  "text": "a\u001b[31m\u202e\u0007\r\u200b\u009b\u001b]0;t\u0007b\ud800\u2028c"
+}

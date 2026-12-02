@@ -1,0 +1,11 @@
+{
+  "description": "an escape sequence in the title",
+  "build": {
+    "kind": "text",
+    "data": "a\u001b[31mb\n\nbody"
+  },
+  "expect": {
+    "abort": "title_invalid"
+  },
+  "reader": "editor"
+}

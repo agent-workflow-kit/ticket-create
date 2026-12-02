@@ -1,0 +1,11 @@
+{
+  "description": "a lone high surrogate escape",
+  "build": {
+    "kind": "text",
+    "data": "{\"title\":\"\\ud800\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

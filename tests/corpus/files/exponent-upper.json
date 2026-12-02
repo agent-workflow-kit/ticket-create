@@ -1,0 +1,11 @@
+{
+  "description": "an exponent form in capitals",
+  "build": {
+    "kind": "text",
+    "data": "{\"fields\":{\"N\":1E+400}}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "description": "a comment",
+  "build": {
+    "kind": "text",
+    "data": "{\"a\":1} // CANARY"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

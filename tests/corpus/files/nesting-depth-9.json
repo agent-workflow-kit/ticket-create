@@ -1,0 +1,11 @@
+{
+  "description": "arrays nested one level over the limit of 8",
+  "build": {
+    "kind": "text",
+    "data": "[[[[[[[[[]]]]]]]]]"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}
