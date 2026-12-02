@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -147,3 +148,90 @@ def test_schema_and_loader_agree_on_nul_in_free_text(value: str) -> None:
             prop = prop["oneOf"][0]
         validator = Draft202012Validator(prop)
         assert validator.is_valid(value) == _loader_accepts(key, value)
+
+
+# --- completeness: every schema key is shown (and commented) in the example -----------------
+
+TOP_LEVEL_LINE = "^([a-z_]+):"
+# Keys that are intentionally not in the example. None today: add a key here only with a reason.
+INTENTIONALLY_OMITTED: set[str] = set()
+
+
+def _example_text() -> str:
+    return (ROOT / "config.example.yaml").read_text()
+
+
+def _sections(text: str) -> dict[str, str]:
+    """Map each top-level key to the text from its line up to the next top-level key."""
+    sections: dict[str, list[str]] = {}
+    current: str | None = None
+    for line in text.splitlines():
+        match = re.match(TOP_LEVEL_LINE, line.replace("-", "_"))
+        if match and not line.startswith("#"):
+            current = line.split(":", 1)[0]
+            sections[current] = []
+        if current is not None:
+            sections[current].append(line)
+    return {k: "\n".join(v) for k, v in sections.items()}
+
+
+def _schema_key_paths() -> list[tuple[str, ...]]:
+    """Every key path of the config schema, including the keys of the map values."""
+    schema = _schema()
+    paths: list[tuple[str, ...]] = []
+
+    def walk(node: dict[str, Any], prefix: tuple[str, ...]) -> None:
+        if "$ref" in node:
+            node = schema["$defs"][node["$ref"].split("/")[-1]]
+        for variant in node.get("oneOf", []):
+            walk(variant, prefix)
+        for name, child in node.get("properties", {}).items():
+            paths.append((*prefix, name))
+            walk(child, (*prefix, name))
+        extra = node.get("additionalProperties")
+        if isinstance(extra, dict):
+            walk(extra, prefix)
+        items = node.get("items")
+        if isinstance(items, dict):
+            walk(items, prefix)
+
+    walk(schema, ())
+    return paths
+
+
+def test_every_schema_key_is_shown_in_the_example() -> None:
+    sections = _sections(_example_text())
+    missing = []
+    for path in _schema_key_paths():
+        dotted = ".".join(path)
+        if dotted in INTENTIONALLY_OMITTED:
+            continue
+        top = path[0]
+        if top not in sections:
+            missing.append(dotted)
+        elif len(path) > 1 and not re.search(rf"(?m)^\s*#?\s*-?\s*{re.escape(path[-1])}:", sections[top]):
+            missing.append(dotted)
+    assert not missing, missing
+
+
+def test_every_key_line_of_the_example_has_a_comment() -> None:
+    """A key line has an inline comment or a comment line right above it (or above its block)."""
+    lines = _example_text().splitlines()
+    bare = []
+    for number, line in enumerate(lines):
+        if not re.match(r"^\s*[a-z_-]+:", line) or "#" in line:
+            continue
+        above = number - 1
+        while above >= 0 and re.match(r"^\s+[a-z_-]+:", lines[above]) and "#" in lines[above]:
+            above -= 1  # sibling keys of one block share the comment above the block
+        if above < 0 or not lines[above].lstrip().startswith("#"):
+            bare.append(line)
+    assert not bare, bare
+
+
+def test_example_uses_only_placeholder_names() -> None:
+    text = _example_text()
+    for host in re.findall(r"\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|dev|cloud)\b", text):
+        raise AssertionError(f"a real-looking host in the example: {host}")
+    for host in re.findall(r"\b([a-z0-9.-]+\.test)\b", text):
+        assert host.endswith("example.test"), host
