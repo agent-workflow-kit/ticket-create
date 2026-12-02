@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from tests.test_draft import Harness, Result, assert_clean
+from tests.test_draft import Harness, Interactive, Result, assert_clean
 from tests.test_session import ERROR_SCHEMA, envelope
 from ticket_create import draft, drafts
 
@@ -248,10 +248,7 @@ def termctl_envelope(code: str, extra: dict[str, Any]) -> dict[str, Any]:
 def fail_dry_run(h: Harness, match: list[str], exit_code: int, doc: dict[str, Any]) -> None:
     """Script the dry-run call (the kind check) to fail, ahead of the harness's passing one."""
     h.sc.add("agent-spawn", match=match, exit=exit_code, stdout_json=doc, schema=ERROR_SCHEMA,
-             times=None)  # fmt: skip
-    entries = h.sc._entries["agent-spawn"]  # pyright: ignore[reportPrivateUsage]
-    entries.insert(0, entries.pop())
-    h.sc.write()
+             times=None, first=True)  # fmt: skip
 
 
 @pytest.mark.parametrize(("exit_code", "code", "extra"), TERMCTL_ROWS)
@@ -306,6 +303,8 @@ def test_a_window_launch_failing_with_agent_spawn_as_the_tool_stays_an_ordinary_
     assert (r.code, r.error["code"]) == (12, "lower_failed"), r.out
     assert r.error["details"]["tool"] == "agent-spawn"
     assert "--placement here" not in r.error["message"]
+    assert "agent-spawn did not start the session (exit 12)" in r.error["message"]
+    assert r.error["details"]["lower_error"]["code"] == "failed"
     assert h.ids() == []
 
 
@@ -320,9 +319,14 @@ def test_an_explicit_human_actor_without_a_terminal_gets_no_offer(h: Harness) ->
 
 def test_a_term_placement_in_config_is_not_used_by_the_placement_here(h: Harness) -> None:
     config = PREFETCH_OFF + "placement: here\nterm_placement: side\n"
-    r = h.draft("--idea", "x", "--dry-run", config=config)
-    assert r.code == 0 and r.doc is not None, r.out
-    session = r.doc["plan"]["session"]
-    assert (session["placement"], session["term_placement"]) == ("here", None)
-    (kind,) = h.kind_checks()
-    assert "--term-placement" not in kind
+    term = Interactive(h)  # a real here draft runs on the caller's terminal
+    try:
+        term.doc = h.done_doc(h.artifact())
+        h.teardown()
+        r = h.draft("--idea", "x", "--timeout", "30s", config=config, tty=True)
+        assert r.code == 0, r.out
+        assert term.argv[term.argv.index("--placement") + 1] == "here"
+        assert "--term-placement" not in term.argv
+        assert seed_of(h).term_placement is None
+    finally:
+        term.close()

@@ -87,6 +87,14 @@ def test_entries_answer_in_order_and_are_used_up(tmp_path: Path) -> None:
     assert third.returncode == 99 and "no scenario entry" in third.stderr
 
 
+def test_a_first_entry_takes_precedence_over_those_already_scripted(tmp_path: Path) -> None:
+    sc = support.Scenario(tmp_path)
+    sc.add("ticketctl", match=["create"], stdout="earlier")
+    sc.add("ticketctl", match=["create"], stdout="priority", first=True)
+    assert call(sc, "ticketctl", "create").stdout == "priority"
+    assert call(sc, "ticketctl", "create").stdout == "earlier"
+
+
 def test_match_selects_by_tokens_and_unmatched_call_fails_loudly(tmp_path: Path) -> None:
     sc = support.Scenario(tmp_path)
     sc.add("ticketctl", match=["create", "--dry-run"], stdout="plan")

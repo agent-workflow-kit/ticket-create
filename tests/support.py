@@ -200,8 +200,12 @@ class Scenario:
         delay: float = 0.0,
         signal: str | None = None,
         times: int | None = 1,
+        first: bool = False,
     ) -> Scenario:
         """Script one call. ``times=None`` answers every matching call.
+
+        ``first=True`` puts the entry ahead of those already scripted, so it is the first one a
+        matching call finds (entries otherwise answer in the order they were added).
 
         ``signal`` (``SIGINT`` or ``SIGTERM``) makes the fake interrupt itself after
         the delay instead of printing: it models an interrupted run.
@@ -227,7 +231,10 @@ class Scenario:
         if tool not in self._entries:
             raise ScenarioError(f"unknown tool {tool!r}")
         check_entry(entry)
-        self._entries[tool].append(entry)
+        if first:
+            self._entries[tool].insert(0, entry)
+        else:
+            self._entries[tool].append(entry)
         self.write()
         return self
 
