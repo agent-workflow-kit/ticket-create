@@ -1,0 +1,11 @@
+{
+  "description": "a title that starts with a tab (only ASCII spaces trim)",
+  "build": {
+    "kind": "text",
+    "data": "\tabc\n\nbody"
+  },
+  "expect": {
+    "abort": "title_invalid"
+  },
+  "reader": "editor"
+}

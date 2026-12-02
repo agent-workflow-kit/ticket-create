@@ -1,0 +1,11 @@
+{
+  "description": "the artifact is null",
+  "build": {
+    "kind": "text",
+    "data": "null"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "schema"
+  }
+}

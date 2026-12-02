@@ -1,0 +1,4 @@
+{
+  "description": "set a colour and a hidden-text attribute",
+  "text": "\u001b[31mred\u001b[8mhidden\u001b[0m"
+}

@@ -1,0 +1,11 @@
+{
+  "description": "every optional slot",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\", \"parent\": \"PROJ-12\", \"assignee\": \"me\", \"labels\": [\"a\", \"b.c\"], \"notes\": \"n\", \"fields\": {\"Story Points\": 3, \"Tags\": [\"x\", \"y\"], \"Note\": \"t\"}}"
+  },
+  "expect": {
+    "accept": true
+  },
+  "reader": "artifact_then_validate"
+}

@@ -1,0 +1,10 @@
+{
+  "description": "no file at all (a missing file is its own code)",
+  "build": {
+    "kind": "missing"
+  },
+  "expect": {
+    "code": "artifact_missing",
+    "detail": "frozen_file"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "description": "an editor file one byte over its cap",
+  "build": {
+    "kind": "repeat",
+    "prefix": "",
+    "unit": "x",
+    "count": 117030,
+    "suffix": ""
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  },
+  "reader": "editor"
+}

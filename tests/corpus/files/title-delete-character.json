@@ -1,0 +1,12 @@
+{
+  "description": "U+007F in the title",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"a\\u007fb\", \"body_md\": \"Body\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "schema"
+  },
+  "reader": "artifact_then_validate"
+}

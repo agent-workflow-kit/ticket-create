@@ -1,0 +1,11 @@
+{
+  "description": "a bidi override in the title",
+  "build": {
+    "kind": "text",
+    "data": "a\u202eb\n\nbody"
+  },
+  "expect": {
+    "abort": "title_invalid"
+  },
+  "reader": "editor"
+}

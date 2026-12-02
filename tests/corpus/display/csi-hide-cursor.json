@@ -1,0 +1,4 @@
+{
+  "description": "hide the cursor",
+  "text": "\u001b[?25lgone"
+}

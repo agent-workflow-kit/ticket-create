@@ -1,0 +1,11 @@
+{
+  "description": "U+0085 in the title",
+  "build": {
+    "kind": "text",
+    "data": "a\u0085b\n\nbody"
+  },
+  "expect": {
+    "abort": "title_invalid"
+  },
+  "reader": "editor"
+}

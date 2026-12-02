@@ -1,0 +1,12 @@
+{
+  "description": "a link whose target does not exist",
+  "build": {
+    "kind": "symlink",
+    "target": "nowhere-CANARY"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file",
+    "message_contains": "cannot be opened safely"
+  }
+}

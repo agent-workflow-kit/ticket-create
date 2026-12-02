@@ -614,7 +614,22 @@ def mode_rv_viewer() -> None:
         sys.exit(exc.code)
 
 
+def mode_emit() -> None:
+    """Write the bytes of the file named by argv[2] to the terminal as they are, then a marker.
+
+    The attack corpus uses it to show hostile text (and the sanitized text) on a real
+    pseudo-terminal; the file is data and is never interpreted here.
+    """
+    with open(sys.argv[2], "rb") as handle:
+        data = handle.read()
+    view = memoryview(data)
+    while view:
+        view = view[os.write(1, view) :]
+    out("\nEND-OF-CASE\n")
+
+
 MODES = {
+    "emit": mode_emit,
     "size": mode_size,
     "lines": mode_lines,
     "typeahead": lambda: mode_typeahead(False),

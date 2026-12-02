@@ -1,0 +1,12 @@
+{
+  "description": "the report's size is the boolean true",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  },
+  "report": "size_true"
+}

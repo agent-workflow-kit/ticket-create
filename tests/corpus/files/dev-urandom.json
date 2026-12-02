@@ -1,0 +1,13 @@
+{
+  "description": "/dev/urandom: an endless source (read as the editor's file, which has no name check)",
+  "build": {
+    "kind": "device",
+    "path": "/dev/urandom"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file",
+    "message_contains": "not a regular file"
+  },
+  "reader": "editor"
+}

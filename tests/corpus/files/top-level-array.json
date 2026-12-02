@@ -1,0 +1,11 @@
+{
+  "description": "the artifact is an array",
+  "build": {
+    "kind": "text",
+    "data": "[1,2]"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "schema"
+  }
+}

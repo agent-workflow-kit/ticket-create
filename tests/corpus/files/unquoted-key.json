@@ -1,0 +1,11 @@
+{
+  "description": "an unquoted key",
+  "build": {
+    "kind": "text",
+    "data": "{a:1}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

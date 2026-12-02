@@ -1,0 +1,11 @@
+{
+  "description": "a good editor file",
+  "build": {
+    "kind": "text",
+    "data": "A title\n\nA body\n\twith a tab"
+  },
+  "expect": {
+    "accept": true
+  },
+  "reader": "editor"
+}

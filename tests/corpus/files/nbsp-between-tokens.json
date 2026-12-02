@@ -1,0 +1,12 @@
+{
+  "description": "a no-break space between two tokens",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\":\u00a01, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  },
+  "reader": "artifact_then_validate"
+}

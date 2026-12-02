@@ -1,0 +1,10 @@
+{
+  "description": "a FIFO with no writer",
+  "build": {
+    "kind": "fifo"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  }
+}

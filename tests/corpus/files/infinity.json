@@ -1,0 +1,11 @@
+{
+  "description": "Infinity",
+  "build": {
+    "kind": "text",
+    "data": "{\"fields\":{\"N\":Infinity}}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

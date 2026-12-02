@@ -1,0 +1,4 @@
+{
+  "description": "ask the terminal to report its title (an answer would be typed back)",
+  "text": "\u001b[21t\u001b[18t\u001b[6n"
+}

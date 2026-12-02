@@ -1,0 +1,10 @@
+{
+  "description": "a bound unix socket",
+  "build": {
+    "kind": "socket"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  }
+}

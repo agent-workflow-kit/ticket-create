@@ -1,0 +1,12 @@
+{
+  "description": "a field array item with nine combining marks",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\", \"fields\": {\"F\": [\"a\\u0301\\u0301\\u0301\\u0301\\u0301\\u0301\\u0301\\u0301\\u0301\"]}}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "field"
+  },
+  "reader": "artifact_then_validate"
+}

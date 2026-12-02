@@ -1,0 +1,12 @@
+{
+  "description": "the validator alone: the draft id with a trailing newline",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\\n\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "draft_id"
+  },
+  "reader": "validate_only"
+}

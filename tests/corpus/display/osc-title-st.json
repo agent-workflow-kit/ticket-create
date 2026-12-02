@@ -1,0 +1,4 @@
+{
+  "description": "set the window title, ST terminated",
+  "text": "\u001b]2;pwned\u001b\\"
+}

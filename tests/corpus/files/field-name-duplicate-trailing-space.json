@@ -1,0 +1,12 @@
+{
+  "description": "two field names equal but for a trailing space and case",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\", \"fields\": {\"Foo\": \"a\", \"foo \": \"b\"}}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "field"
+  },
+  "reader": "artifact_then_validate"
+}

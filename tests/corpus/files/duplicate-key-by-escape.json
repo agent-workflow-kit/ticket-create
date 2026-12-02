@@ -1,0 +1,11 @@
+{
+  "description": "two spellings of one key (a and \\u0061)",
+  "build": {
+    "kind": "text",
+    "data": "{\"a\":1,\"\\u0061\":2}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

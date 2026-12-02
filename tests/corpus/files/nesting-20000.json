@@ -1,0 +1,15 @@
+{
+  "description": "20000 open brackets (a recursion bomb for a naive parser)",
+  "build": {
+    "kind": "repeat",
+    "prefix": "",
+    "unit": "[",
+    "count": 20000,
+    "suffix": ""
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  },
+  "cap": 1048576
+}

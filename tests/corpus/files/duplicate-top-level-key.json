@@ -1,0 +1,11 @@
+{
+  "description": "the same top-level key twice",
+  "build": {
+    "kind": "text",
+    "data": "{\"title\":\"one\",\"title\":\"two\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

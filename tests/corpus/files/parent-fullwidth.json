@@ -1,0 +1,12 @@
+{
+  "description": "a parent key in fullwidth letters and digits",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\", \"parent\": \"\\uff30\\uff32-\\uff11\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "schema"
+  },
+  "reader": "artifact_then_validate"
+}

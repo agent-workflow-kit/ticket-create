@@ -1,0 +1,11 @@
+{
+  "description": "a multi-byte sequence cut off at the end of the file",
+  "build": {
+    "kind": "hex",
+    "hex": "7b227469746c65223a2278227d20e282"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  }
+}

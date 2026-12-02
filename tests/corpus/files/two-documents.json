@@ -1,0 +1,11 @@
+{
+  "description": "two JSON documents in one file",
+  "build": {
+    "kind": "text",
+    "data": "{}{}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

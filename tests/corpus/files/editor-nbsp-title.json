@@ -1,0 +1,11 @@
+{
+  "description": "a no-break space around the title",
+  "build": {
+    "kind": "text",
+    "data": "\u00a0abc\u00a0\n\nbody"
+  },
+  "expect": {
+    "abort": "title_invalid"
+  },
+  "reader": "editor"
+}

@@ -1,0 +1,4 @@
+{
+  "description": "set a scroll region",
+  "text": "\u001b[1;3r\u001b[3S"
+}

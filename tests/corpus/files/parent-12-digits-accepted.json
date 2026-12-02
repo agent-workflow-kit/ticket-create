@@ -1,0 +1,11 @@
+{
+  "description": "a parent number of 12 digits",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\", \"parent\": \"PROJ-111111111111\"}"
+  },
+  "expect": {
+    "accept": true
+  },
+  "reader": "artifact_then_validate"
+}

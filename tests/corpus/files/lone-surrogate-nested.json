@@ -1,0 +1,11 @@
+{
+  "description": "a lone surrogate escape inside a list value",
+  "build": {
+    "kind": "text",
+    "data": "{\"fields\":{\"L\":[\"ok\",\"\\udfff\"]}}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

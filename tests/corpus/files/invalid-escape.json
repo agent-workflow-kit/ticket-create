@@ -1,0 +1,11 @@
+{
+  "description": "an unknown escape letter",
+  "build": {
+    "kind": "text",
+    "data": "{\"title\":\"\\q\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

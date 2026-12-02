@@ -1,0 +1,14 @@
+{
+  "description": "a file of exactly the cap is read",
+  "build": {
+    "kind": "repeat",
+    "prefix": "{\"a\":\"",
+    "unit": "x",
+    "count": 4088,
+    "suffix": "\"}"
+  },
+  "expect": {
+    "accept": true
+  },
+  "note": "the size rule is not off by one"
+}

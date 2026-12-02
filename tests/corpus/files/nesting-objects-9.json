@@ -1,0 +1,11 @@
+{
+  "description": "objects nested one level over the limit of 8",
+  "build": {
+    "kind": "text",
+    "data": "{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":1}}}}}}}}}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

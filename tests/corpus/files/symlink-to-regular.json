@@ -1,0 +1,12 @@
+{
+  "description": "the final component is a link to a valid artifact",
+  "build": {
+    "kind": "symlink",
+    "target_text": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file",
+    "message_contains": "cannot be opened safely"
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "description": "private use, noncharacters and unassigned",
+  "text": "a\ue000b\udb80\udc00c\ufffed\uffffe\udbff\udfff\u0378",
+  "visual_only": true
+}

@@ -1,0 +1,11 @@
+{
+  "description": "zero bytes",
+  "build": {
+    "kind": "text",
+    "data": ""
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

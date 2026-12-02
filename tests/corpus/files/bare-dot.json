@@ -1,0 +1,11 @@
+{
+  "description": "a number with no integer part",
+  "build": {
+    "kind": "text",
+    "data": "{\"a\":.5}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

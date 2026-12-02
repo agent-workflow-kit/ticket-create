@@ -1,0 +1,11 @@
+{
+  "description": "a number with a leading zero",
+  "build": {
+    "kind": "text",
+    "data": "{\"a\":01}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

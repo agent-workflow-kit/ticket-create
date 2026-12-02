@@ -1,0 +1,4 @@
+{
+  "description": "bell, NUL and the other low controls",
+  "text": "a\u0007b\u0000c\u0001d\u001ae\u001ff"
+}

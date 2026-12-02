@@ -1,0 +1,11 @@
+{
+  "description": "a hexadecimal number",
+  "build": {
+    "kind": "text",
+    "data": "{\"a\":0x10}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

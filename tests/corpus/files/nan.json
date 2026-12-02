@@ -1,0 +1,11 @@
+{
+  "description": "NaN",
+  "build": {
+    "kind": "text",
+    "data": "{\"fields\":{\"N\":NaN}}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

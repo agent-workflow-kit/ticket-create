@@ -1,0 +1,13 @@
+{
+  "description": "the editor file's path ends in a slash after a regular file",
+  "build": {
+    "kind": "text",
+    "data": "A title\n\nA body",
+    "trailing_slash": true
+  },
+  "expect": {
+    "code": "artifact_missing",
+    "detail": "frozen_file"
+  },
+  "reader": "editor"
+}

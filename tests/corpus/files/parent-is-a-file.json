@@ -1,0 +1,10 @@
+{
+  "description": "the parent component is a regular file (ENOTDIR)",
+  "build": {
+    "kind": "under_file"
+  },
+  "expect": {
+    "code": "artifact_missing",
+    "detail": "frozen_file"
+  }
+}

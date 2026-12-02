@@ -1,0 +1,11 @@
+{
+  "description": "a sparse file whose size is far over the cap (rejected on its size, never read)",
+  "build": {
+    "kind": "sparse",
+    "size": 1000000000
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  }
+}

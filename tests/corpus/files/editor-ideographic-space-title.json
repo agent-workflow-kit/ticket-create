@@ -1,0 +1,11 @@
+{
+  "description": "U+3000 around the title",
+  "build": {
+    "kind": "text",
+    "data": "\u3000abc\n\nbody"
+  },
+  "expect": {
+    "abort": "title_invalid"
+  },
+  "reader": "editor"
+}

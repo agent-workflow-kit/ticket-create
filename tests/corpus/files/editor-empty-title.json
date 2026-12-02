@@ -1,0 +1,11 @@
+{
+  "description": "a blank first line",
+  "build": {
+    "kind": "text",
+    "data": "\n\nbody"
+  },
+  "expect": {
+    "abort": "title_invalid"
+  },
+  "reader": "editor"
+}

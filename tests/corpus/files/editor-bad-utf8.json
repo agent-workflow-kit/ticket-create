@@ -1,0 +1,12 @@
+{
+  "description": "an editor file with a bad byte",
+  "build": {
+    "kind": "hex",
+    "hex": "74697465ff0a0a626f6479"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  },
+  "reader": "editor"
+}

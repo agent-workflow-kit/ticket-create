@@ -1,0 +1,4 @@
+{
+  "description": "a hyperlink that shows one text and opens another",
+  "text": "\u001b]8;;http://example.invalid/x\u0007click\u001b]8;;\u0007"
+}

@@ -1,0 +1,11 @@
+{
+  "description": "a duplicate key inside fields",
+  "build": {
+    "kind": "text",
+    "data": "{\"fields\":{\"Points\":1,\"Points\":2}}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}

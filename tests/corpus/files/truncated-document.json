@@ -1,0 +1,11 @@
+{
+  "description": "a document cut in the middle",
+  "build": {
+    "kind": "text",
+    "data": "{\"title\":\"abc"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  }
+}
