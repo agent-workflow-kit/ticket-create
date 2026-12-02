@@ -160,7 +160,7 @@ def test_other_gate_errors_are_not_swallowed(world: World, monkeypatch: pytest.M
 def test_the_parked_agent_is_torn_down_before_the_row_goes(world: World) -> None:
     d = world.draft(1, "failed", updated=ago(40), agent_id=AGENT)
     world.show_agent("parked", d)
-    world.sc.add("agent-spawn", match=["teardown", AGENT], stdout="{}")
+    world.teardown()
     assert results(prune_run(world)[1]) == [(d, "deleted", None)]
     assert any(c[:2] == ["teardown", AGENT] for c in world.spawn_calls())
     assert world.ids() == []

@@ -364,7 +364,7 @@ def test_discard_refuses_a_live_agent_for_any_status(world: World) -> None:
 def test_discard_tears_down_the_parked_agent_and_prints_the_forget_hint(world: World) -> None:
     d = world.draft(1, "failed", agent_id=AGENT)
     world.show_agent("parked", d)
-    world.sc.add("agent-spawn", match=["teardown", AGENT], stdout="{}")
+    world.teardown()
     code, doc, _ = world.run("discard", d, "--yes", schema="cli/discard.json")
     assert code == 0
     assert doc["results"][0] | {"draft_id": d} == {
@@ -382,7 +382,7 @@ def test_discard_tears_down_the_parked_agent_and_prints_the_forget_hint(world: W
 def test_discard_text_has_the_forget_hint(world: World) -> None:
     d = world.draft(1, "failed", agent_id=AGENT)
     world.show_agent("parked", d)
-    world.sc.add("agent-spawn", match=["teardown", AGENT], stdout="{}")
+    world.teardown()
     code, text, _ = world.run("discard", d, "--yes")
     assert code == 0 and f"claude-session forget --purge {CSESSION}" in text
 
@@ -398,7 +398,7 @@ def test_discard_a_torn_down_agent_needs_no_teardown(world: World) -> None:
 def test_discard_teardown_exit_10_counts_as_gone(world: World) -> None:
     d = world.draft(1, "failed", agent_id=AGENT)
     world.show_agent("parked", d)
-    world.sc.add("agent-spawn", match=["teardown", AGENT], exit=10, stdout="{}")
+    world.teardown(gone=True)
     code, doc, _ = world.run("discard", d, "--yes", schema="cli/discard.json")
     assert code == 0 and doc["results"][0]["agent"] == "torn_down"
 
@@ -548,7 +548,7 @@ def test_discard_reports_an_item_whose_row_could_not_be_deleted_after_the_teardo
 
     d = world.draft(1, "failed", agent_id=AGENT)
     world.show_agent("parked", d)
-    world.sc.add("agent-spawn", match=["teardown", AGENT], stdout="{}")
+    world.teardown()
 
     def lost(*a: object, **k: object) -> None:
         raise transitions.LostRace("the row changed")
@@ -576,7 +576,7 @@ def test_discard_row_kept_after_a_good_teardown_says_the_agent_was_torn_down(
 
     d = world.draft(1, "failed", agent_id=AGENT)
     world.show_agent("parked", d)
-    world.sc.add("agent-spawn", match=["teardown", AGENT], stdout="{}")
+    world.teardown()
 
     def lost(*a: object, **k: object) -> None:
         raise transitions.LostRace("the row changed")

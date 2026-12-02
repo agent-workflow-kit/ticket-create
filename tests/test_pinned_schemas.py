@@ -32,6 +32,8 @@ SAMPLE_SCHEMAS = {
     ("agent-spawn", "launch-done"): "agent-spawn/cli/launch.json",
     ("agent-spawn", "error-lower-refused"): "agent-spawn/cli/error.json",
     ("agent-spawn", "list-empty"): "agent-spawn/cli/list.json",
+    ("agent-spawn", "teardown-ok"): "agent-spawn/cli/teardown.json",
+    ("agent-spawn", "error-not-found"): "agent-spawn/cli/error.json",
 }
 
 # the exit code each error sample is printed with (the others print with exit 0)
@@ -40,6 +42,7 @@ SAMPLE_EXITS = {
     ("ticketctl", "error-ambiguous-site"): 21,
     ("ticketctl", "error-already-exists"): 20,
     ("agent-spawn", "error-lower-refused"): 20,
+    ("agent-spawn", "error-not-found"): 10,
 }
 
 
@@ -56,7 +59,7 @@ def test_every_pinned_schema_is_valid_and_resolves_its_refs() -> None:
 
 def test_pins_record_a_version_for_each_sibling() -> None:
     pins = support.pins()
-    assert set(pins) == set(support.TOOLS)
+    assert set(pins) == set(support.PINNED_SIBLINGS)
     for tool, version in pins.items():
         assert re.fullmatch(r"\d+\.\d+\.\d+", version), (tool, version)
 

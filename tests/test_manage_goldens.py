@@ -41,7 +41,7 @@ def render(w: World, command: str, case: str) -> dict[str, Any]:
         if case == "discarded":
             d = w.draft(1, "failed", agent_id=AGENT)
             w.show_agent("parked", d)
-            w.sc.add("agent-spawn", match=["teardown", AGENT], stdout="{}")
+            w.teardown()
             return run("discard", d, "--yes", schema=schema)[1]
         if case == "refused":
             held, free = w.draft(1), w.draft(2)
