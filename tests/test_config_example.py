@@ -209,8 +209,9 @@ def test_every_schema_key_is_shown_in_the_example() -> None:
         top = path[0]
         if top not in sections:
             missing.append(dotted)
-        elif len(path) > 1 and not re.search(rf"(?m)^\s*#?\s*-?\s*{re.escape(path[-1])}:", sections[top]):
-            missing.append(dotted)
+        elif len(path) > 1:
+            if not re.search(rf"(?m)^\s*#?\s*-?\s*{re.escape(path[-1])}:", sections[top]):
+                missing.append(dotted)
     assert not missing, missing
 
 
@@ -238,7 +239,7 @@ def test_example_uses_only_placeholder_names() -> None:
 
 
 def _uncommented_example() -> str:
-    """The example with its commented sample blocks switched on (and their empty defaults dropped)."""
+    """The example with its commented sample blocks switched on."""
     out = []
     for line in _example_text().splitlines():
         if re.match(r"^  (pre-draft|post-create): \[\]", line):
