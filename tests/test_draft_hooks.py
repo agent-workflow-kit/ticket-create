@@ -190,8 +190,10 @@ def test_a_hook_cannot_read_a_variable_listed_in_credential_env(h: Harness, out:
 def test_a_signal_during_the_pre_draft_hook_kills_it_and_deletes_the_row(
     h: Harness, out: Path
 ) -> None:
+    started = time.monotonic()
     with SignalOnceProbeRan(out):
-        r = h.headless(config=config(pre_draft=[cmd(out, "sleep=60")]))
+        r = h.headless(config=config(pre_draft=[cmd(out, "sleep=40")]))
+    assert time.monotonic() - started < 30  # the hook sleeps 40 s: it was killed, not awaited
     assert r.code == 143
     assert wait_dead(runs(out)[0]["pid"])
     assert h.ids() == [] and h.launches() == []
@@ -314,10 +316,12 @@ def test_a_signal_during_the_post_draft_hook_keeps_the_stored_draft_and_ends_the
 ) -> None:
     ready(h)
     target = h.tmp / "result.json"
+    started = time.monotonic()
     with SignalOnceProbeRan(out):
         r = h.headless(
-            "--result-file", str(target), config=config(post_draft=[cmd(out, "sleep=60")])
+            "--result-file", str(target), config=config(post_draft=[cmd(out, "sleep=40")])
         )
+    assert time.monotonic() - started < 30  # the hook sleeps 40 s: it was killed, not awaited
     assert r.code == 143
     assert not target.exists()  # the signal exits of draft print and write nothing
     assert [a["action"] for a in h.audit_records()]  # the audit record came before the hook

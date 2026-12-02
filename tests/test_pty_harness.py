@@ -270,6 +270,16 @@ def test_waiting_on_a_program_that_ended_says_the_output_ended(pty: Pty) -> None
         s.wait_for("never printed", timeout=5)
 
 
+def test_wait_for_line_needs_the_newline_of_the_line(pty: Pty) -> None:
+    s = pty(child("size"))
+    s.wait_for_line(r"ready \d+x\d+")  # the child's own line is complete
+    s.emulator.feed("partial=12")  # a partial line: the cursor is still on it
+    with pytest.raises(ScreenTimeout):
+        s.wait_for_line(r"partial=\d+", timeout=0.3)
+    s.emulator.feed("\n")
+    s.wait_for_line(r"partial=\d+", timeout=0.3)  # complete now
+
+
 def test_a_predicate_can_wait_on_the_screen(pty: Pty) -> None:
     s = pty(child("lines"), rows=10, cols=40)
     s.wait_for(lambda e: e.lines()[-2] == "done")

@@ -400,27 +400,38 @@ class _Alarm(Exception):
     pass
 
 
-def _alarm_once_started(pidfile: Path) -> threading.Thread:
+class _AlarmOnceStarted:
     """Arm SIGALRM shortly after the child has written both pids (never before it is running).
 
     A fixed delay from the test's start flakes under load: the child may not have started by
-    then (the pid file is missing) or the alarm may land outside ``run``'s wait.
+    then (the pid file is missing) or the alarm may land outside ``run``'s wait. Leaving the
+    block stops and joins the thread, so a test that fails early leaves nothing armed.
     """
 
-    def work() -> None:
+    def __init__(self, pidfile: Path) -> None:
+        self._pidfile = pidfile
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._work, daemon=True)
+
+    def _work(self) -> None:
         deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not self._stop.is_set():
             try:
-                if len(pidfile.read_text().split()) == 2:
+                if len(self._pidfile.read_text().split()) == 2:
                     break
             except OSError:
                 pass
-            time.sleep(0.02)
-        signal.setitimer(signal.ITIMER_REAL, 0.05)
+            self._stop.wait(0.02)
+        if not self._stop.is_set():
+            signal.setitimer(signal.ITIMER_REAL, 0.05)
 
-    thread = threading.Thread(target=work, daemon=True)
-    thread.start()
-    return thread
+    def __enter__(self) -> _AlarmOnceStarted:
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._stop.set()
+        self._thread.join(5)
 
 
 def test_an_exception_during_the_wait_kills_the_group_and_propagates(tmp_path: Path) -> None:
@@ -433,13 +444,14 @@ def test_an_exception_during_the_wait_kills_the_group_and_propagates(tmp_path: P
     old = signal.signal(signal.SIGALRM, boom)
     pids: list[int] = []
     try:
-        arm = _alarm_once_started(pidfile)
-        with pytest.raises(_Alarm):
+        started = time.monotonic()
+        with _AlarmOnceStarted(pidfile), pytest.raises(_Alarm):
             gateway.run([PY, "-c", code, str(pidfile)], env={})
-        arm.join(5)
         signal.setitimer(signal.ITIMER_REAL, 0)
         pids = [int(x) for x in pidfile.read_text().split()]
         assert all(_wait_gone(p) for p in pids), "a process of the group survived"
+        # far under the 30 s the grandchild sleeps: the group was killed, it did not just end
+        assert time.monotonic() - started < 25
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)
@@ -511,11 +523,13 @@ def test_the_group_is_killed_before_the_leader_is_reaped_when_the_wait_is_interr
 
     old = signal.signal(signal.SIGALRM, boom)
     try:
-        arm = _alarm_once_started(pidfile)
-        with pytest.raises(_Alarm):
-            code = GRANDCHILD + "import time\ntime.sleep(60)\n"
+        started = time.monotonic()
+        code = GRANDCHILD + "import time\ntime.sleep(60)\n"
+        with _AlarmOnceStarted(pidfile), pytest.raises(_Alarm):
             gateway.run([PY, "-c", code, str(pidfile)], env={})
-        arm.join(5)
+        pids = [int(x) for x in pidfile.read_text().split()]
+        assert all(_wait_gone(p) for p in pids), "a process of the group survived"
+        assert time.monotonic() - started < 25  # far under the 30 s the grandchild sleeps
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, old)

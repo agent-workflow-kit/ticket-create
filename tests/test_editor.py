@@ -309,7 +309,7 @@ def test_an_editor_that_ignores_the_signal_is_killed_after_the_grace(
     pty: Pty, tmp_path: Path
 ) -> None:
     s = start(pty, tmp_path, fake("hold-stubborn"))
-    s.wait_for("editing pid=")
+    s.wait_for_line(r"editing pid=\d+")
     pid = int(s.screen.split("editing pid=")[1].split()[0])
     s.send_signal(signal.SIGTERM)
     out = finish(s)

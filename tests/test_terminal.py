@@ -210,9 +210,10 @@ def test_prompt_declines_when_the_terminal_hangs_up_after_the_answer() -> None:
 
 
 def test_ctrl_c_at_the_prompt_exits_130_and_restores_the_terminal(pty: Pty) -> None:
-    s = prompt_session(pty)
+    s = prompt_session(pty, "raw")  # starts raw, so a restore that did not run shows
     s.interrupt()
     s.wait_for("restored=True")
+    assert not s.emulator.bracketed_paste  # the reset sequence was written
     assert "signal-exit 130" in s.screen
     assert "restored=True" in s.screen
     assert "accepted=" not in s.screen
@@ -325,9 +326,10 @@ def test_the_prompt_sets_noflsh_while_asking_and_restores_the_flags() -> None:
 def test_a_signal_at_the_prompt_exits_with_its_code_and_restores(
     pty: Pty, sig: signal.Signals, code: int
 ) -> None:
-    s = prompt_session(pty)
+    s = prompt_session(pty, "raw")  # starts raw, so a restore that did not run shows
     s.send_signal(sig)
     s.wait_for("restored=True")
+    assert not s.emulator.bracketed_paste  # the reset sequence was written
     assert f"signal-exit {code}" in s.screen
     assert "restored=True" in s.screen
     assert s.wait_exit() == code

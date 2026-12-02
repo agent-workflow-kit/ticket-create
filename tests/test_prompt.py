@@ -687,8 +687,10 @@ def test_endless_stdin_that_never_ends_times_out(pipe: tuple[int, int]) -> None:
     closer = threading.Timer(10.0, close_writer)
     closer.start()
     try:
+        started = time.monotonic()
         with pytest.raises(CliError) as e:
             P.read_seed(idea_file="-", stdin_fd=r, timeout=0.3)
+        assert time.monotonic() - started < 5.0  # far below the writer's 10 s close
         assert e.value.reason == "invalid_argument"
         assert "timed out" in e.value.message
         assert not writer_closed.is_set()  # the read ended by its deadline, not by the writer
@@ -720,8 +722,10 @@ def test_a_slow_drip_is_bounded_by_the_total_deadline_not_per_read(
     t = threading.Thread(target=drip)
     t.start()
     try:
+        started = time.monotonic()
         with pytest.raises(CliError) as e:
             P.read_seed(idea_file="-", stdin_fd=r, timeout=0.4)
+        assert time.monotonic() - started < 5.0  # far below the writer's 10 s close
         assert "timed out" in e.value.message
         assert not writer_closed.is_set()  # ended by the total deadline, not by the writer
     finally:
