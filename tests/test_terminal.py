@@ -10,6 +10,7 @@ import errno
 import os
 import signal
 import sys
+import termios
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -37,7 +38,7 @@ def prompt_session(pty: Pty, *flags: str, rows: int = 24, cols: int = 80) -> Pty
 
 def answer(s: PtySession, text: str) -> None:
     s.line(text)
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
 
 
 # --- presence ---------------------------------------------------------------------
@@ -77,7 +78,7 @@ def test_prompt_accepts_a_line_of_exactly_64_characters(pty: Pty) -> None:
 def test_prompt_honours_the_erase_key(pty: Pty) -> None:
     s = prompt_session(pty)
     s.send("n" + BACKSPACE + "y" + ENTER)
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
     assert "accepted=True" in s.screen
 
 
@@ -104,7 +105,7 @@ def test_prompt_declines_a_line_over_64_characters(pty: Pty) -> None:
 def test_prompt_declines_eof(pty: Pty) -> None:
     s = prompt_session(pty)
     s.eof()
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
     assert "accepted=False" in s.screen
 
 
@@ -112,7 +113,7 @@ def test_prompt_declines_a_partial_line_ended_by_eof(pty: Pty) -> None:
     s = prompt_session(pty)
     s.send("y")
     s.eof()
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
     assert "accepted=False" in s.screen
 
 
@@ -121,7 +122,7 @@ def test_prompt_declines_a_bracketed_paste(pty: Pty) -> None:
     assert s.emulator.bracketed_paste  # the prompt asked the terminal to bracket pastes
     s.paste("y")
     s.send(ENTER)
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
     assert "accepted=False" in s.screen
     assert not s.emulator.bracketed_paste  # and turned the mode off again
 
@@ -129,7 +130,7 @@ def test_prompt_declines_a_bracketed_paste(pty: Pty) -> None:
 def test_prompt_declines_a_paste_that_carries_its_own_newline(pty: Pty) -> None:
     s = prompt_session(pty)
     s.paste("yes\n")
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
     assert "accepted=False" in s.screen
 
 
@@ -137,7 +138,7 @@ def test_prompt_declines_a_paste_that_carries_its_own_newline(pty: Pty) -> None:
 def test_prompt_declines_extra_pending_input_and_drops_it(pty: Pty, typed: str) -> None:
     s = prompt_session(pty)
     s.send(typed)
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
     assert "accepted=False" in s.screen
     assert "pending-after=0" in s.screen
 
@@ -149,7 +150,7 @@ def test_stale_typed_ahead_input_never_answers_the_prompt(pty: Pty) -> None:
     s.wait_for("pending=2")
     s.wait_for(PROMPT)
     s.line("n")  # a stale y that was not flushed would have been the answer
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
     assert "accepted=False" in s.screen
 
 
@@ -159,7 +160,7 @@ def test_prompt_forces_canonical_mode_echo_and_signals_and_restores_them(pty: Pt
     s.send("yes")
     s.wait_for("yes")  # echo is on
     s.send(ENTER)
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
     assert "accepted=True" in s.screen
     assert "restored=True" in s.screen  # the raw mode it arrived in is back
 
@@ -173,7 +174,7 @@ def test_a_typed_escape_is_echoed_as_caret_bracket_even_when_the_terminal_had_ec
     s.send("\x1b[31mX")  # no Enter: the bytes wait in the line editor and are echoed
     s.wait_for("^[[31mX", timeout=5)  # a raw ESC would be eaten by the emulator as a color code
     s.send("\x15" + ENTER)  # kill the line, then an empty answer
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
     assert not s.emulator.unhandled
     assert s.wait_exit() == 0
 
@@ -209,9 +210,10 @@ def test_prompt_declines_when_the_terminal_hangs_up_after_the_answer() -> None:
 
 
 def test_ctrl_c_at_the_prompt_exits_130_and_restores_the_terminal(pty: Pty) -> None:
-    s = prompt_session(pty)
+    s = prompt_session(pty, "raw")  # starts raw, so a restore that did not run shows
     s.interrupt()
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
+    assert not s.emulator.bracketed_paste  # the reset sequence was written
     assert "signal-exit 130" in s.screen
     assert "restored=True" in s.screen
     assert "accepted=" not in s.screen
@@ -254,15 +256,80 @@ def test_ctrl_c_while_draining_extra_input_closes_the_line_and_exits_130(
         os.close(master)
 
 
+class InterruptedWriteTty(Tty):
+    """A terminal whose first write (the question) is cut short by a signal."""
+
+    def __init__(self, fd: int, raised: BaseException) -> None:
+        super().__init__(fd)
+        self._raised = raised
+        self.written: list[str] = []
+
+    def write(self, text: str) -> None:
+        self.written.append(text)
+        if len(self.written) == 1:
+            raise self._raised
+        super().write(text)
+
+
+@pytest.mark.parametrize("raised", [KeyboardInterrupt, SignalExit(130, signal.SIGINT)])
+def test_ctrl_c_while_the_question_is_written_closes_the_line_and_exits_130(
+    raised: BaseException,
+) -> None:
+    master, slave = os.openpty()
+    tty = InterruptedWriteTty(slave, raised)
+    try:
+        with pytest.raises(SignalExit) as caught:
+            prompt(tty, "Create? [y/N] ")
+        assert caught.value.code == 130
+        assert tty.written[1] == "\n"  # the question was cut short; the line is still closed
+    finally:
+        tty.close()
+        os.close(master)
+
+
+class InspectingTty(Tty):
+    """A terminal that records the local flags in force when the question is shown."""
+
+    def __init__(self, fd: int, master: int) -> None:
+        super().__init__(fd)
+        self._master = master
+        self.lflag_at_question: int | None = None
+
+    def write(self, text: str) -> None:
+        super().write(text)
+        if self.lflag_at_question is None:
+            self.lflag_at_question = termios.tcgetattr(self.fd)[3]
+            os.write(self._master, b"y\n")
+
+
+def test_the_prompt_sets_noflsh_while_asking_and_restores_the_flags() -> None:
+    # NOFLSH: the kernel must not drop the driver's output (the closing newline) when a
+    # signal character arrives.
+    master, slave = os.openpty()
+    before = termios.tcgetattr(slave)
+    before[3] &= ~termios.NOFLSH
+    termios.tcsetattr(slave, termios.TCSANOW, before)
+    tty = InspectingTty(slave, master)
+    try:
+        assert prompt(tty, "Create? [y/N] ") is True
+        assert tty.lflag_at_question is not None
+        assert tty.lflag_at_question & termios.NOFLSH
+        assert termios.tcgetattr(slave)[3] == before[3]  # terminal_session put it back
+    finally:
+        tty.close()
+        os.close(master)
+
+
 @pytest.mark.parametrize(
     ("sig", "code"), [(signal.SIGTERM, 143), (signal.SIGHUP, 129), (signal.SIGINT, 130)]
 )
 def test_a_signal_at_the_prompt_exits_with_its_code_and_restores(
     pty: Pty, sig: signal.Signals, code: int
 ) -> None:
-    s = prompt_session(pty)
+    s = prompt_session(pty, "raw")  # starts raw, so a restore that did not run shows
     s.send_signal(sig)
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
+    assert not s.emulator.bracketed_paste  # the reset sequence was written
     assert f"signal-exit {code}" in s.screen
     assert "restored=True" in s.screen
     assert s.wait_exit() == code
@@ -288,7 +355,7 @@ def test_the_prompt_line_is_closed_whatever_the_answer(
         s.interrupt()
     else:
         s.line(outcome)
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
     lines = [line for line in s.lines if line]  # the screen is padded with empty rows
     assert lines[0] == "booted"
     assert lines[1] == f"{PROMPT} {echo}".rstrip()  # the answer stays on the question's row
@@ -302,7 +369,7 @@ def test_a_question_as_wide_as_the_terminal_still_closes_its_line(
 ) -> None:
     s = prompt_session(pty, "wide", rows=rows, cols=cols)
     s.line("y")
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
     assert s.lines[:3] == ["booted", "Q" * cols, "y"]  # the echo wraps; nothing is lost
     assert s.lines[3] == "accepted=True"
 
@@ -315,7 +382,7 @@ def test_terminal_session_restores_termios_and_the_modes_on_every_exit(
     pty: Pty, how: str, code: int
 ) -> None:
     s = pty(child("tc-session", how))
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
     assert "restored=True" in s.screen
     e = s.emulator
     assert not e.bracketed_paste

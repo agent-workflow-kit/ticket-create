@@ -24,6 +24,7 @@ leader and closes the master end, whatever state the test is in.
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -134,6 +135,19 @@ class PtySession:
                 why = "the output ended" if self.eof_seen else f"{limit} seconds passed"
                 raise ScreenTimeout(f"waiting for {expected!r}: {why}\n{self.dump()}")
             self.pump(remaining)
+
+    def wait_for_line(self, pattern: str, timeout: float | None = None) -> None:
+        """Wait until a screen line above the cursor row matches the regex ``pattern``.
+
+        Text is read in whatever chunks the terminal delivers, so a wait on a prefix such as
+        ``"leftover="`` can return before the value after it has arrived. A line above the
+        cursor row is complete: its newline has been written.
+        """
+
+        def complete(e: Emulator) -> bool:
+            return any(re.search(pattern, line) for line in e.lines()[: e.cursor[0]])
+
+        self.wait_for(complete, timeout)
 
     def wait_exit(self, timeout: float | None = None) -> int:
         """Wait for the program to exit and its output to end; return the exit status."""

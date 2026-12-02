@@ -271,22 +271,26 @@ def read_answer(tty: Tty, question: str) -> str | None:
         attrs[3] |= (
             termios.ICANON | termios.ECHO | termios.ISIG | termios.ECHOE | termios.ECHOCTL
         )  # ECHOCTL: a typed ESC shows as ^[, never raw (issue #86)
+        # NOFLSH: a signal character must not make the driver drop its output, or the
+        # newline that closes the prompt line could be lost (issue #64).
+        attrs[3] |= termios.NOFLSH
         termios.tcsetattr(fd, termios.TCSAFLUSH, attrs)  # also drops pending input
         termios.tcflush(fd, termios.TCIFLUSH)
         try:
-            tty.write(_PASTE_ON + sanitize(question))
-        except OSError:
-            return None
-        try:
-            data = os.read(fd, 4096)
+            try:
+                tty.write(_PASTE_ON + sanitize(question))
+            except OSError:
+                return None
+            try:
+                data = os.read(fd, 4096)
+            except OSError:
+                data = b""
         except KeyboardInterrupt:
             _close_line(tty)
             raise SignalExit(130, signal.SIGINT) from None
         except SignalExit:  # the caller's handlers (raise_on_signals) got there first
             _close_line(tty)
             raise
-        except OSError:
-            data = b""
         try:
             extra = data.endswith(b"\n") and _left_over(fd)
         except KeyboardInterrupt:
