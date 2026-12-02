@@ -72,8 +72,7 @@
     "term_placement": {
       "oneOf": [
         {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+          "$ref": "#/$defs/term_placement"
         },
         {
           "type": "null"
@@ -487,6 +486,10 @@
       "type": "string",
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
       "description": "Full match."
+    },
+    "term_placement": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
     },
     "sandbox_level": {
       "enum": [

@@ -101,6 +101,11 @@
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
       "description": "A Claude Code skill name. Full match."
     },
+    "term_placement": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+      "description": "A termctl placement name for a window (--term-placement, the config key term_placement)."
+    },
     "agent_id": {
       "type": "string",
       "pattern": "^ag-[a-z2-7]{8}$",
@@ -681,8 +686,7 @@
         "term_placement": {
           "oneOf": [
             {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+              "$ref": "#/$defs/term_placement"
             },
             {
               "type": "null"
@@ -1277,8 +1281,7 @@
             "term_placement": {
               "oneOf": [
                 {
-                  "type": "string",
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+                  "$ref": "#/$defs/term_placement"
                 },
                 {
                   "type": "null"

@@ -177,7 +177,48 @@ def test_the_seed_round_trips_unchanged(store: Store) -> None:
         "ticket_labels": ["a", "b.c"],
         "has_seed": True,
         "seed_bytes": 812,
+        "placement": "here",
+        "term_placement": None,
     }
+
+
+def test_a_window_seed_round_trips_with_its_term_placement(store: Store) -> None:
+    seed = Seed(None, None, None, True, 3, placement="window", term_placement="side")
+    make(store, seed=seed)
+    got = get_draft(store.conn, D0)
+    assert got is not None and got.seed == seed
+    raw = store.conn.execute("SELECT seed FROM drafts").fetchone()[0]
+    assert json.loads(raw)["placement"] == "window"
+    assert json.loads(raw)["term_placement"] == "side"
+
+
+def test_a_seed_stored_before_placement_existed_reads_as_here(store: Store) -> None:
+    make(store)
+    legacy = (
+        '{"type": null, "parent": null, "ticket_labels": null, "has_seed": true, "seed_bytes": 4}'
+    )
+    store.conn.execute("DROP TRIGGER drafts_seed_is_written_once")
+    store.conn.execute("UPDATE drafts SET seed = ?", (legacy,))
+    got = get_draft(store.conn, D0)
+    assert got is not None
+    assert (got.seed.placement, got.seed.term_placement) == ("here", None)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        dict(placement="tab"),
+        dict(placement=""),
+        dict(placement=None),
+        dict(term_placement="--evil"),
+        dict(term_placement=""),
+        dict(placement="window", term_placement="a b"),
+        dict(placement="here", term_placement="side"),
+    ],
+)
+def test_the_writer_refuses_a_seed_with_a_bad_placement(store: Store, bad: dict[str, object]) -> None:
+    with pytest.raises(ValueError, match="seed"):
+        make(store, seed=Seed(None, None, None, False, 0, **bad))  # type: ignore[arg-type]
 
 
 def test_a_seed_with_no_labels_given_keeps_null_not_an_empty_list(store: Store) -> None:
@@ -189,7 +230,9 @@ def test_a_seed_with_no_labels_given_keeps_null_not_an_empty_list(store: Store) 
 def test_the_seed_never_holds_the_idea_text(store: Store) -> None:
     make(store, seed=Seed(None, None, None, True, 20))
     raw = store.conn.execute("SELECT seed FROM drafts").fetchone()[0]
-    assert set(json.loads(raw)) == {"type", "parent", "ticket_labels", "has_seed", "seed_bytes"}
+    assert set(json.loads(raw)) == {
+        "type", "parent", "ticket_labels", "has_seed", "seed_bytes", "placement", "term_placement",
+    }  # fmt: skip
 
 
 def test_the_seed_is_written_once_by_the_api(store: Store) -> None:
@@ -369,6 +412,10 @@ def test_failure_without_a_detail_round_trips(store: Store) -> None:
         '{"unknown_key": 1}',
         '{"has_seed": "yes"}',
         '{"seed_bytes": -1}',
+        '{"placement": "tab"}',
+        '{"placement": 1}',
+        '{"term_placement": "--evil"}',
+        '{"placement": "here", "term_placement": "side"}',
         "[]",
         '{"ticket_labels": "a"}',
     ],

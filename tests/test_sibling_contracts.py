@@ -362,6 +362,9 @@ def _launch_argvs() -> list[list[str]]:
         launch = make_launch(mode=mode, actor="human:me" if mode == "interactive" else "auto:x")
         out.append(session.build_argv(launch, result_file=Path("/r/f.json")))
         out.append(session.build_argv(launch, result_file=None, dry_run=True))
+    window = make_launch(mode="interactive", actor="human:me", placement="window",
+                         term_placement="side")  # fmt: skip
+    out.append(session.build_argv(window, result_file=Path("/r/f.json")))
     return out
 
 
@@ -370,6 +373,9 @@ def _resume_argvs() -> list[list[str]]:
     for mode in ("interactive", "headless"):
         launch = make_launch(mode=mode, actor="human:me" if mode == "interactive" else "auto:x")
         out.append(session.build_resume_argv(launch, AGENT, result_file=Path("/r/f.json")))
+    window = make_launch(mode="interactive", actor="human:me", placement="window",
+                         term_placement="side")  # fmt: skip
+    out.append(session.build_resume_argv(window, AGENT, result_file=Path("/r/f.json")))
     return out
 
 
@@ -379,6 +385,24 @@ def test_the_launch_flags_are_documented_by_agent_spawn() -> None:
         used |= _flags(argv)
     assert used <= facts.AGENT_SPAWN_LAUNCH_FLAGS, sorted(used - facts.AGENT_SPAWN_LAUNCH_FLAGS)
     assert {"--no-implicit-done", "--placement", "--result-file", "--label", "--wait"} <= used
+
+
+def test_the_window_flags_are_documented_by_agent_spawn() -> None:
+    """A-19: ``--placement window``, ``--wait`` and ``--term-placement`` exist on launch and resume,
+    and the window needs no terminal flag; the first release with the windows is the pinned
+    minimum or older."""
+    for argvs, documented in (
+        (_launch_argvs(), facts.AGENT_SPAWN_LAUNCH_FLAGS),
+        (_resume_argvs(), facts.AGENT_SPAWN_RESUME_FLAGS),
+    ):
+        windows = [a for a in argvs if "window" in a]
+        assert windows
+        for argv in windows:
+            assert {"--placement", "--wait", "--term-placement"} <= _flags(argv) <= documented
+            assert argv[argv.index("--placement") + 1] == "window"
+    assert facts.AGENT_SPAWN_SINCE["--placement window and --term-placement"] <= _minimum(
+        "agent-spawn"
+    )
 
 
 def test_the_resume_flags_are_documented_and_none_is_refused() -> None:

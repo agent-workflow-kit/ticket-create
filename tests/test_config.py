@@ -71,6 +71,7 @@ def key_of(exc: pytest.ExceptionInfo[ConfigError]) -> str:
 def test_defaults_without_any_file(cfg: Cfg) -> None:
     c = cfg.load()
     assert c.mode == "interactive"
+    assert c.placement == "here" and c.term_placement is None
     assert c.sandbox == "off"
     assert c.skill == "ticket-create:draft-ticket"
     assert c.model is None and c.timeout_s is None and c.cwd is None
@@ -410,6 +411,13 @@ def test_repo_value_must_be_a_mapping(cfg: Cfg) -> None:
         ("me:\n  name: 5\n", "me.name"),
         ("mode: sideways\n", "mode"),
         ("mode: 3\n", "mode"),
+        ("placement: tab\n", "placement"),
+        ("placement: 3\n", "placement"),
+        ("placement: null\n", "placement"),
+        ("term_placement: --evil\n", "term_placement"),
+        ("term_placement: 'a b'\n", "term_placement"),
+        ("term_placement: ''\n", "term_placement"),
+        ("term_placement: 4\n", "term_placement"),
         ("model: ''\n", "model"),
         ("model: [a]\n", "model"),
         ("skill: 'has space'\n", "skill"),
@@ -952,3 +960,25 @@ def test_a_repo_prefetch_with_a_valid_value_is_rejected_as_not_allowed(cfg: Cfg)
 
 def test_the_epic_type_env_variable_does_not_set_epic_type(cfg: Cfg) -> None:
     assert cfg.load(env={"TICKET_CREATE_EPIC_TYPE": "Initiative"}).epic_type == "Epic"
+
+
+# --- window placement (#47) -----------------------------------------------------------------
+
+
+def test_the_placement_keys_come_from_the_file_and_a_flag_wins(cfg: Cfg) -> None:
+    c = cfg.load("placement: window\nterm_placement: side\n")
+    assert (c.placement, c.term_placement) == ("window", "side")
+    c = cfg.load(flags={"placement": "here", "term_placement": "other"})
+    assert (c.placement, c.term_placement) == ("here", "other")
+
+
+def test_the_placement_is_not_a_repo_key_and_not_an_environment_key(cfg: Cfg) -> None:
+    assert "TICKET_CREATE_PLACEMENT" not in ENV_KEYS
+    with pytest.raises(ConfigError) as info:
+        cfg.load(f"repos:\n  {REPO}:\n    placement: window\n", repo=REPO)
+    assert "placement" in info.value.config_key
+    with pytest.raises(ConfigError) as info:
+        cfg.load(f"repos:\n  {REPO}:\n    term_placement: side\n", repo=REPO)
+    assert "term_placement" in info.value.config_key
+    c = cfg.load("placement: window\n", env={"TICKET_CREATE_PLACEMENT": "here"})
+    assert c.placement == "window"  # nothing reads that variable
