@@ -1074,6 +1074,32 @@ def test_the_config_turns_the_sprint_and_epic_reads_off(h: Harness) -> None:
     assert [c for c in calls if "--type=Epic" in c] == []
 
 
+def test_turning_only_the_sprints_off_keeps_the_epic_read(h: Harness) -> None:
+    h.form()
+    h.search(times=1)
+    h.sprints()
+    h.epics()
+    r = h.headless("--dry-run", config="prefetch:\n  sprints: false\n")
+    assert r.code == 0 and r.doc is not None
+    calls = h.argvs("ticketctl")
+    assert [c for c in calls if c[:2] == ["sprints", "list"]] == []
+    assert [c for c in calls if "--type=Epic" in c]
+    assert r.doc["plan"]["prefetch"]["sprints"] == 0 and r.doc["plan"]["prefetch"]["epics"] == 1
+
+
+def test_turning_only_the_epics_off_keeps_the_sprint_reads(h: Harness) -> None:
+    h.form()
+    h.search(times=1)
+    h.sprints()
+    h.epics()
+    r = h.headless("--dry-run", config="prefetch:\n  epics: false\n")
+    assert r.code == 0 and r.doc is not None
+    calls = h.argvs("ticketctl")
+    assert [c for c in calls if "--type=Epic" in c] == []
+    assert len([c for c in calls if c[:2] == ["sprints", "list"]]) == 2
+    assert r.doc["plan"]["prefetch"]["sprints"] == 2 and r.doc["plan"]["prefetch"]["epics"] == 0
+
+
 def test_the_configured_epic_type_is_what_the_epic_read_searches_for(h: Harness) -> None:
     h.form()
     h.search(times=1)
@@ -1084,7 +1110,7 @@ def test_the_configured_epic_type_is_what_the_epic_read_searches_for(h: Harness)
 
 
 def test_dry_run_needs_no_terminal_even_for_an_interactive_draft(h: Harness) -> None:
-    r = h.draft("--dry-run")
+    r = h.draft("--dry-run", config="prefetch:\n  sprints: false\n  epics: false\n")
     assert r.code == 0, r.out
     assert r.doc is not None and r.doc["plan"]["mode"] == "interactive"
     assert r.doc["plan"]["session"]["placement"] == "here"
@@ -1118,7 +1144,7 @@ def test_dry_run_carries_the_mcp_inherited_warning(h: Harness) -> None:
              stdout_json=dry_plan(plan_profile={"mcp": "inherit", "fallback": False}),
              schema=DRY_SCHEMA, times=None)  # fmt: skip
     h.form()
-    r = h.headless("--dry-run")
+    r = h.headless("--dry-run", config="prefetch:\n  sprints: false\n  epics: false\n")
     assert r.code == 0 and r.doc is not None
     assert [w["code"] for w in r.doc["warnings"]] == ["mcp_inherited"]
     assert r.doc["plan"]["kind_check"]["warnings"] == 1
@@ -1568,7 +1594,7 @@ def test_draft_goldens_failed_with_error(h: Harness) -> None:
 def test_draft_goldens_dry_run(h: Harness) -> None:
     h.form()
     h.search(times=1)
-    r = h.headless("--dry-run")
+    r = h.headless("--dry-run", config="prefetch:\n  sprints: false\n  epics: false\n")
     assert r.code == 0 and r.doc is not None
     doc = json.loads(json.dumps(r.doc))
     golden.assert_golden("cli", "draft", "dry-run", doc)
@@ -1586,7 +1612,7 @@ def test_draft_goldens_kind_check_failed_dry_run(h: Harness) -> None:
     versions(h.sc, *GOOD)
     h.sc.add("agent-spawn", match=["launch", "--dry-run"],
              stdout_json=dry_plan(kind="implement"), schema=DRY_SCHEMA, times=None)  # fmt: skip
-    r = h.headless("--dry-run")
+    r = h.headless("--dry-run", config="prefetch:\n  sprints: false\n  epics: false\n")
     assert r.code == 12 and r.doc is not None
     golden.assert_golden("cli", "draft", "dry-run-kind-check-failed", r.doc)
 

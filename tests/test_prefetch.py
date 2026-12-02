@@ -877,6 +877,17 @@ def test_open_sprints_are_listed_active_first_then_future(f: Fixture) -> None:
     assert "sprints" not in got.failed
 
 
+def test_a_sprint_of_the_wrong_state_in_either_answer_is_left_out(f: Fixture) -> None:
+    add_sprints(
+        f,
+        [sprint(2, "active"), sprint(8, "closed"), sprint(9, "future")],
+        [sprint(3, "future"), sprint(7, "active"), sprint(6, "closed")],
+    )
+    got = f.run(seed=None, epics_enabled=False)
+    assert got.sprints is not None
+    assert [(s.id, s.state) for s in got.sprints] == [(2, "active"), (3, "future")]
+
+
 def test_no_open_sprint_is_an_empty_list_not_a_missing_block(f: Fixture) -> None:
     add_sprints(f, [], [])
     got = f.run(seed=None, epics_enabled=False)
@@ -1039,9 +1050,11 @@ def test_epic_titles_are_sanitized_and_capped(f: Fixture) -> None:
     assert got.epics is not None
     row = got.epics[0]
     assert row.title is not None and len(row.title) <= prefetch.MAX_NAME
-    flat = repr(got.epics)
+    assert row.status is not None
     for bad in ("\x1b", "\x07", "\u202e"):
-        assert bad not in flat
+        assert bad not in row.title
+        assert bad not in row.status
+        assert bad not in row.key
 
 
 def test_nothing_from_the_sprint_and_epic_reads_reaches_argv_or_the_environment(
@@ -1159,6 +1172,28 @@ class _FakeSearch:
 
     def search(self, **_kw: Any) -> tc.SearchResult:
         return tc.SearchResult(self._rows, False)
+
+
+def test_a_row_key_is_sanitized_whatever_the_client_let_through(tmp_path: Path) -> None:
+    evil = "DEMO\x1b[31m-\x07‮1"
+    rows = (tc.SearchRow(evil, "t", "s"),)
+    (epic,) = prefetch._epics(  # pyright: ignore[reportPrivateUsage]
+        _FakeSearch(rows),  # pyright: ignore[reportArgumentType]
+        site="main",
+        project="DEMO",
+        epic_type="Epic",
+    )[0]
+    (dup,) = prefetch._search(  # pyright: ignore[reportPrivateUsage]
+        _FakeSearch(rows),  # pyright: ignore[reportArgumentType]
+        project="DEMO",
+        site="main",
+        text="x",
+        limit=5,
+        tmp_dir=tmp_path,
+    )
+    for got in (epic.key, dup.key):
+        for bad in ("\x1b", "\x07", "‮"):
+            assert bad not in got
 
 
 def test_an_epic_title_is_capped_whatever_the_client_let_through() -> None:

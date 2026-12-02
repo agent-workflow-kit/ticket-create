@@ -525,6 +525,30 @@ def test_a_long_row_is_cut_and_the_block_is_cut_at_the_block_cap() -> None:
     assert "[truncated: " in b["sprints"]
 
 
+@pytest.mark.parametrize("rows", [28, 40])
+def test_an_epic_block_past_the_cap_is_cut_with_the_dropped_byte_count(rows: int) -> None:
+    # 28 rows put the text 43 bytes over the cap (inside the lookahead, nothing beyond it);
+    # 40 rows put it far over.
+    last = 200 if rows == 28 else 600
+    pf_rows = [SearchRow(f"PRJ-{i:02d}", "e" * 900, "s") for i in range(rows - 1)]
+    key = f"PRJ-{rows - 1:02d}"
+    pf_rows.append(SearchRow(key, "e" * (last - len(f"{key}:  (s)")), "s"))
+    lines = [f"{r.key}: {r.title} ({r.status})"[: P.ROW_CAP] for r in pf_rows]
+    text = "\n".join(lines)
+    assert len(text) > P.BLOCK_CAP
+    if rows == 28:
+        assert len(text) - P.BLOCK_CAP == 43
+    out = P.build_prompt(
+        header(), idea=None, prefetch=Prefetch(epics=tuple(pf_rows)), nonce=NONCE
+    ).text
+    body = blocks(out, NONCE)["epics"]
+    assert body.endswith(f"\n[truncated: {len(text) - P.BLOCK_CAP} bytes]")
+    assert body.startswith(lines[0] + "\n")
+    kept = body.rsplit("\n[truncated: ", 1)[0]
+    assert len(kept.encode()) == P.BLOCK_CAP
+    assert out.rstrip("\n").endswith(f'</untrusted id="{NONCE}">')
+
+
 def test_the_form_block_is_ascii_json() -> None:
     p = P.build_prompt(header(), idea="x", prefetch=full_prefetch(), nonce=NONCE)
     form = blocks(p.text, NONCE)["form"]

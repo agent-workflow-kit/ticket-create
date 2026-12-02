@@ -943,5 +943,12 @@ def test_a_repo_epic_type_with_a_valid_value_is_rejected_as_not_allowed(cfg: Cfg
     assert "not allowed in a per-repo override" in str(e.value)
 
 
+def test_a_repo_prefetch_with_a_valid_value_is_rejected_as_not_allowed(cfg: Cfg) -> None:
+    with pytest.raises(ConfigError) as e:
+        cfg.load(f"repos:\n  {REPO}:\n    prefetch:\n      sprints: false\n")
+    assert key_of(e) == f"repos.{REPO}.prefetch"
+    assert "not allowed in a per-repo override" in str(e.value)
+
+
 def test_the_epic_type_env_variable_does_not_set_epic_type(cfg: Cfg) -> None:
     assert cfg.load(env={"TICKET_CREATE_EPIC_TYPE": "Initiative"}).epic_type == "Epic"
