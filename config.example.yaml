@@ -16,6 +16,8 @@ ticketctl:
 
 skill: ticket-create:draft-ticket   # the draft skill; a replacement must follow the slot contract
 mode: interactive               # interactive or headless
+placement: here                 # where an interactive session runs: here (this terminal) or window (a tmux window through agent-spawn and termctl; needs tmux); not used by headless runs
+term_placement: null            # the termctl placement name for a window (letters, digits, - and _); null: termctl's own rules
 model: null                     # passed to agent-spawn; null keeps its default
 timeout: null                   # passed to agent-spawn, for example 30m; null keeps its default
 cwd: null                       # caller or session-dir; null: the caller's directory (interactive), session-dir (headless)

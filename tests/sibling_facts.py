@@ -100,7 +100,7 @@ AGENT_SPAWN_LAUNCH_FLAGS = frozenset(
         "--kind", "--mode", "--skill", "--plugin-dir", "--model", "--timeout",
         "--permission-profile", "--sandbox", "--setting-sources", "--env-allowlist-only",
         "--implicit-done", "--no-implicit-done", "--prompt-file", "--input-file", "--repo",
-        "--worktree", "--cwd", "--placement", "--label", "--promote", "--no-promote", "--wait",
+        "--worktree", "--cwd", "--placement", "--term-placement", "--label", "--promote", "--no-promote", "--wait",
         "--wait-timeout", "--result-file", "--dry-run", "--json", "--actor", "--decision-id",
         "--ephemeral", "--override-escalation",
     }
@@ -109,7 +109,7 @@ AGENT_SPAWN_LAUNCH_FLAGS = frozenset(
 # "resume" and "Resume order" step 1: what `resume` accepts of those, and what it refuses.
 AGENT_SPAWN_RESUME_FLAGS = frozenset(
     {
-        "--mode", "--placement", "--prompt-file", "--input-file", "--model", "--timeout",
+        "--mode", "--placement", "--term-placement", "--prompt-file", "--input-file", "--model", "--timeout",
         "--permission-profile", "--sandbox", "--setting-sources", "--env-allowlist-only",
         "--plugin-dir", "--implicit-done", "--no-implicit-done", "--promote", "--no-promote",
         "--wait", "--wait-timeout", "--result-file", "--dry-run", "--json", "--actor",
@@ -204,6 +204,7 @@ TICKETCTL_SINCE = {
 AGENT_SPAWN_SINCE = {
     "--no-implicit-done": (0, 34, 0),
     "--placement here": (0, 25, 0),
+    "--placement window and --term-placement": (0, 22, 0),
     "list and show and labels": (0, 16, 0),
     "wait and result files": (0, 14, 0),
 }

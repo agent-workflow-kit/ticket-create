@@ -670,6 +670,25 @@
         "seed_bytes": {
           "type": "integer",
           "minimum": 0
+        },
+        "placement": {
+          "enum": [
+            "here",
+            "window"
+          ],
+          "default": "here"
+        },
+        "term_placement": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -680,7 +699,7 @@
         "seed_bytes"
       ],
       "additionalProperties": false,
-      "description": "What draft was given: the fixed type, parent and ticket labels (null when not given) and the size of the idea text (the text itself is never stored). Written once with the row."
+      "description": "What draft was given: the fixed type, parent and ticket labels (null when not given) and the size of the idea text (the text itself is never stored). Written once with the row. placement and term_placement are the placement of the first run (a draft stored before they existed reads as here and null)."
     },
     "draft_warning": {
       "type": "object",
@@ -1254,6 +1273,17 @@
                 "maxLength": 32
               },
               "maxItems": 8
+            },
+            "term_placement": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
