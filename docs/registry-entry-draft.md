@@ -1,6 +1,6 @@
 # Draft: interface registry entry for ticket-create
 
-Status: DRAFT FOR THE MAINTAINER. This file is not read by any tool and is not part of the interface. The real registry is `../awkit-docs/interface-registry.md`, which lives outside this repository and was not edited. Copy the row below into the ticket-create row of that file when 0.1.0 is released, set the version to the released one, and delete this file afterwards (or keep it until the copy is made). Every code listed here was checked against `docs/interface.md`, `schemas/` and `src/ticket_create/` on the day of writing; the findings are at the end.
+Status: DRAFT FOR THE MAINTAINER. This file is not read by any tool and is not part of the interface. The real registry is `../awkit-docs/interface-registry.md`, a maintainer-local path in a sibling checkout outside this repository (it does not resolve in a clone), and it was not edited. `DATE` in the row text is a placeholder to fill at release. Copy the row below into the ticket-create row of that file when 0.1.0 is released, set the version to the released one, and delete this file afterwards (or keep it until the copy is made). Every code listed here was checked against `docs/interface.md`, `schemas/` and `src/ticket_create/` on the day of writing; the findings are at the end.
 
 ## Row text
 

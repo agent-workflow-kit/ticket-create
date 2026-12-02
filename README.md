@@ -19,11 +19,13 @@ L2 (composite). Works fully standalone; it does not need the `awkit` harness.
 
 ## Install
 
-Python 3.12 or later, Linux or WSL (macOS is a local checklist, not yet verified).
+Python 3.12 or later, Linux or WSL (macOS is a local checklist, not yet verified). The Claude Code CLI must be installed and logged in, because every draft runs a Claude session.
 
 ```sh
 uv tool install git+https://github.com/agent-workflow-kit/ticket-create
 ```
+
+Then run `ticket-create validate` right away: it checks the config, the sibling tools and the skill before you start a draft.
 
 ### Required siblings
 
@@ -43,7 +45,7 @@ agent-spawn in turn needs [claude-session](https://github.com/agent-workflow-kit
 Two lists protect your ticket-system token, and they protect different processes. Set both.
 
 - `secret_env` is claude-session's config key (`~/.config/claude-session/config.yaml`). List the variable that ticketctl reads its token from (the `token_env` of your ticketctl site, and its `email_env` if you use one). claude-session then never passes it to the draft session, so the model cannot read it.
-- `credential_env` is ticket-create's own key. List the same names. It removes them from the environment of the programs ticket-create starts itself, hooks and the editor. `validate` warns while it is empty.
+- `credential_env` is ticket-create's own key. List the same names. It removes them from the environment of hooks and the editor only; ticketctl, which ticket-create starts to write the ticket, keeps its own environment and so its token. `validate` warns while it is empty.
 
 The bundled permission profile also denies `ticketctl`, `agent-spawn`, `ticket-create` and `mcp__*` to the session, so only ticket-create writes to the ticket system. That is guidance for a cooperative session, not a sandbox; see [Residual risks](docs/interface.md#residual-risks) and keep the token out of your shell profile.
 
@@ -86,7 +88,7 @@ This starts an interactive Claude session (the skill `ticket-create:draft-ticket
 ticket-create create DRAFT_ID
 ```
 
-`DRAFT_ID` is the full id or any unique prefix of at least 6 characters. The review screen shows what ticketctl will send (its plan), the warnings and the near-duplicates. At the prompt `Create this ticket? [y/N]` press `e` to edit the title and body in your editor (`editor`, else `$VISUAL`, `$EDITOR`, `vi`) and `v` to read any cut text in full; `y` is refused while some text is still cut. Only `y` writes the ticket; nothing, including `--json` or an `auto:` actor, skips the question. Flags such as `--type`, `--parent`, `--ticket-label`, `--sprint` and `--set NAME=VALUE` override the draft before you confirm.
+`DRAFT_ID` is the full id or any unique prefix of at least 6 characters. The review screen shows what ticketctl will send (its plan), the warnings and the near-duplicates. At the prompt `Create this ticket? [y/N]` press `e` to edit the title and body in your editor (`editor`, else `$VISUAL`, `$EDITOR`, `vi`). Both `y` and `yes` write the ticket. When some text is cut from the screen the prompt changes to `K item(s) are cut. v shows them in full, e edits, anything else cancels:`; it offers only `v` (read the cut text in full) and `e`, and `y` is refused until the text has been shown. Only `y` or `yes` writes the ticket; nothing, including `--json` or an `auto:` actor, skips the question. Flags such as `--type`, `--parent`, `--ticket-label`, `--sprint` and `--set NAME=VALUE` override the draft before you confirm.
 
 `create --dry-run` runs everything up to the question and prints the plan. If a call fails after the ticket may exist, run `create` again: the same dedupe key finds the ticket instead of making a second one.
 
@@ -110,7 +112,8 @@ The full table is in [Exit codes](docs/interface.md#exit-codes). With `--json` e
 - 13 `needs_human`: `create` and `discard` ask a human; run them in a terminal.
 - 14 to 18: the draft session did not report (quit, killed, timed out, lost, failed). The message names `draft --continue DRAFT_ID`.
 - 20 `refused`: see the `reason` (`already_created`, `draft_not_ready`, `live`, `declined`, ...).
-- 22: the draft is missing or invalid, or a required field is missing; `create --dry-run` names the required fields.
+- 10 `draft_not_found`: no draft has that id. A prefix shorter than 6 characters is 2 `invalid_argument`; a prefix that matches several drafts is 21 `ambiguous_draft`.
+- 22: the draft's content is missing or invalid, or a required field is missing; `create --dry-run` names the required fields.
 - 12 `outcome_unknown` after a write: the ticket may exist. Run `create` again for the same draft.
 
 ## Hooks
@@ -127,8 +130,8 @@ Under `~/.local/state/ticket-create/` (`XDG_STATE_HOME` is respected), private t
 
 ## Documentation
 
-- [awkit architecture](../awkit-docs/architecture.md) ([published](https://github.com/agent-workflow-kit/awkit-docs/blob/main/architecture.md))
-- [awkit design guide](../awkit-docs/design-guide.md) ([published](https://github.com/agent-workflow-kit/awkit-docs/blob/main/design-guide.md))
+- [awkit architecture](https://github.com/agent-workflow-kit/awkit-docs/blob/main/architecture.md)
+- [awkit design guide](https://github.com/agent-workflow-kit/awkit-docs/blob/main/design-guide.md)
 - [interface](docs/interface.md), [design](docs/design.md), [plan](docs/plan.md)
 
 ## License

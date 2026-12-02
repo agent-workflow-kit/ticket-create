@@ -266,3 +266,21 @@ def test_the_commented_samples_are_valid_config(tmp_path: Path) -> None:
     assert set(document["repos"]["git.example.test/team/service"]) == set(
         schema["properties"]["repos"]["additionalProperties"]["properties"]
     )
+
+
+def test_the_commented_samples_load_through_the_real_loader(tmp_path: Path) -> None:
+    """Loader-only rules (ownership, existence, duplicates, durations) cover the samples too."""
+    text = _uncommented_example()
+    # The sample paths do not exist here: point every /opt/ticket-create path into a tmp dir.
+    sample_dir = tmp_path / "opt"
+    sample_dir.mkdir(mode=0o700)
+    for name in sorted(set(re.findall(r"/opt/ticket-create/([\w./-]+)", text))):
+        target = sample_dir / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("x\n")
+    text = text.replace("/opt/ticket-create", str(sample_dir))
+    config = tmp_path / "config.yaml"
+    config.write_text(text)
+    env = {"XDG_CONFIG_HOME": str(tmp_path / "empty"), "HOME": str(tmp_path)}
+    loaded = load_config(env=env, config_path=config).resolve()
+    assert loaded is not None
