@@ -1278,7 +1278,7 @@ def test_the_interactive_launch_prints_one_result_line_and_writes_the_file(
     """V-18 (against the fake): agent-spawn has the terminal, prints its line and the file."""
     add_launch(sc, done_result())
     s = pty_launch(pty, sc, tmp_path)
-    s.wait_for("leftover=")
+    s.wait_for_line(r"leftover=\d+")
     screen = s.screen
     assert "launched done source=result_file exit=0" in screen
     assert '"agent_id": "ag-abcdefgh"' in screen and screen.count('"outcome": "done"') >= 1
@@ -1293,7 +1293,7 @@ def test_an_interactive_exit_14_is_read_from_the_file_on_the_terminal(
 ) -> None:
     add_launch(sc, done_result("exited-unreported"), exit=14)
     s = pty_launch(pty, sc, tmp_path)
-    s.wait_for("leftover=")
+    s.wait_for_line(r"leftover=\d+")
     assert "launched exited-unreported source=result_file exit=14" in s.screen
     assert s.wait_exit() == 0
 
@@ -1303,7 +1303,7 @@ def test_a_launch_that_agent_spawn_refuses_leaves_the_terminal_restored(
 ) -> None:
     add_error(sc, 11, agent_id=AGENT)
     s = pty_launch(pty, sc, tmp_path)
-    s.wait_for("leftover=")
+    s.wait_for_line(r"leftover=\d+")
     assert "launch-error vetoed no_run=True" in s.screen
     assert "restored=True fg-after=True" in s.screen
     assert s.wait_exit() == 11
@@ -1320,7 +1320,7 @@ def test_sigterm_during_an_interactive_launch_is_forwarded_and_the_run_is_mapped
         time.sleep(0.05)
     assert sc.calls("agent-spawn")
     s.send_signal(signal.SIGTERM)
-    s.wait_for("leftover=")
+    s.wait_for_line(r"leftover=\d+")
     # the fake exits 143 on SIGTERM with no output: a launch with no run and no usable result
     assert "launch-error lower_failed no_run=False" in s.screen
     assert "restored=True fg-after=True" in s.screen

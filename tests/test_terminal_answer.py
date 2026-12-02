@@ -47,7 +47,7 @@ def test_the_typed_line_comes_back_trimmed_and_lower_case(
 ) -> None:
     s = session(pty)
     s.line(typed)
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
     assert f"answer={expected}" in s.screen
     assert "restored=True" in s.screen
 
@@ -56,26 +56,26 @@ def test_the_typed_line_comes_back_trimmed_and_lower_case(
 def test_a_line_the_prompt_would_decline_is_none(pty: Pty, typed: str) -> None:
     s = session(pty)
     s.send(typed + ("" if typed.endswith("\n") else ENTER))
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
     assert "answer=None" in s.screen
 
 
 def test_eof_and_a_paste_are_none(pty: Pty) -> None:
     s = session(pty)
     s.eof()
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
     assert "answer=None" in s.screen
     p = session(pty)
     p.paste("e")
     p.send(ENTER)
-    p.wait_for("restored=")
+    p.wait_for("restored=True")
     assert "answer=None" in p.screen
 
 
 def test_ctrl_c_exits_130_after_restoring_the_terminal(pty: Pty) -> None:
     s = session(pty)
     s.interrupt()
-    s.wait_for("restored=")
+    s.wait_for("restored=True")
     assert "signal-exit 130" in s.screen
     assert "restored=True" in s.screen
     assert s.wait_exit() == 130

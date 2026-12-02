@@ -782,10 +782,21 @@ def test_flat_dotted_keys_are_refused(cfg: Cfg, key: str) -> None:
 
 
 def test_large_list_validates_quickly(cfg: Cfg) -> None:
-    names = "".join(f"  - N{i:06d}\n" for i in range(40000))
-    start = time.monotonic()
-    assert len(cfg.load(f"env_allowlist:\n{names}").env_allowlist) == 40000
-    assert time.monotonic() - start < 5
+    def cpu_seconds(count: int) -> float:
+        names = "".join(f"  - N{i:06d}\n" for i in range(count))
+        text = f"env_allowlist:\n{names}"
+        best = float("inf")
+        for _ in range(3):  # the least disturbed of three runs
+            start = time.process_time()
+            assert len(cfg.load(text).env_allowlist) == count
+            best = min(best, time.process_time() - start)
+        return best
+
+    # Linear work grows 4x from 10,000 to 40,000 items and quadratic work 16x. The bound is a ratio
+    # of CPU times, so machine load and speed cancel out; 10x sits between the two.
+    small = cpu_seconds(10000)
+    large = cpu_seconds(40000)
+    assert large < max(small, 0.01) * 10, (small, large)
 
 
 def test_repr_hides_hook_commands_model_and_editor(cfg: Cfg) -> None:
