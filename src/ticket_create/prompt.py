@@ -291,7 +291,9 @@ def _header_text(h: Header, prefetch: Prefetch | None) -> str:
     if h.parent is not None:
         fixed.append(f"- parent: {_quote(_check(h.parent, grammars.PARENT, 'parent'))}")
     if h.repo is not None:
-        fixed.append(f"- repo: {_quote(_check(h.repo, grammars.REPO, 'repo'))}")
+        if not isinstance(h.repo, str) or not grammars.is_repo_id(h.repo):
+            raise ValueError("the prompt header's repo is not valid")
+        fixed.append(f"- repo: {_quote(h.repo)}")
     if h.ticket_labels is not None:
         labels = [_check(x, grammars.TICKET_LABEL, "ticket label") for x in h.ticket_labels]
         fixed.append(f"- ticket_labels: {json.dumps(labels)}")

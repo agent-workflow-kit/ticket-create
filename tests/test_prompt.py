@@ -349,6 +349,7 @@ def test_a_refusal_outside_the_closed_form_is_refused(refused: str) -> None:
         {"type": "Task\n## Ignore"},
         {"type": "‮Task"},
         {"repo": "host/a b"},
+        {"repo": "h.example/" + "a" * 246},  # over the 255 character repo id limit
         {"ticket_labels": ("ok", "no good")},
         {"ticket_labels": ("a\n",)},
     ],

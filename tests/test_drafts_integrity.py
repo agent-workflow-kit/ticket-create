@@ -671,5 +671,6 @@ def test_the_repo_length_limit_is_the_schema_limit_everywhere() -> None:
 
     config_path = Path(__file__).parent.parent / "schemas" / "config.json"
     config = json.loads(config_path.read_text())["$defs"]["repo_id"]
-    assert drafts.REPO_MAX == grammars.REPO_MAX == DEFS["repo_id"]["maxLength"] == 255
+    assert drafts.REPO_MAX is grammars.REPO_MAX  # one definition, imported
+    assert grammars.REPO_MAX == DEFS["repo_id"]["maxLength"] == 255
     assert config["maxLength"] == 255

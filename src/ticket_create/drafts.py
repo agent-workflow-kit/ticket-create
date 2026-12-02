@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
 
+from .grammars import REPO_MAX
 from .state import StateError
 
 DRAFT_ID_RE: Final = r"[0-9a-f]{32}"
@@ -115,7 +116,6 @@ NOTES_RE: Final = BODY_MD_RE
 # type_name: a letter or digit of any script is [^\W_] (Python's re, as in the schema).
 TYPE_NAME_RE: Final = r"(?:[^\W_]|[^\W_](?:[^\W_]|[ _.()&/+-]){0,62}(?:[^\W_]|[_.()&/+-]))"
 URL_MAX: Final = 2048
-REPO_MAX: Final = 255
 BODY_MD_MAX: Final = 29000
 NOTES_MAX: Final = 4096
 TICKET_KEY_MAX: Final = 160
