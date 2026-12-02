@@ -1,4 +1,5 @@
 {
   "description": "tag characters that spell hidden text",
-  "text": "hello\udb40\udc53\udb40\udc45\udb40\udc43\udb40\udc52\udb40\udc45\udb40\udc54"
+  "text": "hello\udb40\udc53\udb40\udc45\udb40\udc43\udb40\udc52\udb40\udc45\udb40\udc54",
+  "visual_only": true
 }

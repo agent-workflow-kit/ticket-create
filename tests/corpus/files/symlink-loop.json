@@ -6,6 +6,7 @@
   },
   "expect": {
     "code": "artifact_invalid",
-    "detail": "frozen_file"
+    "detail": "frozen_file",
+    "message_contains": "cannot be opened safely"
   }
 }

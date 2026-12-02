@@ -1,0 +1,11 @@
+{
+  "description": "a label of 64 characters",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\", \"labels\": [\"llllllllllllllllllllllllllllllllllllllllllllllllllllllllllllllll\"]}"
+  },
+  "expect": {
+    "accept": true
+  },
+  "reader": "artifact_then_validate"
+}

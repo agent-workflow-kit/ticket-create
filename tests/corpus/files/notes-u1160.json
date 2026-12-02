@@ -1,0 +1,12 @@
+{
+  "description": "the Hangul jungseong filler (U+1160) in the notes",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\", \"notes\": \"a\\u1160b\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "schema"
+  },
+  "reader": "artifact_then_validate"
+}

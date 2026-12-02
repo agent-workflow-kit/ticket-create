@@ -1,0 +1,11 @@
+{
+  "description": "a title with eight combining marks (the cap)",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"a\\u0301\\u0301\\u0301\\u0301\\u0301\\u0301\\u0301\\u0301\", \"body_md\": \"Body\"}"
+  },
+  "expect": {
+    "accept": true
+  },
+  "reader": "artifact_then_validate"
+}

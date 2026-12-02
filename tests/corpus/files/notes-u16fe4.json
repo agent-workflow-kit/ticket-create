@@ -1,0 +1,12 @@
+{
+  "description": "the Khitan small script filler (U+16FE4) in the notes",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\", \"notes\": \"a\\ud81b\\udfe4b\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "schema"
+  },
+  "reader": "artifact_then_validate"
+}

@@ -1,0 +1,12 @@
+{
+  "description": "a C1 CSI (U+009B) in a field value",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\", \"fields\": {\"F\": \"a\\u009bb\"}}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "field"
+  },
+  "reader": "artifact_then_validate"
+}

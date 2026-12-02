@@ -1,0 +1,13 @@
+{
+  "description": "a regular file nobody may read",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\"}",
+    "mode": 0
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file",
+    "message_contains": "EACCES"
+  }
+}

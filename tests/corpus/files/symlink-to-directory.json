@@ -1,0 +1,12 @@
+{
+  "description": "a link to a directory",
+  "build": {
+    "kind": "symlink",
+    "target_kind": "directory"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file",
+    "message_contains": "ELOOP"
+  }
+}

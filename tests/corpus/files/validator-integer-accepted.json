@@ -1,0 +1,11 @@
+{
+  "description": "the validator alone: a small integer is a canonical number",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\": 1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\", \"fields\": {\"N\": 42}}"
+  },
+  "expect": {
+    "accept": true
+  },
+  "reader": "validate_only"
+}

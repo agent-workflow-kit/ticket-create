@@ -1,0 +1,10 @@
+{
+  "description": "nesting of exactly 8 (an object and seven arrays): the limit itself is read",
+  "build": {
+    "kind": "text",
+    "data": "{\"a\":[[[[[[[]]]]]]]}"
+  },
+  "expect": {
+    "accept": true
+  }
+}

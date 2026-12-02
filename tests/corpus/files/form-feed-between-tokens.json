@@ -1,0 +1,12 @@
+{
+  "description": "a form feed between two tokens",
+  "build": {
+    "kind": "text",
+    "data": "{\"schema_version\":\f1, \"draft_id\": \"@DRAFT@\", \"run_token\": \"@TOKEN@\", \"type\": \"Task\", \"title\": \"A title\", \"body_md\": \"Body\"}"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "json"
+  },
+  "reader": "artifact_then_validate"
+}

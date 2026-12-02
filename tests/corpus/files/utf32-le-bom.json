@@ -1,0 +1,11 @@
+{
+  "description": "UTF-32 little endian with its mark",
+  "build": {
+    "kind": "hex",
+    "hex": "fffe0000 7b000000 7d000000"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file"
+  }
+}

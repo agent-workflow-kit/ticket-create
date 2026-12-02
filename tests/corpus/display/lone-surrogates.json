@@ -1,4 +1,5 @@
 {
   "description": "lone surrogates",
-  "text": "a\ud800b\udfffc"
+  "text": "a\ud800b\udfffc",
+  "visual_only": true
 }

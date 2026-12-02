@@ -19,8 +19,9 @@ safe in the attached flag forms (``--type=T``, ``--parent=KEY``, ``--assign=V``,
 ``--set=NAME=@FILE``); ``_dash_free`` re-checks the accepted values as a second line of defence.
 
 A ``Failure`` has ``code`` ``artifact_invalid``; ``detail`` is ``draft_id`` or ``run_token`` for an
-echo mismatch, ``field`` for anything about ``fields`` (a name, a value, a reserved name, the
-count) and ``schema`` for the rest. The message is fixed text and never echoes the content.
+echo mismatch, ``field`` for a ``fields`` name, uniqueness, reserved-name or value rule and
+``schema`` for the rest (the count of more than 20 ``fields`` entries is ``schema``). The message
+is fixed text and never echoes the content.
 
 The patterns equal the ones in ``schemas/defs.json`` (a test compares them). ``[^\\W_]`` is
 "a letter or digit of any script" in Python's engine, which is the one CI validates with; the
@@ -282,7 +283,7 @@ def _validate(value: object, draft_id: str, run_token: str, title_chars: int) ->
     raw_fields = value.get("fields", {})
     if not isinstance(raw_fields, dict):
         return _schema("fields is not an object")
-    if len(raw_fields) > MAX_FIELDS:
+    if len(raw_fields) > MAX_FIELDS:  # the count is a shape rule of the artifact: ``schema``
         return _schema("fields has more than 20 entries")
     fields: dict[str, FieldValue] = {}
     seen: set[str] = set()

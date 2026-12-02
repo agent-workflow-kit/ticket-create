@@ -1,4 +1,5 @@
 {
   "description": "no-break and wide spaces that read as spaces",
-  "text": "a\u00a0b\u2003c\u3000d\u202fe\u205f\u1680"
+  "text": "a\u00a0b\u2003c\u3000d\u202fe\u205f\u1680",
+  "visual_only": true
 }

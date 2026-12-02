@@ -1,0 +1,15 @@
+{
+  "description": "a file whose size reads 0 and whose content is over the cap: the read loop refuses it",
+  "build": {
+    "kind": "device",
+    "path": "/proc/version",
+    "requires": "/proc/version"
+  },
+  "expect": {
+    "code": "artifact_invalid",
+    "detail": "frozen_file",
+    "message_contains": "larger than the cap"
+  },
+  "reader": "editor",
+  "cap": 8
+}

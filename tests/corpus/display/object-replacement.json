@@ -1,4 +1,5 @@
 {
   "description": "the object replacement character",
-  "text": "a\ufffcb"
+  "text": "a\ufffcb",
+  "visual_only": true
 }

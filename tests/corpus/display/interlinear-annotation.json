@@ -1,0 +1,5 @@
+{
+  "description": "the interlinear annotation anchors U+FFF9 to U+FFFB",
+  "text": "a\ufff9b\ufffac\ufffbd",
+  "visual_only": true
+}
