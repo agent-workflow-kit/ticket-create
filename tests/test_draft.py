@@ -148,8 +148,17 @@ class Harness:
         add_launch(self.sc, doc, exit=exit)
         return doc
 
-    def teardown(self, exit: int = 0, stdout: str = "{}\n") -> None:
-        self.sc.add("agent-spawn", match=["teardown"], exit=exit, stdout=stdout, times=None)
+    def teardown(self, exit: int = 0, stdout: str | None = None) -> None:
+        if exit == 0 and stdout is None:  # the pinned success object
+            self.sc.add(
+                "agent-spawn",
+                match=["teardown"],
+                stdout_json=load_sample("agent-spawn", "teardown-ok"),
+                schema="agent-spawn/cli/teardown.json",
+                times=None,
+            )
+            return
+        self.sc.add("agent-spawn", match=["teardown"], exit=exit, stdout=stdout or "", times=None)
 
     def form(self) -> None:
         self.sc.add(

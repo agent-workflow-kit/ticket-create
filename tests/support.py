@@ -22,7 +22,9 @@ TESTS = Path(__file__).parent
 FAKEBIN = TESTS / "fakebin"
 SCHEMAS = TESTS / "schemas"
 SAMPLES = TESTS / "samples"
-TOOLS = ("ticketctl", "agent-spawn")
+TOOLS = ("ticketctl", "agent-spawn")  # the siblings with a fake binary
+# every sibling with a pinned copy of its published schemas (see tests/schemas/PINS.json)
+PINNED_SIBLINGS = ("ticketctl", "agent-spawn", "claude-session", "memoctl")
 
 
 def pins() -> dict[str, str]:
@@ -41,6 +43,19 @@ def _registry() -> Registry:
 
 
 _REGISTRY: Registry | None = None
+
+
+def registry() -> Registry:
+    """The registry of every pinned schema, keyed by ``$id``."""
+    global _REGISTRY
+    if _REGISTRY is None:
+        _REGISTRY = _registry()
+    return _REGISTRY
+
+
+def load_schema(schema_ref: str) -> Any:
+    """A pinned schema document, named by its ``$id``."""
+    return json.loads((SCHEMAS / schema_ref).read_text())
 
 
 def validator(schema_ref: str) -> Draft202012Validator:

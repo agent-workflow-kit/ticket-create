@@ -1,0 +1,16 @@
+{
+  "error": {
+    "code": "not_found",
+    "message": "no such agent",
+    "reason": null,
+    "agent_id": null,
+    "tool": "agent-spawn",
+    "lower_code": null,
+    "lower_error": null,
+    "details": null,
+    "candidates": [],
+    "hook": null,
+    "hook_stderr": null,
+    "decision_ids": []
+  }
+}

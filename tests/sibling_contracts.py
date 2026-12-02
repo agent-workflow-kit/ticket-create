@@ -1,0 +1,680 @@
+"""The registry of what ticket-create relies on from its sibling tools (issue #45).
+
+``docs/contracts.md`` shows this registry as a table (``python -m tests.sibling_contracts``
+prints the table block) and ``tests/test_sibling_contracts.py`` keeps the two equal, checks that
+every cited test and pinned copy exists and that every fact is covered or marked unverified.
+
+A fact is ``pinned`` when a pinned schema copy or a test covers it, and ``unverified`` when the
+sibling's published documents do not state it (or ticket-create has no guard for it); an
+unverified fact names what is missing in ``note``.
+"""
+
+# ruff: noqa: E501
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+# The sibling versions whose documents and schemas the facts below were read from; they equal
+# tests/schemas/PINS.json.
+DOC_VERSIONS = {
+    "ticketctl": "0.42.2",
+    "agent-spawn": "0.38.3",
+    "claude-session": "0.45.4",
+    "memoctl": "0.29.2",
+}
+
+SC = "test_sibling_contracts.py"
+TC = "test_ticketctl_client.py"
+SE = "test_session.py"
+PS = "test_pinned_schemas.py"
+FK = "test_fakes.py"
+
+
+@dataclass(frozen=True)
+class Fact:
+    id: str
+    tool: str
+    fact: str
+    source: str
+    pins: tuple[str, ...] = ()
+    tests: tuple[str, ...] = ()
+    status: str = "pinned"
+    note: str = ""
+
+
+FACTS: tuple[Fact, ...] = (
+    # --- ticketctl ----------------------------------------------------------------------
+    Fact(
+        "T-01",
+        "ticketctl",
+        "`create`, `search`, `get`, `sprints`, `sprint add`, `sites resolve` and `validate --probe` "
+        "accept every flag ticket-create sends, in the `--flag=value` form, with text only in files",
+        "Global flags, create, search, sprints, sprint add, validate",
+        tests=(
+            f"{SC}::test_every_ticketctl_flag_the_client_can_send_is_documented",
+            f"{SC}::test_the_create_and_sprint_add_calls_use_only_their_documented_flags",
+            f"{TC}::test_the_plan_call_passes_files_never_text",
+            f"{TC}::test_config_and_site_flags_use_the_equals_form",
+        ),
+    ),
+    Fact(
+        "T-02",
+        "ticketctl",
+        "`--yes` needs `--expect-plan`, and `create --yes` also `--dedupe-key`; `--dry-run` needs neither",
+        "Human actions, Exit codes (2 `yes_requires_expect_plan`, `dedupe_key_required`)",
+        tests=(
+            f"{SC}::test_every_ticketctl_yes_call_carries_expect_plan_and_a_create_carries_the_dedupe_key",
+            f"{TC}::test_the_write_call_argv",
+            f"{TC}::test_the_write_call_refuses_a_bad_plan_hash",
+            f"{TC}::test_the_write_call_refuses_a_missing_dedupe_key",
+        ),
+    ),
+    Fact(
+        "T-03",
+        "ticketctl",
+        "The `create --dry-run` plan: `action`, `steps`, `changes[]`, `warnings`, `dedupe_key`, "
+        "`dedupe_match` and `plan_sha256`; unknown keys may appear",
+        "Plan object, schemas/cli/plan.json, create.json",
+        pins=("ticketctl/cli/plan.json", "ticketctl/cli/create.json"),
+        tests=(
+            f"{PS}::test_sample_validates_against_pinned_schema",
+            f"{PS}::test_ticketctl_create_schema_accepts_plan_and_result",
+            f"{TC}::test_a_ready_plan_exposes_the_description_and_the_hash",
+            f"{TC}::test_a_plan_missing_a_required_key_is_lower_failed",
+            f"{TC}::test_plan_ignores_unknown_keys",
+        ),
+    ),
+    Fact(
+        "T-04",
+        "ticketctl",
+        "The plan's `description` change carries the final body as one Markdown string, with "
+        "ticketctl's attribution paragraph first",
+        "Plan object (rich-text `from` and `to` are the rendered Markdown), Attribution",
+        tests=(
+            f"{SC}::test_the_recorded_plan_has_a_string_description_change",
+            f"{TC}::test_the_description_is_the_to_of_the_description_change_even_when_not_first",
+            f"{TC}::test_a_plan_whose_description_is_missing_or_not_a_string_is_lower_failed",
+        ),
+        note="the live check of V-13 remains",
+    ),
+    Fact(
+        "T-05",
+        "ticketctl",
+        "A dedupe hit: the dry-run plan has empty `steps` and `dedupe_match`, or exits 20 "
+        "`already_exists` (`details.existing_key`); a keyed `create --yes` that finds its own "
+        "ticket exits 0 with `reused: true`",
+        "Dedupe (Create), Plan object, Result object",
+        pins=("ticketctl/cli/result.json", "ticketctl/cli/error.json"),
+        tests=(
+            f"{TC}::test_an_empty_plan_with_a_dedupe_match_is_already_created_with_the_key",
+            f"{TC}::test_dry_run_exit_20_already_exists_is_already_created_with_the_existing_key",
+            f"{TC}::test_row_exit_0_reused",
+            f"{TC}::test_row_exit_20_already_exists",
+            f"{TC}::test_an_empty_plan_whose_match_is_not_a_key_is_already_created_without_a_key",
+        ),
+        note="`dedupe_match` is still documented as a provider id or a key (the ask on "
+        "ticketctl#31 for a key and a URL is open); ticket-create treats a non-key as no key",
+    ),
+    Fact(
+        "T-06",
+        "ticketctl",
+        "The `create --yes` result: `key`, `url`, `reused` (and `result`, `changed`)",
+        "Result object, schemas/cli/result.json",
+        pins=("ticketctl/cli/result.json",),
+        tests=(
+            f"{TC}::test_row_exit_0_created",
+            f"{TC}::test_f10_exit_0_with_no_url_member_is_unknown",
+        ),
+    ),
+    Fact(
+        "T-07",
+        "ticketctl",
+        "The exit codes 0, 1, 2, 10, 11, 12, 13, 20, 21, 22 and 130 (an interrupt prints no "
+        "envelope); a success schema only with exit 0",
+        "Exit codes, Output by exit code",
+        pins=("ticketctl/cli/error.json",),
+        tests=(
+            f"{SC}::test_the_ticketctl_exits_the_lower_table_names_are_documented",
+            f"{PS}::test_ticketctl_success_schemas_need_exit_zero",
+            f"{PS}::test_ticketctl_error_envelope_needs_a_non_zero_exit",
+            f"{PS}::test_ticketctl_interrupt_prints_no_envelope",
+            f"{TC}::test_row_exit_12_outcome_unknown",
+            f"{TC}::test_row_exit_13_escalated",
+            f"{TC}::test_row_exit_21_ambiguous",
+        ),
+    ),
+    Fact(
+        "T-08",
+        "ticketctl",
+        "The error envelope: `code`, `reason`, `retryable`, `outcome_unknown` (a boolean), `details` "
+        "with `candidates`, `required_fields`, `existing_key`, `hook`, `hook_stderr`, `field_errors`",
+        "Error envelope, schemas/cli/error.json",
+        pins=("ticketctl/cli/error.json",),
+        tests=(
+            f"{TC}::test_f1_exit_12_with_the_outcome_unknown_flag_keeps_a_create_unknown",
+            f"{TC}::test_f1_a_flag_that_is_not_the_boolean_true_does_not_count",
+            f"{TC}::test_blocked_missing_required_fields_maps_to_its_own_code",
+            f"{TC}::test_row_exit_12_rejected_on_labels_says_the_site_refuses_the_dedupe_label",
+            f"{TC}::test_the_form_probe_with_the_probe_type_lists_the_candidates",
+        ),
+    ),
+    Fact(
+        "T-09",
+        "ticketctl",
+        "`search --text-file` is a phrase match; the output is `{tickets, truncated}`",
+        "search, schemas/cli/search.json",
+        pins=("ticketctl/cli/search.json",),
+        tests=(
+            f"{TC}::test_search_passes_the_phrase_by_file_and_lists_rows",
+            f"{TC}::test_search_flags_a_truncated_listing",
+        ),
+    ),
+    Fact(
+        "T-10",
+        "ticketctl",
+        "`get KEY` prints `{tickets, errors}`; a missing single ticket is exit 10",
+        "get, schemas/cli/get.json",
+        pins=("ticketctl/cli/get.json",),
+        tests=(
+            f"{TC}::test_get_returns_the_ticket_fields_it_needs",
+            f"{TC}::test_get_exit_10_is_none",
+            f"{TC}::test_get_with_no_ticket_for_the_key_is_a_failure",
+        ),
+    ),
+    Fact(
+        "T-11",
+        "ticketctl",
+        "`sprints list` prints `{site, sprints}` (at most 500, by ascending id), `sprints show ID` "
+        "prints `{site, sprint}` (exit 10 when missing), an ambiguous board is exit 21",
+        "sprints, schemas/cli/sprints-list.json, sprints-show.json",
+        pins=("ticketctl/cli/sprints-list.json", "ticketctl/cli/sprints-show.json"),
+        tests=(
+            f"{TC}::test_sprints_list_and_show",
+            f"{TC}::test_sprints_show_exit_10_is_none",
+            f"{TC}::test_sprints_list_ambiguous_is_exit_21_with_candidates",
+        ),
+    ),
+    Fact(
+        "T-12",
+        "ticketctl",
+        "`sprint add KEY --sprint ID` plans and writes under `--expect-plan`; an empty `steps` is "
+        "`unchanged`; exit 20 `sprint_closed` and `stale_ticket`",
+        "sprint add|remove KEY, schemas/cli/sprint-add.json",
+        pins=("ticketctl/cli/sprint-add.json",),
+        tests=(
+            f"{TC}::test_sprint_add_plan_argv_and_parse",
+            f"{TC}::test_sprint_add_plan_with_no_steps_means_already_in_the_sprint",
+            f"{TC}::test_sprint_add_write_argv",
+            f"{TC}::test_sprint_add_unchanged_is_done",
+            f"{TC}::test_sprint_add_write_exits",
+        ),
+    ),
+    Fact(
+        "T-13",
+        "ticketctl",
+        "`sites resolve KEY` prints `{key, site, rule}` offline; several candidate sites are exit 21",
+        "sites, schemas/cli/sites-resolve.json, sites.json",
+        pins=("ticketctl/cli/sites-resolve.json", "ticketctl/cli/sites.json"),
+        tests=(
+            f"{TC}::test_sites_resolve_returns_the_site",
+            f"{TC}::test_sites_resolve_ambiguity_is_exit_21_with_the_site_names",
+        ),
+        note="`sites resolve --project P` exists since 0.32.0; ticket-create still sends a "
+        "placeholder key (`P-1`), which every version accepts",
+    ),
+    Fact(
+        "T-14",
+        "ticketctl",
+        "`validate --probe` prints `{valid, probe, warnings, sites}` and exits 0 whenever it ran",
+        "validate, schemas/cli/validate.json",
+        pins=("ticketctl/cli/validate.json",),
+        tests=(
+            f"{TC}::test_validate_probe_reports_problems_and_bad_queries",
+            f"{TC}::test_validate_probe_missing_required_key_is_a_failure",
+        ),
+    ),
+    Fact(
+        "T-15",
+        "ticketctl",
+        "The dedupe key grammar `[A-Za-z0-9._:@/-]{1,128}` and the actor grammar "
+        "`(human|auto):[A-Za-z0-9._@-]{1,64}`",
+        "Identifiers",
+        tests=(f"{SC}::test_our_grammars_fit_ticketctls_dedupe_key_and_actor",),
+    ),
+    Fact(
+        "T-16",
+        "ticketctl",
+        "The default whole-command deadline is 120 s and excludes the confirmation and pre hooks",
+        "Reliability (Timeouts), Config",
+        tests=(f"{TC}::test_f3_the_write_budget_is_above_ticketctls_own_deadline",),
+    ),
+    Fact(
+        "T-17",
+        "ticketctl",
+        "Minimum 0.30.0: `create` (0.30.0), `sprint add` (0.27.0), `get` (0.17.0), `sprints` (0.18.0), "
+        "`search` (0.16.0), `sites resolve` (0.10.0) and `validate --probe` (0.13.0) all exist there",
+        "CHANGELOG 0.42.2",
+        tests=(f"{SC}::test_the_dependency_minimums_cover_the_flags_we_use",),
+        status="unverified",
+        note="read from the changelog; the first release of `dedupe_match` and the plan keys is "
+        "not named there, so the 0.30.0 minimum is not proved for them",
+    ),
+    Fact(
+        "T-18",
+        "ticketctl",
+        "The sprint selector rules: `open` is the board's one active sprint (several are exit 21 "
+        "`ambiguous_sprint`), `next` is the future sprint with the earliest non-null `start`, "
+        "else the lowest id; a closed sprint is exit 20 `sprint_closed`",
+        "sprint add|remove KEY",
+        tests=(
+            "test_create_sprint.py::test_several_active_sprints_are_exit_21_with_the_candidates",
+            "test_create_sprint.py::test_next_is_the_earliest_start_else_the_lowest_id",
+            "test_create_sprint.py::test_a_closed_sprint_is_exit_20_sprint_closed",
+        ),
+        note="ticketctl has had `sprints resolve open|next` since 0.31.0 for these rules; "
+        "ticket-create keeps its own copy, so a change of the rules in `sprint add` must change "
+        "these tests",
+    ),
+    # --- agent-spawn --------------------------------------------------------------------
+    Fact(
+        "A-01",
+        "agent-spawn",
+        "`launch` accepts every flag ticket-create passes (`--kind`, `--mode`, `--placement here`, "
+        "`--wait`, `--no-implicit-done`, `--no-promote`, `--result-file`, `--label`, ...)",
+        "Launch flags, Global flags",
+        tests=(
+            f"{SC}::test_the_launch_flags_are_documented_by_agent_spawn",
+            f"{SE}::test_the_headless_argv_is_the_golden_list",
+            f"{SE}::test_the_interactive_argv_is_the_golden_list_with_every_optional_flag",
+            f"{SE}::test_the_launch_flags_equal_the_interface_table",
+        ),
+    ),
+    Fact(
+        "A-02",
+        "agent-spawn",
+        "`resume` accepts the flags ticket-create passes and refuses `--repo`, the worktree flags "
+        "and `--ephemeral`",
+        "resume, Resume order step 1",
+        tests=(
+            f"{SC}::test_the_resume_flags_are_documented_and_none_is_refused",
+            f"{SE}::test_the_resume_argv_passes_every_safety_flag_and_nothing_a_resume_refuses",
+            f"{SE}::test_the_interactive_resume_argv_places_here_and_has_no_wait_flags",
+        ),
+    ),
+    Fact(
+        "A-03",
+        "agent-spawn",
+        "The launch and resume result object (`agent`, `phase`, `outcome`, `end_reason`, `exit_code`, "
+        "`run`, `first_working_at`, `warnings`), and a headless `--wait` exits with the run's "
+        "outcome code (V-17)",
+        "launch, Outcome table, schemas/cli/launch.json, resume.json",
+        pins=(
+            "agent-spawn/cli/launch.json",
+            "agent-spawn/cli/resume.json",
+            "agent-spawn/defs.json",
+        ),
+        tests=(
+            f"{PS}::test_sample_validates_against_pinned_schema",
+            f"{SE}::test_a_done_run_comes_from_the_result_file_with_its_report",
+            f"{SE}::test_a_headless_wait_exit_equals_the_runs_outcome_code",
+        ),
+        note="the live run of V-17 remains",
+    ),
+    Fact(
+        "A-04",
+        "agent-spawn",
+        "`--result-file` receives exactly what `--json` prints, atomically with mode 0600, for any "
+        "exit; a write failure is only a warning (V-7)",
+        "Result file",
+        tests=(
+            f"{FK}::test_result_file_receives_the_same_json_atomically",
+            f"{FK}::test_result_file_equals_form_and_error_exit",
+            f"{FK}::test_result_file_write_failure_is_a_warning_not_a_failure",
+            f"{SE}::test_a_result_file_that_cannot_be_written_is_only_a_warning_and_show_is_used",
+        ),
+    ),
+    Fact(
+        "A-05",
+        "agent-spawn",
+        "Exits: the result object for 0, 11 to 18 and 22; the error envelope for 10, 11, 12, 13, 20 "
+        "and 21; 13 to 18 are the run's outcome",
+        "Exit codes, Output by exit code, schemas/cli/error.json",
+        pins=("agent-spawn/cli/error.json",),
+        tests=(
+            f"{PS}::test_agent_spawn_error_envelope_is_allowed_for_the_documented_exits",
+            f"{PS}::test_agent_spawn_error_envelope_is_never_printed_for_success_or_wait_outcomes",
+            f"{PS}::test_agent_spawn_result_object_is_allowed_for_documented_exits",
+            f"{SE}::test_exits_that_produced_no_run_follow_the_pre_run_table",
+        ),
+    ),
+    Fact(
+        "A-06",
+        "agent-spawn",
+        "The `launch --dry-run` plan: `agent_settings.kind`, `reads_third_party`, `would_refuse`, "
+        "`warnings`, `session_plan.warnings`, `session_plan.profile.mcp` and "
+        "`session_plan.profile.fallback`; exit 0, or 20 when refused",
+        "launch, schemas/cli/launch-dry-run.json",
+        pins=("agent-spawn/cli/launch-dry-run.json",),
+        tests=(
+            f"{SE}::test_a_passing_kind_check_returns_no_warnings_and_passes_no_result_file",
+            f"{SE}::test_a_misspelled_kind_exits_zero_with_signals_and_is_refused",
+            f"{SE}::test_a_plan_without_session_plan_warnings_is_refused",
+            f"{SE}::test_inherited_mcp_is_the_warning_mcp_inherited_not_a_failure",
+            f"{PS}::test_agent_spawn_read_commands_need_exit_zero_and_dry_run_zero_or_twenty",
+        ),
+    ),
+    Fact(
+        "A-07",
+        "agent-spawn",
+        "The `resume --dry-run` plan has `resume: true` and `would_refuse`",
+        "resume, schemas/cli/launch-dry-run.json",
+        pins=("agent-spawn/cli/launch-dry-run.json",),
+        tests=(f"{SE}::test_the_resume_check_needs_a_resume_document_and_no_refusal",),
+    ),
+    Fact(
+        "A-08",
+        "agent-spawn",
+        "`show AGENT_ID` prints `agent`, `runs[]` (with `first_working_at`) and `resume`; an unknown "
+        "agent is exit 10",
+        "show, schemas/cli/show.json",
+        pins=("agent-spawn/cli/show.json",),
+        tests=(
+            "test_gate.py::test_a_stored_id_is_looked_up_with_show_and_never_with_list",
+            "test_gate.py::test_a_stored_id_whose_show_exits_10_is_no_agent",
+            f"{SE}::test_show_last_run_carries_the_mode_and_number_and_refuses_a_run_that_is_not_newer",
+        ),
+    ),
+    Fact(
+        "A-09",
+        "agent-spawn",
+        "`list --label k=v` (repeatable, ANDed) prints `{agents}`, oldest-to-newest by `created` "
+        "descending, without torn-down agents unless `--status` is given",
+        "list, schemas/cli/list.json",
+        pins=("agent-spawn/cli/list.json",),
+        tests=(
+            "test_gate.py::test_without_a_stored_id_the_labels_decide",
+            "test_gate.py::test_two_label_hits_are_a_lookup_error_never_no_agent",
+            "test_gate.py::test_torn_down_other_kind_and_foreign_label_hits_are_not_candidates",
+        ),
+    ),
+    Fact(
+        "A-10",
+        "agent-spawn",
+        "`teardown AGENT_ID` exits 0 (prints the teardown object) or 10 (no such agent); other "
+        "exits are failures",
+        "teardown, schemas/cli/teardown.json",
+        pins=("agent-spawn/cli/teardown.json",),
+        tests=(
+            f"{SC}::test_the_teardown_exits_we_accept_are_documented",
+            "test_manage.py::test_discard_tears_down_the_parked_agent_and_prints_the_forget_hint",
+            "test_manage.py::test_discard_teardown_exit_10_counts_as_gone",
+            "test_manage.py::test_discard_failed_teardown_keeps_the_row",
+        ),
+    ),
+    Fact(
+        "A-11",
+        "agent-spawn",
+        "The label grammar (key and value characters, `agent` and `kind` reserved) that "
+        "`owner=ticket-create`, `draft=<id>` and `repo=<id>` must fit",
+        "Labels",
+        tests=(f"{SC}::test_our_labels_fit_the_agent_spawn_label_grammar",),
+    ),
+    Fact(
+        "A-12",
+        "agent-spawn",
+        "The `--actor` and `--decision-id` grammars (and at most 32 decision ids)",
+        "Global flags",
+        tests=(
+            f"{SC}::test_our_actor_and_decision_ids_fit_agent_spawn",
+            f"{SE}::test_a_decision_id_that_fails_its_grammar_is_refused",
+            f"{SE}::test_more_decision_ids_than_the_limit_are_refused",
+        ),
+    ),
+    Fact(
+        "A-13",
+        "agent-spawn",
+        "`--placement here` is interactive only and needs a terminal on stdin and stdout "
+        "(exit 2 otherwise); it implies `--wait`; the interactive launch prints one result line (V-18)",
+        "Launch flags (`--placement`)",
+        tests=(
+            f"{SE}::test_an_interactive_launch_without_a_terminal_exits_2_no_terminal",
+            f"{SE}::test_the_interactive_launch_prints_one_result_line_and_writes_the_file",
+        ),
+        note="the live run of V-18 remains",
+    ),
+    Fact(
+        "A-14",
+        "agent-spawn",
+        "The agent id grammar `ag-[a-z2-7]{8}`",
+        "Identifiers, schemas/defs.json",
+        pins=("agent-spawn/defs.json",),
+        tests=(f"{SC}::test_the_agent_id_grammar_is_the_pinned_one",),
+    ),
+    Fact(
+        "A-15",
+        "agent-spawn",
+        "Minimum 0.34.0: `--implicit-done` flags (0.34.0), `--placement here` (0.25.0), "
+        "`list`/`show` and labels (0.16.0), `wait` and result files (0.14.0); `--no-implicit-done` "
+        "needs claude-session 0.43.0",
+        "CHANGELOG 0.38.3, Launch flags",
+        tests=(f"{SC}::test_the_dependency_minimums_cover_the_flags_we_use",),
+    ),
+    Fact(
+        "A-16",
+        "agent-spawn",
+        "`first_working_at` (launch and resume results, `show` runs) is null for a run that never "
+        "reached `working`; with exit 14 it tells a wrong skill from a quit session (V-2)",
+        "launch (`first_working_at`), show, schemas/cli/launch.json",
+        pins=("agent-spawn/cli/launch.json", "agent-spawn/cli/show.json"),
+        tests=(
+            "test_outcomes.py::test_row_exit_14_interactive_that_never_worked_carries_the_wrong_skill_hint",
+            f"{SE}::test_an_interactive_exit_14_without_a_file_uses_show",
+        ),
+        note="the live check of V-2 remains",
+    ),
+    Fact(
+        "A-17",
+        "agent-spawn",
+        "A launch that escalates exits 13 with `phase: launch` and no run, and ends there; "
+        "ticket-create passes no `--override-escalation`",
+        "Launch order, Output by exit code",
+        tests=(
+            f"{SE}::test_an_escalation_message_names_where_the_owner_can_be_found",
+            f"{SE}::test_a_launch_phase_run_with_an_outcome_exit_is_not_a_pre_run_error",
+            f"{SE}::test_the_launch_flags_equal_the_interface_table",
+        ),
+    ),
+    Fact(
+        "A-18",
+        "agent-spawn",
+        "wtctl must be installed even with `--worktree none` (it finds the records of the cwd), "
+        "so a missing wtctl fails the launch (V-8)",
+        "Concepts, Launch order (tool resolution)",
+        tests=("test_siblings.py::test_a_missing_agent_spawn_names_the_wtctl_requirement",),
+    ),
+    # --- claude-session -----------------------------------------------------------------
+    Fact(
+        "C-01",
+        "claude-session",
+        "The built-in kind `draft-ticket`: trusted (`reads_third_party` false), `implicit_done` true, "
+        "`mcp` inherit, `cwd` caller, `notes_context` true",
+        "config.example.yaml (kinds.draft-ticket), Built-in kinds",
+        tests=(
+            f"{SC}::test_the_draft_ticket_kind_defaults_the_launch_assumes",
+            f"{SE}::test_a_misspelled_kind_exits_zero_with_signals_and_is_refused",
+            f"{SE}::test_inherited_mcp_is_the_warning_mcp_inherited_not_a_failure",
+        ),
+    ),
+    Fact(
+        "C-02",
+        "claude-session",
+        "The run's outcome object, which agent-spawn relays: `phase`, `outcome`, `end_reason`, "
+        "`exit_code`, `report` with `status`, `implicit`, `summary`, `reason` and `artifact` "
+        "(`name`, `path`, `sha256`, `size`)",
+        "Outcome object, schemas/cli/outcome.json",
+        pins=("claude-session/cli/outcome.json",),
+        tests=(
+            f"{SC}::test_the_run_fields_we_read_exist_in_claude_sessions_outcome_schema",
+            f"{SC}::test_the_recorded_run_matches_claude_sessions_report_and_outcome_enums",
+        ),
+    ),
+    Fact(
+        "C-03",
+        "claude-session",
+        "The report and artifact are frozen when ingested (a copy at `report.artifact.path`, "
+        "hashed by `sha256`, `size` in bytes); a headless clean exit without a report is "
+        "`report.implicit: true`, `status: done`, `summary: null`",
+        "Artifact contract for callers, Outcome mapping",
+        pins=("claude-session/cli/outcome.json",),
+        tests=(
+            "test_outcomes.py::test_row_done_with_an_implicit_report_is_implicit_done_exit_22",
+            "test_outcomes.py::test_a_file_changed_after_the_report_is_a_sha_mismatch_invalid",
+            "test_outcomes.py::test_a_file_of_another_size_than_reported_is_invalid",
+        ),
+        note="the frozen file's mode 0600 in a mode 0700 directory is live-verified only (V-5)",
+    ),
+    Fact(
+        "C-04",
+        "claude-session",
+        "The outcome to exit code table: done 0, blocked and needs-input 13, exited-unreported 14, "
+        "killed 15, timeout 16, lost 17, failed 18",
+        "Outcome mapping, schemas/cli/outcome.json (exit_code_rules)",
+        pins=("claude-session/cli/outcome.json",),
+        tests=(
+            f"{SC}::test_the_outcome_exits_of_the_interface_table_are_claude_sessions",
+            "test_outcomes.py::test_every_row_of_the_interface_table_has_a_case_here",
+        ),
+    ),
+    Fact(
+        "C-05",
+        "claude-session",
+        "`secret_env` (default none) strips the named variables from every kind; only the kind's "
+        "`env.allow` unlocks one, never a per-call `--env-allow`; `--env-allowlist-only` replaces "
+        "`env.allow` and turns off inheritance (V-6)",
+        "Config (secret_env), Launch flags (--env-allow, --env-allowlist-only)",
+        tests=(
+            f"{SC}::test_secret_env_is_never_unlocked_by_us",
+            f"{SE}::test_the_token_like_variable_is_removed_and_not_named_in_the_argv",
+            f"{SE}::test_the_session_env_copies_only_named_variables_without_credentials",
+        ),
+        note="that the user's `secret_env` names ticketctl's token variable is the user's config; "
+        "the live check of V-6 remains",
+    ),
+    Fact(
+        "C-06",
+        "claude-session",
+        "A kind with `notes_context` runs `notes_context_cmd` (default `memoctl context`) at session "
+        "start with `--repo=<id>` (left out without a repo) and one `--label=k=v` per session label; "
+        "the default source is `startup`",
+        "Config (notes_context_cmd, notes_context_sources)",
+        tests=(f"{SC}::test_the_notes_context_command_gets_labels_and_repo_memoctl_accepts",),
+    ),
+    Fact(
+        "C-07",
+        "claude-session",
+        "`claude-session exec` appends the report and escalation instructions, so the skill carries "
+        "none; the permission profile is a settings fragment whose `${CSESSION_DIR}` is expanded and "
+        "which allows `claude-session report`",
+        "Session directory (instructions.md), Config (permission profiles)",
+        tests=(
+            "test_bundled_plugin.py::test_the_skill_text_has_no_report_or_escalation_instructions",
+            "test_bundled_plugin.py::test_the_profile_allows_only_the_report_command_and_the_artifacts_directory",
+            "test_bundled_plugin.py::test_the_profile_is_a_closed_settings_fragment",
+        ),
+    ),
+    Fact(
+        "C-09",
+        "claude-session",
+        "`--input-file` stages the file at `inputs/<run>/<basename>` (readable, write-denied) and the "
+        "SessionStart line lists the input paths (V-19)",
+        "Launch flags (--input-file), SessionStart context line",
+        tests=(
+            "test_bundled_plugin.py::test_the_template_staged_for_the_session_is_named_as_the_prompt_says",
+        ),
+        note="the live check of V-19 remains",
+    ),
+    Fact(
+        "C-10",
+        "claude-session",
+        "`--env-allowlist-only` takes plain names matching `[A-Za-z_][A-Za-z0-9_]*` (no patterns such "
+        "as `LC_*`)",
+        "Launch flags (--env-allowlist-only)",
+        tests=(f"{SC}::test_our_env_names_fit_claude_sessions_env_grammar",),
+    ),
+    # --- memoctl ------------------------------------------------------------------------
+    Fact(
+        "M-01",
+        "memoctl",
+        "`memoctl context --repo=<id> [--label=k=v]...` is the command claude-session runs; "
+        "it only reads, and exits 10 with empty text when there are no notes",
+        "context",
+        tests=(f"{SC}::test_the_notes_context_command_gets_labels_and_repo_memoctl_accepts",),
+    ),
+    Fact(
+        "M-02",
+        "memoctl",
+        "The `context --json` output: `text`, `note_ids`, `shown`, `eligible`, `omitted`",
+        "context, schemas/cli/context.json",
+        pins=("memoctl/cli/context.json", "memoctl/defs.json"),
+        tests=(f"{SC}::test_memoctl_context_output_validates_against_the_pinned_schema",),
+    ),
+    Fact(
+        "M-03",
+        "memoctl",
+        "The repo id grammar (claude-session's) and the label grammar (agent-spawn's), so a valid "
+        "ticket-create repo id and label are valid for `context`",
+        "Identifiers and grammars",
+        tests=(f"{SC}::test_our_repo_grammar_fits_memoctls",),
+    ),
+    Fact(
+        "M-04",
+        "memoctl",
+        "`draft-ticket` is in memoctl's default `context.author_kinds`, so a draft session's notes "
+        "would be shown to later sessions; ticket-create never runs memoctl and its profile denies "
+        "`memoctl add`, `delete` and `cron`",
+        "Config (context.author_kinds), context",
+        tests=(
+            f"{SC}::test_ticket_create_never_runs_memoctl",
+            f"{SC}::test_the_profile_denies_the_memoctl_writes_because_draft_notes_are_shown",
+            "test_bundled_plugin.py::test_the_profile_denies",
+        ),
+    ),
+    Fact(
+        "M-05",
+        "memoctl",
+        "A repo id longer than 255 characters is refused by `memoctl add` (exit 2) and gives "
+        "`context` exit 10; a label value is at most 256 characters",
+        "Identifiers and grammars, context",
+        status="unverified",
+        note="ticket-create caps neither the repo id nor `repo=<id>` label value at 255 or 256 "
+        "characters, so a longer id could fail the agent-spawn launch (exit 2) instead of being "
+        "refused up front; no test guards it",
+    ),
+)
+
+COLUMNS = ("ID", "Fact", "Sibling document (version)", "Pinned copy", "Covering tests", "Status")
+
+
+def _cell(items: tuple[str, ...]) -> str:
+    return "<br>".join(f"`{item}`" for item in items) if items else "none"
+
+
+def render_table() -> str:
+    lines = ["| " + " | ".join(COLUMNS) + " |", "|" + "---|" * len(COLUMNS)]
+    for f in FACTS:
+        version = DOC_VERSIONS[f.tool]
+        status = f.status if not f.note else f"{f.status}: {f.note}"
+        row = (
+            f.id,
+            f.fact.replace("|", "\\|"),
+            f"{f.tool} {version}, {f.source}".replace("|", "\\|"),
+            _cell(f.pins),
+            _cell(f.tests),
+            status.replace("|", "\\|"),
+        )
+        lines.append("| " + " | ".join(row) + " |")
+    return "\n".join(lines)
+
+
+if __name__ == "__main__":
+    print(render_table())

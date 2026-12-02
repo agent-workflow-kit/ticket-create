@@ -120,6 +120,25 @@ class World:
             times=times,
         )
 
+    def teardown(self, *, gone: bool = False, agent_id: str = AGENT) -> None:
+        """``agent-spawn teardown``: the pinned success object (exit 0), or, with ``gone``, the
+        pinned ``not_found`` envelope (exit 10, an agent that no longer exists)."""
+        if gone:
+            self.sc.add(
+                "agent-spawn",
+                match=["teardown", agent_id],
+                exit=10,
+                stdout_json=load_sample("agent-spawn", "error-not-found"),
+                schema="agent-spawn/cli/error.json",
+            )
+            return
+        self.sc.add(
+            "agent-spawn",
+            match=["teardown", agent_id],
+            stdout_json=load_sample("agent-spawn", "teardown-ok"),
+            schema="agent-spawn/cli/teardown.json",
+        )
+
     def listing(self, agents: list[dict[str, Any]]) -> None:
         self.sc.add(
             "agent-spawn",
