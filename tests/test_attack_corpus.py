@@ -47,6 +47,7 @@ import sys
 import unicodedata
 from collections.abc import Callable, Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -332,21 +333,28 @@ def _oracle_shown(cp: int) -> str:
     return marker(cp) if replaced else chr(cp)
 
 
-def test_the_oracle_lists_every_code_point_of_the_interface() -> None:
-    listed = {
-        *(0x034F, 0x115F, 0x1160, 0x16FE4, 0x17B4, 0x17B5, 0x3164, 0xFFA0, 0xFFFC, 0x2800),
-        *range(0x180B, 0x1810),
-        *range(0xFE00, 0xFE10),
-        *range(0xE0100, 0xE01F0),
-        *range(0xE0000, 0xE0080),
-        *range(0x2000, 0x2010),
-        *range(0x2028, 0x2030),
-        *range(0x205F, 0x2070),
-        0xFEFF,
-        0xAD,
-        0x3000,
+def test_the_oracle_lists_exactly_the_code_points_the_interface_names() -> None:
+    """The code points that docs/interface.md names one by one, written out as literals.
+
+    The oracle's listed set may hold only these, the variation selectors the interface names as a
+    class, and code points its general categories already replace. A wrong entry fails.
+    """
+    named = {
+        0x034F, 0x115F, 0x1160, 0x16FE4, 0x17B4, 0x17B5,
+        0x180B, 0x180C, 0x180D, 0x180E, 0x180F,
+        0x2800, 0x3164, 0xFFA0, 0xFFFC,
+    }  # fmt: skip
+    variation_selectors = set(range(0xFE00, 0xFE10)) | set(range(0xE0100, 0xE01F0))
+    assert named <= _ORACLE_LISTED
+    assert variation_selectors <= _ORACLE_LISTED
+    extra = _ORACLE_LISTED - named - variation_selectors
+    not_by_category = {
+        cp
+        for cp in extra
+        if unicodedata.category(chr(cp)) not in _ORACLE_CATEGORIES
+        and unicodedata.category(chr(cp)) != "Zs"
     }
-    assert all(oracle_replaced(cp) for cp in listed)
+    assert not_by_category == set()
     assert not oracle_replaced(0x20)
     assert not oracle_replaced(ord("a"))
 
@@ -469,6 +477,11 @@ def test_the_mark_counter_resets_at_a_tab_and_at_printable_text() -> None:
 # --- the streaming read of a file whose size lies ---------------------------------------------
 
 
+def _os_with_fstat(fstat: Callable[[int], os.stat_result]) -> SimpleNamespace:
+    """A stand-in for ``artifact.os`` that overrides only ``fstat`` (nothing else is patched)."""
+    return SimpleNamespace(open=os.open, read=os.read, close=os.close, fstat=fstat)
+
+
 def test_a_file_whose_size_says_small_is_cut_off_while_streaming(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -483,7 +496,7 @@ def test_a_file_whose_size_says_small_is_cut_off_while_streaming(
         fields[stat.ST_SIZE] = 1
         return os.stat_result(fields)
 
-    monkeypatch.setattr(artifact.os, "fstat", lying)
+    monkeypatch.setattr(artifact, "os", _os_with_fstat(lying))
     result = read_text(path, cap=8)
     assert isinstance(result, Failure)
     assert (result.code, result.detail) == ("artifact_invalid", "frozen_file")
@@ -502,7 +515,7 @@ def test_a_file_exactly_at_the_cap_is_read_while_streaming(
         fields[stat.ST_SIZE] = 1
         return os.stat_result(fields)
 
-    monkeypatch.setattr(artifact.os, "fstat", lying)
+    monkeypatch.setattr(artifact, "os", _os_with_fstat(lying))
     assert isinstance(read_text(path, cap=8), TextFile)
 
 
