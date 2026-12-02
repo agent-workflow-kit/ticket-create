@@ -35,7 +35,7 @@ GATE_ROWS_BEFORE_LINKS_SHA256 = "2caabf24b637de991e7259cf37623fd4eab23a4becd4870
 
 
 # The sha256 of the rows T20 to T26 (recomputed on purpose by every change to one of them).
-T20_T26_SHA256 = "ac2e1d6a510519477e604fc8e6189560c12c9dcd5f3f2932f89f516b902e49b6"
+T20_T26_SHA256 = "07fe056b6f2e0e2ddd4edfb51fdfe40747ea2eef30a967211898009cb385e9c3"
 
 
 def sha(lines: list[str]) -> str:
@@ -620,8 +620,13 @@ def test_the_sprint_only_run_accepts_link_and_the_gate_note_agrees() -> None:
 
 def test_the_plan_check_compares_the_type_ticketctl_resolved_after_case_folding() -> None:
     section = _section("## Link step")
-    assert "the canonical name ticketctl resolved from the stored type" in section
-    assert "equal after case folding" in section
+    assert "the provider's canonical name of the type that was matched" in section
+    assert "equals the stored `type` after case folding" in section
+    assert "`steps[0].link_type`" in section  # the field that is compared
+    assert "differs from it in case only" in section  # why the sanitised form never matters
+    assert "only tries the sanitised form of a name when no raw name matches" in section
+    # the reason holds in the schema: the type rule refuses what the sanitiser rewrites
+    assert not re.fullmatch(DEFS["type_name"]["pattern"], "Blocks<U+200B>")
     assert "(the provider's canonical name may differ in case only)" not in section
 
 
@@ -672,3 +677,72 @@ def test_the_new_transition_rows_are_pinned_by_digest_and_by_key_phrases() -> No
         strict=True,
     ):
         assert phrase in row, row
+
+
+def test_a_differing_plan_is_a_failed_link_and_link_invalid_is_a_sent_exit_22() -> None:
+    stage = PLAN.split("## Stage 7", 1)[1]
+    assert "gives `link_invalid`" not in stage
+    assert "is a failed link with `details.step` `link_dry_run`" in stage
+    assert "`link_invalid` is only ticketctl's exit 22 from a sent `link add --yes`" in stage
+    item1 = _section("## Link step").split("2. The audit `attempted`", 1)[0]
+    assert "A plan that differs is a failed link (`details.step` `link_dry_run`)" in item1
+
+
+def test_t22_has_no_created_source_and_the_sprint_only_run_is_not_called_t17() -> None:
+    t22 = next(r for r in _rows("T") if r.startswith("| T22 "))
+    assert _status_set(t22.split("|")[2]) == {"sprint_failed", "links_failed"}
+    assert links_design.PENDING_TRANSITIONS["T22"][0] == {"sprint_failed", "links_failed"}
+    after = INTERFACE.split("Rows T20 to T26 are the link step's additions", 1)[1].split(
+        "T15 from `created`", 1
+    )[0]
+    assert "is T17 under the sprint freeze" not in after
+    assert "records its sprint step as T17 does" in after
+    assert "as T23 does" in after
+    assert "T22 has no `created` source" in after
+
+
+def test_a_link_only_run_ends_a_failed_re_read_as_lower_failed_before_any_write() -> None:
+    section = _section("## Link step")
+    text = section.split("**Re-read before each write.**", 1)[1].split("\n\n", 1)[0]
+    assert "any mismatch or failed read (a spent budget included) before the T23 save" in text
+    assert "exit 12 `lower_failed` before the write" in text
+    assert "nothing is saved, no `attempted` record is written and no `post-create` runs" in text
+    assert "is for the full create only" in text
+    assert "the human said yes and the re-read passed" in section
+
+
+@pytest.mark.parametrize(
+    "rel,path",
+    [
+        ("artifact/links.json", ("links",)),
+        ("cli/show/links-failed.json", ("draft", "links")),
+        ("cli/create/dry-run-links.json", ("plan", "links")),
+        ("cli/create/write-links-partial.json", ("links",)),
+    ],
+)
+def test_a_link_type_with_a_final_newline_is_refused_wherever_the_draft_or_plan_holds_it(
+    rel: str, path: tuple[str, ...]
+) -> None:
+    # schemas/ declares draft 2020-12 (``$ref`` siblings apply) and every test validates with
+    # Draft202012Validator, so the ``not`` beside the ``$ref`` of ``link_type`` is in force.
+    doc = _fixture(rel)
+    check = golden.validator(_schema_of(links_design.FIXTURES / rel))
+    node = doc
+    for key in path:
+        node = node[key]
+    assert node and all("type" in entry for entry in node), rel
+    assert check.is_valid(doc)
+    node[0]["type"] = node[0]["type"] + "\n"
+    assert not check.is_valid(doc), rel
+
+
+def test_every_user_of_link_type_refers_to_it_and_the_schemas_are_draft_2020_12() -> None:
+    raw = (ROOT / "schemas" / "defs.json").read_text(encoding="utf-8")
+    assert json.loads(raw)["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+    assert raw.count('"$ref": "#/$defs/link_type"') == 3  # link, link_state, plan_link
+    for name in ("link", "link_state", "plan_link"):
+        assert DEFS[name]["properties"]["type"] == {"$ref": "#/$defs/link_type"}, name
+    # the validator that tests use implements the draft, so a ``not`` beside a ``$ref`` applies
+    schema = {"$ref": "#/$defs/t", "not": {"pattern": "\\n"}, "$defs": {"t": {"type": "string"}}}
+    assert Draft202012Validator(schema).is_valid("a")
+    assert not Draft202012Validator(schema).is_valid("a\n")

@@ -42,7 +42,7 @@ _ALL_BUT_LINKS = frozenset({"ready", "unknown", "created", "sprint_failed"})
 PENDING_TRANSITIONS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "T20": (frozenset({"unknown"}), frozenset({"rest_status"})),
     "T21": (_ALL_BUT_LINKS | {"links_failed"}, frozenset({"rest_status"})),
-    "T22": (frozenset({"created", "sprint_failed", "links_failed"}), frozenset({"rest_status"})),
+    "T22": (frozenset({"sprint_failed", "links_failed"}), frozenset({"rest_status"})),
     "T23": (frozenset({"created", "sprint_failed", "links_failed"}), frozenset({"rest_status"})),
     "T24": (frozenset({"links_failed"}), frozenset({"unchanged"})),
     "T25": (frozenset({"links_failed"}), frozenset({"unknown"})),
