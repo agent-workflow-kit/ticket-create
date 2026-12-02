@@ -28,6 +28,7 @@ TC = "test_ticketctl_client.py"
 SE = "test_session.py"
 PS = "test_pinned_schemas.py"
 FK = "test_fakes.py"
+PF = "test_prefetch.py"
 
 
 @dataclass(frozen=True)
@@ -279,6 +280,39 @@ FACTS: tuple[Fact, ...] = (
         note="ticketctl has had `sprints resolve open|next` since 0.31.0 for these rules; "
         "ticket-create keeps its own copy, so a change of the rules in `sprint add` must change "
         "these tests",
+    ),
+    Fact(
+        "T-19",
+        "ticketctl",
+        "`search --project P --type T --status-category new --status-category indeterminate "
+        "--limit N --fields key,title,status`, with no text and no board, prints the search result "
+        "`{tickets, truncated, next, count}`; repeated filter flags are ORed and the type is an "
+        "issue type name",
+        "search, Search result, schemas/cli/search.json",
+        pins=("ticketctl/cli/search.json",),
+        tests=(
+            f"{TC}::test_search_by_type_lists_rows_with_no_text_file",
+            f"{TC}::test_search_refuses_a_type_outside_the_type_grammar",
+            f"{PF}::test_open_epics_are_searched_by_type_and_status_category",
+        ),
+        note="the v0.30.0 interface document already lists `--type` and `--status-category`; "
+        "that a site's epic type is named `Epic` is V-20 (design.md)",
+    ),
+    Fact(
+        "T-20",
+        "ticketctl",
+        "`sprints list --project P --state active|future --limit N` without `--board` derives the "
+        "board from the project (its scrum boards, else the site's only project): no board is exit "
+        "10, several are exit 21 `ambiguous_board`, a cut-off lookup is exit 12 "
+        "`lookup_incomplete` and a board without sprints is exit 22 `invalid_value`",
+        "sprints, schemas/cli/sprints-list.json",
+        pins=("ticketctl/cli/sprints-list.json",),
+        tests=(
+            f"{TC}::test_sprints_list_by_project_and_state_passes_no_board",
+            f"{PF}::test_an_unresolvable_board_leaves_the_sprints_out_with_no_failure",
+            f"{PF}::test_open_sprints_are_listed_active_first_then_future",
+        ),
+        note="the exit codes are documented, not live-checked (V-20)",
     ),
     # --- agent-spawn --------------------------------------------------------------------
     Fact(

@@ -2,7 +2,8 @@
 
 Public API:
 
-    run(make_client, ...)            form facts, near-duplicates and the parent summary
+    run(make_client, ...)            form facts, near-duplicates, the parent summary, the open
+                                     sprints and the open epics
     duplicate_warnings(make_client)  the post-draft duplicate check, as warnings
     search_text(text)                the phrase a search runs on (first line, cut at 80)
     client_factory(env, ...)         the ``make_client`` of a command handler
@@ -32,7 +33,7 @@ from pathlib import Path
 from . import grammars
 from .errors import CliError, usage_error
 from .sanitize import clip, replaces, sanitize
-from .ticketctl_client import PROBE_TYPE, Client, CreateRequest, SearchRow, Ticket
+from .ticketctl_client import PROBE_TYPE, Client, CreateRequest, SearchRow, Sprint, Ticket
 
 BUDGET = 60.0
 SEARCH_TEXT_MAX = 80
@@ -42,6 +43,10 @@ MAX_FIELD_KIND = 64
 MAX_VALUE = 256
 MAX_TITLE = 1024
 MAX_MESSAGE = 4096
+MAX_NAME = 256  # a sprint name or an epic title
+SPRINT_ROWS = 25  # per state
+EPIC_ROWS = 50
+SPRINT_STATES = ("active", "future")
 PARENT_FIELDS = ("key", "type", "title", "status")
 
 __all__ = [
@@ -73,6 +78,11 @@ class Prefetch:
     ``duplicates`` is ``None`` when no search ran or it failed (no block), and an empty tuple for
     a search with no hits. ``failed`` names the items whose read failed (``form``,
     ``duplicates``, ``parent``); the only warning raised here is ``form_facts_unavailable``.
+
+    ``sprints`` (active ones first, then future ones) and ``epics`` are ``None`` when the read
+    was off, failed or was skipped (no block, no warning, no entry in ``failed``) and an empty
+    tuple for a read that found nothing. ``*_more`` says ticketctl returned more rows than the
+    cap, so the block ends with a line saying so.
     """
 
     form_facts: FormFacts | None = None
@@ -80,6 +90,10 @@ class Prefetch:
     parent: Ticket | None = None
     warnings: tuple[dict[str, str], ...] = ()
     failed: tuple[str, ...] = field(default=())
+    sprints: tuple[Sprint, ...] | None = None
+    sprints_more: bool = False
+    epics: tuple[SearchRow, ...] | None = None
+    epics_more: bool = False
 
     def counts(self) -> dict[str, int]:
         """The ``prefetch`` member of the dry-run plan (schemas/defs.json)."""
@@ -89,6 +103,8 @@ class Prefetch:
             "required_fields": len(facts.required_fields) if facts else 0,
             "duplicates": len(self.duplicates or ()),
             "parent": 1 if self.parent is not None else 0,
+            "sprints": len(self.sprints or ()),
+            "epics": len(self.epics or ()),
         }
 
 
@@ -233,6 +249,46 @@ def _parent(client: Client, *, site: str, key: str) -> Ticket | None:
     )
 
 
+def _sprint(one: Sprint) -> Sprint:
+    return replace(
+        one,
+        name=_cap(one.name, MAX_NAME),
+        state=sanitize(one.state),
+        start=_clean(one.start, MAX_VALUE),
+        end=_clean(one.end, MAX_VALUE),
+    )
+
+
+def _sprints(
+    spent: _Budget, make_client: MakeClient, *, site: str, project: str
+) -> tuple[tuple[Sprint, ...], bool]:
+    """The active sprints, then the future ones, of the project's board (ticketctl derives it).
+
+    One read of two calls, each with the time left: a failure or a spent budget in either raises,
+    so the caller never lists half of it (a missing future list would claim there is none).
+    """
+    rows: list[Sprint] = []
+    more = False
+    for state in SPRINT_STATES:
+        listed = spent.client(make_client).sprints_list(
+            site=site, project=project, state=state, limit=SPRINT_ROWS + 1
+        )
+        more = more or len(listed) > SPRINT_ROWS
+        rows.extend(_sprint(one) for one in listed[:SPRINT_ROWS] if one.state == state)
+    return tuple(rows), more
+
+
+def _epics(
+    client: Client, *, site: str, project: str, epic_type: str
+) -> tuple[tuple[SearchRow, ...], bool]:
+    result = client.search(project=project, site=site, types=(epic_type,), limit=EPIC_ROWS + 1)
+    more = result.truncated or len(result.tickets) > EPIC_ROWS
+    rows = tuple(
+        replace(_row(r), title=_clean(r.title, MAX_NAME)) for r in result.tickets[:EPIC_ROWS]
+    )
+    return rows, more
+
+
 def run(
     make_client: MakeClient,
     *,
@@ -244,15 +300,20 @@ def run(
     parent: str | None,
     duplicates_enabled: bool = True,
     duplicates_limit: int = 10,
+    sprints_enabled: bool = True,
+    epics_enabled: bool = True,
+    epic_type: str = "Epic",
     budget: float = BUDGET,
     clock: Callable[[], float] = time.monotonic,
     tmp_dir: Path | None = None,
 ) -> Prefetch:
-    """Form facts, near-duplicates and the parent summary, in that order, within ``budget``.
+    """Form facts, near-duplicates, the parent summary, the open sprints and the open epics, in
+    that order, within ``budget``.
 
     Raises ``CliError`` exit 2 for a ``--parent`` that is not a ticket key or that ticketctl says
     does not exist; every other failure is recorded in ``failed`` (and ``form_facts_unavailable``
-    for the form) and the prefetch continues.
+    for the form) and the prefetch continues. A failed or skipped sprint or epic read is only a
+    missing block: it is not in ``failed`` and raises no warning.
     """
     if parent is not None and re.fullmatch(grammars.PARENT, parent) is None:
         raise usage_error("invalid_argument", "--parent is not a ticket key")
@@ -301,7 +362,35 @@ def run(
                     "invalid_argument", f"--parent {parent} does not exist on this site"
                 )
 
-    return Prefetch(facts, duplicates, summary, tuple(warnings), tuple(failed))
+    sprints: tuple[Sprint, ...] | None = None
+    sprints_more = False
+    if sprints_enabled:
+        try:
+            sprints, sprints_more = _sprints(spent, make_client, site=site, project=project)
+        except (CliError, _Spent):
+            sprints = None
+
+    epics: tuple[SearchRow, ...] | None = None
+    epics_more = False
+    if epics_enabled:
+        try:
+            epics, epics_more = _epics(
+                spent.client(make_client), site=site, project=project, epic_type=epic_type
+            )
+        except (CliError, _Spent):
+            epics = None
+
+    return Prefetch(
+        facts,
+        duplicates,
+        summary,
+        tuple(warnings),
+        tuple(failed),
+        sprints=sprints,
+        sprints_more=sprints_more,
+        epics=epics,
+        epics_more=epics_more,
+    )
 
 
 def duplicate_warnings(

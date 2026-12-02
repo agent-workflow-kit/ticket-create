@@ -968,24 +968,36 @@ class Client:
         self,
         *,
         project: str,
-        text_file: Path | str,
         site: str | None,
+        text_file: Path | str | None = None,
+        types: Sequence[str] = (),
         limit: int = 10,
         status_categories: Sequence[str] = ("new", "indeterminate"),
     ) -> SearchResult:
-        """``search --project P --text-file F ...``: the phrase travels in the file."""
+        """``search --project P ...``: a phrase travels in ``text_file``, never in argv.
+
+        ``types`` are issue type names (the type grammar), ORed by ticketctl; both filters are
+        optional, so ``types=("Epic",)`` alone lists a project's epics.
+        """
         _full(grammars.PROJECT, project, "the project")
         if not 1 <= limit <= grammars.LIMIT_MAX or any(
             c not in _STATUS_CATEGORIES for c in status_categories
         ):
             raise _internal("the search options")
+        if any(not slot.valid_type_name(t) for t in types):
+            raise _internal("the search type")
         args = [
             "search",
             "--json",
             *self._scope(site),
             _flag("project", project),
             *[_flag("status-category", c) for c in status_categories],
-            _flag("text-file", _path(text_file, "the search text path")),
+            *[_flag("type", t) for t in types],
+            *(
+                [_flag("text-file", _path(text_file, "the search text path"))]
+                if text_file is not None
+                else []
+            ),
             _flag("limit", str(limit)),
             _flag("fields", "key,title,status"),
         ]

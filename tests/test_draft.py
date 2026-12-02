@@ -190,17 +190,17 @@ class Harness:
         )
 
     def sprints(self) -> None:
-        for state, sprint in (("active", "Sprint two"), ("future", "Sprint three")):
+        for which, sprint in (("active", "Sprint two"), ("future", "Sprint three")):
             self.sc.add(
                 "ticketctl",
-                match=["sprints", "list", f"--state={state}"],
+                match=["sprints", "list", f"--state={which}"],
                 stdout_json={
                     "site": "main",
                     "sprints": [
                         {
-                            "id": 2 if state == "active" else 3,
+                            "id": 2 if which == "active" else 3,
                             "name": sprint,
-                            "state": state,
+                            "state": which,
                             "start": None,
                             "end": None,
                             "board": 1,
@@ -227,7 +227,6 @@ class Harness:
                 ],
                 "truncated": False,
                 "next": None,
-                "count": None,
             },
             schema="ticketctl/cli/search.json",
             times=None,
@@ -315,7 +314,7 @@ def h(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Harness:
 
 def assert_clean(h: Harness) -> None:
     """No work file, no lease row and (unless a test says otherwise) nothing left behind."""
-    assert_clean(h)
+    assert h.leftovers() == {"prompts": [], "results": [], "tmp": []}
     assert h.leases() == 0
 
 
@@ -1007,7 +1006,7 @@ def test_dry_run_writes_the_prompt_deletes_it_and_leaves_no_row_lease_or_launch(
 
 def test_dry_run_gives_the_session_the_open_sprints_and_epics(h: Harness) -> None:
     h.form()
-    h.search()
+    h.search(times=1)
     h.sprints()
     h.epics()
     r = h.headless("--dry-run")
@@ -1016,15 +1015,19 @@ def test_dry_run_gives_the_session_the_open_sprints_and_epics(h: Harness) -> Non
     plan = r.doc["plan"]
     assert plan["prefetch"]["sprints"] == 2 and plan["prefetch"]["epics"] == 1
     prompt = h.prompts[0]
-    assert re.search(r'<untrusted source="sprints" id="[0-9a-f]{32}">\n2: Sprint two \(active\)', prompt)
+    assert re.search(
+        r'<untrusted source="sprints" id="[0-9a-f]{32}">\n2: Sprint two \(active\)', prompt
+    )
     assert "3: Sprint three (future)" in prompt
-    assert re.search(r'<untrusted source="epics" id="[0-9a-f]{32}">\nDEMO-5: Onboarding \(To Do\)', prompt)
-    assert h.leftovers() == {"prompts": [], "results": [], "tmp": []}
+    assert re.search(
+        r'<untrusted source="epics" id="[0-9a-f]{32}">\nDEMO-5: Onboarding \(To Do\)', prompt
+    )
+    assert_clean(h)
 
 
 def test_dry_run_golden_with_sprints_and_epics(h: Harness) -> None:
     h.form()
-    h.search()
+    h.search(times=1)
     h.sprints()
     h.epics()
     r = h.headless("--dry-run")
@@ -1034,7 +1037,7 @@ def test_dry_run_golden_with_sprints_and_epics(h: Harness) -> None:
 
 def test_an_unresolvable_board_and_a_failed_epic_search_leave_the_blocks_out(h: Harness) -> None:
     h.form()
-    h.search()
+    h.search(times=1)
     h.sc.add(
         "ticketctl",
         match=["sprints", "list"],
@@ -1060,7 +1063,7 @@ def test_an_unresolvable_board_and_a_failed_epic_search_leave_the_blocks_out(h: 
 
 def test_the_config_turns_the_sprint_and_epic_reads_off(h: Harness) -> None:
     h.form()
-    h.search()
+    h.search(times=1)
     h.sprints()
     h.epics()
     r = h.headless("--dry-run", config="prefetch:\n  sprints: false\n  epics: false\n")
@@ -1073,7 +1076,7 @@ def test_the_config_turns_the_sprint_and_epic_reads_off(h: Harness) -> None:
 
 def test_the_configured_epic_type_is_what_the_epic_read_searches_for(h: Harness) -> None:
     h.form()
-    h.search()
+    h.search(times=1)
     r = h.headless("--dry-run", config="epic_type: Initiative\n")
     assert r.code == 0
     assert [c for c in h.argvs("ticketctl") if "--type=Initiative" in c]
@@ -1535,6 +1538,7 @@ DRAFT_CASES = (
     "headless-ready",
     "headless-no-report",
     "dry-run",
+    "dry-run-sprints-epics",
     "artifact-missing",
     "dry-run-kind-check-failed",
     "continue-adopted",
@@ -1563,7 +1567,7 @@ def test_draft_goldens_failed_with_error(h: Harness) -> None:
 
 def test_draft_goldens_dry_run(h: Harness) -> None:
     h.form()
-    h.search()
+    h.search(times=1)
     r = h.headless("--dry-run")
     assert r.code == 0 and r.doc is not None
     doc = json.loads(json.dumps(r.doc))
