@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "ticket-create/cli/create.json",
   "title": "create --json",
-  "description": "attempt is null for a sprint-only run. A blocked plan carries the fields to supply in plan.blocked. error is present only on a non-zero exit with an adopted draft or a built plan.",
+  "description": "attempt is null for a sprint-only run. A blocked plan carries the fields to supply in plan.blocked. error is present only on a non-zero exit with an adopted draft or a built plan. link_step and links (the draft's links with their steps) are present from the links release and always printed by it; a result with a partial link step carries the error with step link_dry_run or link_add.",
   "type": "object",
   "properties": {
     "draft": {
@@ -63,6 +63,12 @@
     },
     "error": {
       "$ref": "../defs.json#/$defs/error_body"
+    },
+    "link_step": {
+      "$ref": "../defs.json#/$defs/link_step"
+    },
+    "links": {
+      "$ref": "../defs.json#/$defs/draft_links"
     }
   },
   "required": [
