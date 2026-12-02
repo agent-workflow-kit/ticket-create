@@ -14,8 +14,18 @@ import signal
 import struct
 import sys
 import termios
+import time
 import tty
 from types import FrameType
+
+
+def idle() -> None:
+    """Wait for a signal without the ``signal.pause()`` race.
+
+    A signal that lands after Python's check for pending handlers but before ``pause()``
+    enters the kernel is not seen until the next one. A short sleep re-checks every tick.
+    """
+    time.sleep(0.05)
 
 
 def out(text: str) -> None:
@@ -125,7 +135,7 @@ def mode_signals() -> None:
     signal.signal(signal.SIGTERM, on_term)
     out("ready\n")
     while True:
-        signal.pause()
+        idle()
 
 
 def mode_stubborn() -> None:
@@ -134,7 +144,7 @@ def mode_stubborn() -> None:
         signal.signal(sig, signal.SIG_IGN)
     out(f"stubborn pid={os.getpid()}\n")
     while True:
-        signal.pause()
+        idle()
 
 
 def mode_exit() -> None:
@@ -465,7 +475,7 @@ def mode_editor() -> None:
         signal.signal(signal.SIGINT, on_int)
         out(f"editing pid={os.getpid()}\n")
         while True:
-            signal.pause()
+            idle()
     elif how == "sigint-disp":
         out(f"sigint-ignored={signal.getsignal(signal.SIGINT) is signal.SIG_IGN}\n")
         sys.stdin.readline()
@@ -478,7 +488,7 @@ def mode_editor() -> None:
             signal.signal(sig, signal.SIG_IGN)
         out(f"editing pid={os.getpid()}\n")
         while True:
-            signal.pause()
+            idle()
     else:
         raise SystemExit(f"unknown editor mode {how}")
 
