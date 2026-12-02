@@ -21,7 +21,7 @@ See [Dependencies](interface.md#dependencies) for the pinned minimums.
 
 - `create` requires a human at a terminal and always confirms (architecture §5.2, §12.1, §12.4). There is no option to skip the confirmation and no pending store.
 - The organization's ticket format lives in the user's config (a template file) or in a replacement skill, never in this repository.
-- The draft session's launch environment holds no ticketctl credential and its permission profile denies ticketctl; ticket-create is the only process that runs `ticketctl create` and `sprint add`. This is guidance for a cooperative session, not a boundary (see D-25 and [Residual risks](interface.md#residual-risks)).
+- The draft session's launch environment holds no ticketctl credential and its permission profile denies ticketctl; ticket-create is the only process that runs `ticketctl create`, `sprint add` and `link add`. This is guidance for a cooperative session, not a boundary (see D-25 and [Residual risks](interface.md#residual-risks)).
 - Untrusted and model-written text travels only in files, never argv or env.
 
 ## Resolved open topics
