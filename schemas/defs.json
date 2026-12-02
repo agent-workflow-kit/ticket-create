@@ -1175,13 +1175,25 @@
               "type": "integer",
               "minimum": 0,
               "maximum": 1
+            },
+            "sprints": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 50
+            },
+            "epics": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 50
             }
           },
           "required": [
             "allowed_types",
             "required_fields",
             "duplicates",
-            "parent"
+            "parent",
+            "sprints",
+            "epics"
           ],
           "additionalProperties": false
         },
