@@ -12,6 +12,7 @@ import errno
 import json
 import os
 import stat
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -280,7 +281,7 @@ def test_form_facts_are_sanitized_and_capped(f: Fixture) -> None:
 
 def test_duplicates_list_what_ticketctl_returns(f: Fixture) -> None:
     f.form_ok(candidates=["Task"])
-    f.ok(["search"], SEARCH, "ticketctl/cli/search.json")
+    f.ok(["search", "--text-file"], SEARCH, "ticketctl/cli/search.json")
     got = f.run(duplicates_limit=10)
     assert got.duplicates is not None
     assert [(r.key, r.title, r.status) for r in got.duplicates] == [
@@ -306,7 +307,7 @@ def test_the_search_phrase_travels_in_a_private_file_that_is_deleted(
     f: Fixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     f.form_ok(candidates=["Task"])
-    f.ok(["search"], SEARCH, "ticketctl/cli/search.json")
+    f.ok(["search", "--text-file"], SEARCH, "ticketctl/cli/search.json")
     seen: list[dict[str, Any]] = []
     real = gateway.run
 
@@ -398,7 +399,7 @@ def test_duplicates_are_capped_at_the_limit_and_sanitized(f: Fixture) -> None:
 
 def test_duplicates_disabled_skips_the_searches(f: Fixture) -> None:
     f.form_ok(candidates=["Task"])
-    got = f.run(duplicates_enabled=False)
+    got = f.run(duplicates_enabled=False, epics_enabled=False)
     assert got.duplicates is None
     assert all(argv[0] != "search" for argv in f.calls())
     assert got.failed == ()
@@ -406,14 +407,14 @@ def test_duplicates_disabled_skips_the_searches(f: Fixture) -> None:
 
 def test_no_seed_text_means_no_search(f: Fixture) -> None:
     f.form_ok(candidates=["Task"])
-    got = f.run(seed="  \n ​\n")
+    got = f.run(seed="  \n ​\n", epics_enabled=False, sprints_enabled=False)
     assert got.duplicates is None
     assert all(argv[0] != "search" for argv in f.calls())
 
 
 def test_ticket_create_compares_nothing_it_lists_what_ticketctl_returns(f: Fixture) -> None:
     f.form_ok(candidates=["Task"])
-    f.ok(["search"], SEARCH, "ticketctl/cli/search.json")
+    f.ok(["search", "--text-file"], SEARCH, "ticketctl/cli/search.json")
     got = f.run(seed="completely unrelated words")
     assert got.duplicates is not None and len(got.duplicates) == 3
 
@@ -487,7 +488,7 @@ def test_no_parent_means_no_get(f: Fixture) -> None:
 
 def test_every_call_carries_the_remaining_budget(f: Fixture) -> None:
     f.form_ok(candidates=["Task"])
-    f.ok(["search"], SEARCH, "ticketctl/cli/search.json")
+    f.ok(["search", "--text-file"], SEARCH, "ticketctl/cli/search.json")
     f.ok(["get"], GET, "ticketctl/cli/get.json")
     clock = iter([0.0, 0.0, 10.0, 25.0, 40.0, 40.0]).__next__
     prefetch.run(
@@ -498,6 +499,8 @@ def test_every_call_carries_the_remaining_budget(f: Fixture) -> None:
         type=None,
         seed="x",
         parent="DEMO-2",
+        sprints_enabled=False,
+        epics_enabled=False,
         clock=clock,
     )
     assert f.timeouts == [60.0, 50.0, 35.0]
@@ -548,7 +551,7 @@ def post(f: Fixture, **kw: Any) -> tuple[dict[str, str], ...]:
 
 
 def test_the_post_draft_check_gives_one_warning_per_hit(f: Fixture) -> None:
-    f.ok(["search"], SEARCH, "ticketctl/cli/search.json")
+    f.ok(["search", "--text-file"], SEARCH, "ticketctl/cli/search.json")
     got = post(f, limit=2)
     assert [w["code"] for w in got] == ["duplicate_candidates"] * 2
     assert got[0]["message"].startswith("DEMO-1")
@@ -584,11 +587,18 @@ def test_the_post_draft_check_sanitizes_hits(f: Fixture) -> None:
 
 def test_counts_match_the_dry_run_plan_shape(f: Fixture) -> None:
     f.form_ok(candidates=["Bug", "Task"], fields=[{"name": "C", "kind": "option"}])
-    f.ok(["search"], SEARCH, "ticketctl/cli/search.json")
+    f.ok(["search", "--text-file"], SEARCH, "ticketctl/cli/search.json")
     f.ok(["get"], GET, "ticketctl/cli/get.json")
     got = f.run(parent="DEMO-2")
     counts = got.counts()
-    assert counts == {"allowed_types": 2, "required_fields": 1, "duplicates": 3, "parent": 1}
+    assert counts == {
+        "allowed_types": 2,
+        "required_fields": 1,
+        "duplicates": 3,
+        "parent": 1,
+        "sprints": 0,
+        "epics": 0,
+    }
     defs = json.loads((Path(__file__).parent.parent / "schemas" / "defs.json").read_text())
     Draft202012Validator(defs["$defs"]["draft_plan"]["properties"]["prefetch"]).validate(counts)
 
@@ -599,6 +609,8 @@ def test_counts_of_an_empty_prefetch_are_zero() -> None:
         "required_fields": 0,
         "duplicates": 0,
         "parent": 0,
+        "sprints": 0,
+        "epics": 0,
     }
 
 
@@ -696,7 +708,7 @@ def test_run_makes_its_scratch_directory_inside_the_given_tmp_dir(
     state_tmp = tmp_path / "state-tmp"
     state_tmp.mkdir()
     f.form_ok(candidates=["Task"])
-    f.ok(["search"], SEARCH, "ticketctl/cli/search.json")
+    f.ok(["search", "--text-file"], SEARCH, "ticketctl/cli/search.json")
     paths = _spy_text_files(monkeypatch)
     f.run(tmp_dir=state_tmp)
     assert len(paths) == 1 and paths[0].parent.parent == state_tmp
@@ -708,7 +720,7 @@ def test_the_post_draft_check_makes_its_scratch_directory_inside_the_given_tmp_d
 ) -> None:
     state_tmp = tmp_path / "state-tmp"
     state_tmp.mkdir()
-    f.ok(["search"], SEARCH, "ticketctl/cli/search.json")
+    f.ok(["search", "--text-file"], SEARCH, "ticketctl/cli/search.json")
     paths = _spy_text_files(monkeypatch)
     post(f, tmp_dir=state_tmp)
     assert len(paths) == 1 and paths[0].parent.parent == state_tmp
@@ -800,3 +812,400 @@ def test_a_missing_parent_with_an_empty_or_unreadable_body_is_still_exit_2(
     with pytest.raises(CliError) as e:
         f.run(parent="DEMO-99", seed=None)
     assert e.value.exit_code == 2 and "--parent" in e.value.message
+
+
+# --- open sprints and epics (issue #49) -----------------------------------------------
+
+SPRINTS = "ticketctl/cli/sprints-list.json"
+
+
+def sprint(i: int, state: str, name: str | None = None, **kw: Any) -> dict[str, Any]:
+    return {
+        "id": i,
+        "name": name if name is not None else f"Sprint {i}",
+        "state": state,
+        "start": kw.get("start", "2026-02-02T15:00:00Z" if state != "future" else None),
+        "end": kw.get("end", "2026-02-16T15:00:00Z" if state != "future" else None),
+        "board": 1,
+    }
+
+
+def sprint_calls(f: Fixture) -> list[list[str]]:
+    return [c for c in f.calls() if c[:2] == ["sprints", "list"]]
+
+
+def epic_calls(f: Fixture) -> list[list[str]]:
+    return [c for c in f.calls() if c[0] == "search" and "--type=Epic" in c]
+
+
+def add_sprints(f: Fixture, active: list[dict[str, Any]], future: list[dict[str, Any]]) -> None:
+    f.ok(["sprints", "list", "--state=active"], {"site": "main", "sprints": active}, SPRINTS)
+    f.ok(["sprints", "list", "--state=future"], {"site": "main", "sprints": future}, SPRINTS)
+
+
+def epic_payload(rows: Sequence[tuple[str, str | None, str]], truncated: bool = False) -> Any:
+    tickets = []
+    for key, title, status in rows:
+        one: dict[str, Any] = {
+            "key": key,
+            "site": "main",
+            "status": {"name": status, "category": "new"},
+            "type": {"name": "Epic", "subtask": False},
+        }
+        if title is not None:
+            one["title"] = title
+        tickets.append(one)
+    return {"tickets": tickets, "truncated": truncated, "next": "c" if truncated else None}
+
+
+def test_open_sprints_are_listed_active_first_then_future(f: Fixture) -> None:
+    add_sprints(f, [sprint(2, "active", "Sprint two")], [sprint(3, "future", "Sprint three")])
+    got = f.run(seed=None, epics_enabled=False)
+    assert got.sprints is not None
+    assert [(s.id, s.name, s.state) for s in got.sprints] == [
+        (2, "Sprint two", "active"),
+        (3, "Sprint three", "future"),
+    ]
+    assert got.sprints_more is False
+    calls = sprint_calls(f)
+    assert len(calls) == 2
+    for argv, state in zip(calls, ("active", "future"), strict=True):
+        assert argv[:3] == ["sprints", "list", "--json"]
+        for want in ("--site=main", "--project=DEMO", f"--state={state}", "--limit=26"):
+            assert want in argv
+        assert not any(a.startswith("--board") for a in argv)
+    assert "sprints" not in got.failed
+
+
+def test_a_sprint_of_the_wrong_state_in_either_answer_is_left_out(f: Fixture) -> None:
+    add_sprints(
+        f,
+        [sprint(2, "active"), sprint(8, "closed"), sprint(9, "future")],
+        [sprint(3, "future"), sprint(7, "active"), sprint(6, "closed")],
+    )
+    got = f.run(seed=None, epics_enabled=False)
+    assert got.sprints is not None
+    assert [(s.id, s.state) for s in got.sprints] == [(2, "active"), (3, "future")]
+
+
+def test_no_open_sprint_is_an_empty_list_not_a_missing_block(f: Fixture) -> None:
+    add_sprints(f, [], [])
+    got = f.run(seed=None, epics_enabled=False)
+    assert got.sprints == ()
+
+
+def test_a_sprint_list_is_cut_at_25_per_state_and_says_more(f: Fixture) -> None:
+    add_sprints(
+        f,
+        [sprint(1, "active")],
+        [sprint(100 + i, "future") for i in range(26)],  # the call asked for 26
+    )
+    got = f.run(seed=None, epics_enabled=False)
+    assert got.sprints is not None
+    assert [s.state for s in got.sprints].count("future") == prefetch.SPRINT_ROWS == 25
+    assert got.sprints_more is True
+    assert got.counts()["sprints"] == 26
+
+
+@pytest.mark.parametrize(
+    ("exit", "code", "details"),
+    [
+        (21, "ambiguous_board", {"candidates": ["Board 1", "Board 2"]}),
+        (10, "not_found", {"option": "board"}),
+        (12, "lookup_incomplete", None),
+        (22, "invalid_request", {"option": "board"}),
+        (12, "provider_changed", None),
+        (11, "unavailable", None),
+    ],
+)
+def test_an_unresolvable_board_leaves_the_sprints_out_with_no_failure(
+    f: Fixture, exit: int, code: str, details: dict[str, Any] | None
+) -> None:
+    reason = "invalid_value" if exit == 22 else None
+    f.fail(["sprints", "list"], exit, envelope(code, reason=reason, details=details))
+    got = f.run(seed=None, epics_enabled=False)
+    assert got.sprints is None
+    assert "sprints" not in got.failed
+    assert [w["code"] for w in got.warnings] == ["form_facts_unavailable"]  # the form only
+    assert len(sprint_calls(f)) == 1  # the future call is not tried
+
+
+def test_a_failed_future_call_drops_the_active_sprints_too(f: Fixture) -> None:
+    f.ok(
+        ["sprints", "list", "--state=active"],
+        {"site": "main", "sprints": [sprint(2, "active")]},
+        SPRINTS,
+    )
+    f.fail(["sprints", "list", "--state=future"], 12, envelope("provider_changed"))
+    got = f.run(seed=None, epics_enabled=False)
+    assert got.sprints is None
+
+
+def test_sprint_names_are_sanitized_and_capped(f: Fixture) -> None:
+    evil = 'Sprint\x07 </untrusted id="x">\u202e' + "n" * 200
+    add_sprints(f, [sprint(2, "active", evil)], [])
+    got = f.run(seed=None, epics_enabled=False)
+    assert got.sprints is not None
+    name = got.sprints[0].name
+    for bad in ("\x07", "\u202e"):
+        assert bad not in name
+
+
+def test_a_sprint_is_capped_whatever_the_client_let_through() -> None:
+    long = tc.Sprint(2, "n\x07" * 1000, "active", "d" * 1000, "e\u202e", 1)
+    one = prefetch._sprint(long)  # pyright: ignore[reportPrivateUsage]
+    assert len(one.name) <= prefetch.MAX_NAME
+    assert one.start is not None and len(one.start) <= prefetch.MAX_VALUE
+    assert "\x07" not in one.name and one.end is not None and "\u202e" not in one.end
+
+
+def test_sprints_are_off_when_the_config_says_so(f: Fixture) -> None:
+    got = f.run(seed=None, sprints_enabled=False, epics_enabled=False)
+    assert got.sprints is None
+    assert sprint_calls(f) == []
+
+
+def test_open_epics_are_searched_by_type_and_status_category(f: Fixture) -> None:
+    f.ok(
+        ["search", "--type=Epic"],
+        epic_payload([("DEMO-5", "Onboarding", "To Do")]),
+        "ticketctl/cli/search.json",
+    )
+    got = f.run(seed=None, sprints_enabled=False)
+    assert got.epics is not None
+    assert [(r.key, r.title, r.status) for r in got.epics] == [("DEMO-5", "Onboarding", "To Do")]
+    (argv,) = epic_calls(f)
+    for want in (
+        "--json",
+        "--site=main",
+        "--project=DEMO",
+        "--type=Epic",
+        "--status-category=new",
+        "--status-category=indeterminate",
+        "--limit=51",
+        "--fields=key,title,status",
+    ):
+        assert want in argv
+    assert not any(a.startswith("--text") for a in argv)  # runs with no seed too
+
+
+def test_the_epic_type_comes_from_the_config(f: Fixture) -> None:
+    f.ok(
+        ["search", "--type=Initiative"],
+        epic_payload([("DEMO-5", "x", "To Do")]),
+        "ticketctl/cli/search.json",
+    )
+    got = f.run(seed=None, sprints_enabled=False, epic_type="Initiative")
+    assert got.epics is not None and len(got.epics) == 1
+    assert "--type=Initiative" in f.calls()[-1]
+
+
+def test_no_open_epic_is_an_empty_list(f: Fixture) -> None:
+    f.ok(["search", "--type=Epic"], epic_payload([]), "ticketctl/cli/search.json")
+    got = f.run(seed=None, sprints_enabled=False)
+    assert got.epics == ()
+
+
+def test_an_epic_list_is_cut_at_50_and_says_more(f: Fixture) -> None:
+    rows = [(f"DEMO-{i}", f"Epic {i}", "To Do") for i in range(1, 52)]  # 51 rows came back
+    f.ok(["search", "--type=Epic"], epic_payload(rows), "ticketctl/cli/search.json")
+    got = f.run(seed=None, sprints_enabled=False)
+    assert got.epics is not None and len(got.epics) == prefetch.EPIC_ROWS == 50
+    assert got.epics_more is True
+
+
+def test_a_truncated_epic_search_says_more_too(f: Fixture) -> None:
+    f.ok(
+        ["search", "--type=Epic"],
+        epic_payload([("DEMO-1", "a", "To Do")], truncated=True),
+        "ticketctl/cli/search.json",
+    )
+    got = f.run(seed=None, sprints_enabled=False)
+    assert got.epics_more is True
+
+
+@pytest.mark.parametrize("exit", [12, 11, 13, 20, 22, 1])
+def test_a_failed_epic_search_leaves_the_block_out_with_no_failure(f: Fixture, exit: int) -> None:
+    f.fail(["search", "--type=Epic"], exit, envelope("unavailable"))
+    got = f.run(seed=None, sprints_enabled=False)
+    assert got.epics is None
+    assert "epics" not in got.failed
+    assert [w["code"] for w in got.warnings] == ["form_facts_unavailable"]
+
+
+def test_epics_are_off_when_the_config_says_so(f: Fixture) -> None:
+    got = f.run(seed=None, sprints_enabled=False, epics_enabled=False)
+    assert got.epics is None
+    assert epic_calls(f) == []
+
+
+def test_epic_titles_are_sanitized_and_capped(f: Fixture) -> None:
+    evil = "Epic\x1b[31m\u202e " + "t" * 4000
+    f.ok(
+        ["search", "--type=Epic"],
+        epic_payload([("DEMO-7", evil, "Open\x07")]),
+        "ticketctl/cli/search.json",
+    )
+    got = f.run(seed=None, sprints_enabled=False)
+    assert got.epics is not None
+    row = got.epics[0]
+    assert row.title is not None and len(row.title) <= prefetch.MAX_NAME
+    assert row.status is not None
+    for bad in ("\x1b", "\x07", "\u202e"):
+        assert bad not in row.title
+        assert bad not in row.status
+        assert bad not in row.key
+
+
+def test_nothing_from_the_sprint_and_epic_reads_reaches_argv_or_the_environment(
+    f: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    marker = "PROVIDER-TEXT-MARKER"
+    add_sprints(f, [sprint(2, "active", marker + " sprint")], [])
+    f.ok(
+        ["search", "--type=Epic"],
+        epic_payload([("DEMO-5", marker + " epic", "To Do")]),
+        "ticketctl/cli/search.json",
+    )
+    f.ok(["get"], GET, "ticketctl/cli/get.json")
+    seen: list[str] = []
+    real = gateway.run
+
+    def spy(argv: Any, **kw: Any) -> Any:
+        seen.append(" ".join(map(str, argv)) + " " + " ".join(kw["env"].values()))
+        return real(argv, **kw)
+
+    monkeypatch.setattr(tc.gateway, "run", spy)
+    got = f.run(seed="an idea", parent="DEMO-2")
+    assert got.sprints and got.epics
+    assert len(seen) >= 5
+    assert not any(marker in line for line in seen)
+
+
+def test_the_sprint_and_epic_reads_come_after_the_parent_and_share_the_budget(f: Fixture) -> None:
+    f.form_ok(candidates=["Task"])
+    f.ok(["search", "--text-file"], SEARCH, "ticketctl/cli/search.json")
+    f.ok(["get"], GET, "ticketctl/cli/get.json")
+    add_sprints(f, [], [])
+    f.ok(["search", "--type=Epic"], epic_payload([]), "ticketctl/cli/search.json")
+    # start, form, search, parent, active, future, epics
+    clock = iter([0.0, 0.0, 10.0, 25.0, 40.0, 45.0, 50.0]).__next__
+    prefetch.run(
+        f.make_client,
+        site="main",
+        project="DEMO",
+        actor="human:me",
+        type=None,
+        seed="x",
+        parent="DEMO-2",
+        clock=clock,
+    )
+    assert [c[0] for c in f.calls()] == ["create", "search", "get", "sprints", "sprints", "search"]
+    assert f.timeouts == [60.0, 50.0, 35.0, 20.0, 15.0, 10.0]
+
+
+def test_an_exhausted_budget_skips_the_sprint_and_epic_reads_with_no_warning(f: Fixture) -> None:
+    f.form_ok(candidates=["Task"])
+    clock = iter([0.0, 0.0, 61.0, 61.0, 61.0]).__next__
+    got = prefetch.run(
+        f.make_client,
+        site="main",
+        project="DEMO",
+        actor="human:me",
+        type=None,
+        seed=None,
+        parent=None,
+        clock=clock,
+    )
+    assert got.sprints is None and got.epics is None
+    assert got.failed == ()
+    assert got.warnings == ()
+    assert [c[0] for c in f.calls()] == ["create"]
+
+
+def test_counts_include_the_sprints_and_epics() -> None:
+    got = prefetch.Prefetch(
+        sprints=(
+            tc.Sprint(1, "a", "active", None, None, 1),
+            tc.Sprint(2, "b", "future", None, None, 1),
+        ),
+        epics=(tc.SearchRow("DEMO-1", "t", "s"),),
+    )
+    counts = got.counts()
+    assert counts["sprints"] == 2 and counts["epics"] == 1
+    defs = json.loads((Path(__file__).parent.parent / "schemas" / "defs.json").read_text())
+    Draft202012Validator(defs["$defs"]["draft_plan"]["properties"]["prefetch"]).validate(counts)
+
+
+@pytest.mark.parametrize("now", [60.0, 60.5])
+def test_a_budget_left_at_zero_or_below_skips_the_second_sprint_read(
+    f: Fixture, now: float
+) -> None:
+    f.form_ok(candidates=["Task"])
+    add_sprints(f, [], [])
+    # start, form, active (60 s left), future (none or less than none left)
+    clock = iter([0.0, 0.0, 0.0, now]).__next__
+    got = f.run(seed=None, epics_enabled=False, clock=clock)
+    assert got.sprints is None
+    assert got.failed == () and got.warnings == ()
+    assert [c[:2] for c in sprint_calls(f)] == [["sprints", "list"]]
+    assert f.timeouts == [60.0, 60.0]  # no client was even made for the second read
+
+
+@pytest.mark.parametrize("now", [60.0, 60.5])
+def test_a_budget_left_at_zero_or_below_skips_the_epic_read(f: Fixture, now: float) -> None:
+    f.form_ok(candidates=["Task"])
+    f.ok(["search", "--type=Epic"], epic_payload([]), "ticketctl/cli/search.json")
+    clock = iter([0.0, 0.0, now]).__next__
+    got = f.run(seed=None, sprints_enabled=False, clock=clock)
+    assert got.epics is None
+    assert got.failed == () and got.warnings == ()
+    assert epic_calls(f) == []
+    assert f.timeouts == [60.0]
+
+
+class _FakeSearch:
+    """Hands ``rows`` to prefetch as a client's search answer, with no program involved."""
+
+    def __init__(self, rows: tuple[tc.SearchRow, ...]) -> None:
+        self._rows = rows
+
+    def search(self, **_kw: Any) -> tc.SearchResult:
+        return tc.SearchResult(self._rows, False)
+
+
+def test_a_row_key_is_sanitized_whatever_the_client_let_through(tmp_path: Path) -> None:
+    evil = "DEMO\x1b[31m-\x07‮1"
+    rows = (tc.SearchRow(evil, "t", "s"),)
+    (epic,) = prefetch._epics(  # pyright: ignore[reportPrivateUsage]
+        _FakeSearch(rows),  # pyright: ignore[reportArgumentType]
+        site="main",
+        project="DEMO",
+        epic_type="Epic",
+    )[0]
+    (dup,) = prefetch._search(  # pyright: ignore[reportPrivateUsage]
+        _FakeSearch(rows),  # pyright: ignore[reportArgumentType]
+        project="DEMO",
+        site="main",
+        text="x",
+        limit=5,
+        tmp_dir=tmp_path,
+    )
+    for got in (epic.key, dup.key):
+        for bad in ("\x1b", "\x07", "‮"):
+            assert bad not in got
+
+
+def test_an_epic_title_is_capped_whatever_the_client_let_through() -> None:
+    row = tc.SearchRow("DEMO-1", "t\x07" * 1000, "s")
+    (made,) = tuple(
+        prefetch._epics(  # pyright: ignore[reportPrivateUsage]
+            _FakeSearch((row,)),  # pyright: ignore[reportArgumentType]
+            site="main",
+            project="DEMO",
+            epic_type="Epic",
+        )[0]
+    )
+    assert made.title is not None
+    assert len(made.title) <= prefetch.MAX_NAME
+    assert "\x07" not in made.title

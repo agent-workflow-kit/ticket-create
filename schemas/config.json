@@ -228,6 +228,28 @@
       "required": [],
       "additionalProperties": false
     },
+    "prefetch": {
+      "type": "object",
+      "properties": {
+        "sprints": {
+          "type": "boolean",
+          "default": true,
+          "description": "Give the draft prompt the open sprints of the project."
+        },
+        "epics": {
+          "type": "boolean",
+          "default": true,
+          "description": "Give the draft prompt the open epics of the project."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "epic_type": {
+      "$ref": "#/$defs/type_name",
+      "default": "Epic",
+      "description": "The issue type name the epic read searches for."
+    },
     "editor": {
       "oneOf": [
         {

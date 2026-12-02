@@ -420,7 +420,7 @@ def test_the_design_entry_and_the_plan_stage_exist() -> None:
     assert "D-37 belongs to the prefetch design" in DESIGN
     assert "repurposing" not in DESIGN.split("| D-38 |")[1].split("\n")[0].split("Rejected:")[0]
     assert "(1) reusing `sprint_failed`" in DESIGN
-    assert re.search(r"^\| V-20 \|", DESIGN, re.M) and "W22" in DESIGN
+    assert re.search(r"^\| V-21 \|", DESIGN, re.M) and "W22" in DESIGN
     assert "## Stage 7: link creation" in PLAN
     assert "**Status**: Design written (this change). Code: Not Started." in PLAN
     assert "Migration 4" in DESIGN and "foreign_key_check" in DESIGN
@@ -578,13 +578,13 @@ def test_migration_4_is_one_exact_sequence_in_the_design_and_the_interface() -> 
         assert phrase in stage, phrase
 
 
-def test_v20_is_a_release_gate_and_not_an_accepted_default() -> None:
-    row = next(line for line in DESIGN.splitlines() if line.startswith("| V-20 |"))
+def test_v21_is_a_release_gate_and_not_an_accepted_default() -> None:
+    row = next(line for line in DESIGN.splitlines() if line.startswith("| V-21 |"))
     assert "accepted default" not in row
-    assert "must not enable links before W22 has run or a V-20 live case has passed" in row
+    assert "must not enable links before W22 has run or a V-21 live case has passed" in row
     assert "renumbered" in row
     roadmap = PLAN.split("## Version roadmap", 1)[1]
-    assert re.search(r"\*\*1\.0\*\* requires:.*V-20", roadmap)
+    assert re.search(r"\*\*1\.0\*\* requires:.*V-21", roadmap)
 
 
 def test_the_link_item_names_the_direction_in_closed_words_and_the_screen_has_a_glossary() -> None:

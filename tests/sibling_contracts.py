@@ -29,6 +29,7 @@ SE = "test_session.py"
 PS = "test_pinned_schemas.py"
 FK = "test_fakes.py"
 LD = "test_links_design.py"
+PF = "test_prefetch.py"
 
 
 @dataclass(frozen=True)
@@ -284,6 +285,39 @@ FACTS: tuple[Fact, ...] = (
     Fact(
         "T-19",
         "ticketctl",
+        "`search --project P --type T --status-category new --status-category indeterminate "
+        "--limit N --fields key,title,status`, with no text and no board, prints the search result "
+        "`{tickets, truncated, next, count}`; repeated filter flags are ORed and the type is an "
+        "issue type name",
+        "search, Search result, schemas/cli/search.json",
+        pins=("ticketctl/cli/search.json",),
+        tests=(
+            f"{TC}::test_search_by_type_lists_rows_with_no_text_file",
+            f"{TC}::test_search_refuses_a_type_outside_the_type_grammar",
+            f"{PF}::test_open_epics_are_searched_by_type_and_status_category",
+        ),
+        note="the v0.30.0 interface document already lists `--type` and `--status-category`; "
+        "that a site's epic type is named `Epic` is V-20 (design.md)",
+    ),
+    Fact(
+        "T-20",
+        "ticketctl",
+        "`sprints list --project P --state active|future --limit N` without `--board` derives the "
+        "board from the project (its scrum boards, else the site's only project): no board is exit "
+        "10, several are exit 21 `ambiguous_board`, a cut-off lookup is exit 12 "
+        "`lookup_incomplete` and a board without sprints is exit 22 `invalid_value`",
+        "sprints, schemas/cli/sprints-list.json",
+        pins=("ticketctl/cli/sprints-list.json",),
+        tests=(
+            f"{TC}::test_sprints_list_by_project_and_state_passes_no_board",
+            f"{PF}::test_an_unresolvable_board_leaves_the_sprints_out_with_no_failure",
+            f"{PF}::test_open_sprints_are_listed_active_first_then_future",
+        ),
+        note="the exit codes are documented, not live-checked (V-20)",
+    ),
+    Fact(
+        "T-21",
+        "ticketctl",
         "`link add KEY --type NAME --direction inward|outward --other KEY2` plans and writes one link "
         "under `--expect-plan` (all three options required, no default direction; `outward` means "
         "`KEY` is the source of the type's outward phrase); the plan has one `add_link` step and one "
@@ -298,10 +332,10 @@ FACTS: tuple[Fact, ...] = (
             f"{LD}::test_a_link_add_plan_and_result_validate_and_a_missing_step_key_does_not",
         ),
         note="`link remove` is pinned only to complete the pair: ticket-create never calls it "
-        "(D-38); ticketctl's live check W22 is pending upstream (V-20)",
+        "(D-38); ticketctl's live check W22 is pending upstream (V-21)",
     ),
     Fact(
-        "T-20",
+        "T-22",
         "ticketctl",
         "An unknown or ambiguous link type, or a link of a ticket to itself, is exit 22 `invalid_value` "
         "with the known names in `details.candidates` and nothing sent; an unreadable link list is "
@@ -313,7 +347,7 @@ FACTS: tuple[Fact, ...] = (
         "mapping tests arrive with the code change (stage 7)",
     ),
     Fact(
-        "T-21",
+        "T-23",
         "ticketctl",
         "Minimum for the link step 0.37.0: the first release with `link add|remove` and the hook "
         "family `pre-link` and `post-link`; the table minimum 0.30.0 stays for every draft without links",

@@ -29,9 +29,11 @@
       "allowed_types": 0,
       "required_fields": 0,
       "duplicates": 0,
-      "parent": 0
+      "parent": 0,
+      "sprints": 0,
+      "epics": 0
     },
-    "prompt_bytes": 1133,
+    "prompt_bytes": 1160,
     "session": {
       "placement": null,
       "worktree": "none",

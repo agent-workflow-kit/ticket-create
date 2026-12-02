@@ -115,6 +115,9 @@ class Config:
     projects: Mapping[str, Project]
     duplicates_enabled: bool
     duplicates_limit: int
+    prefetch_sprints: bool
+    prefetch_epics: bool
+    epic_type: str
     editor: str | None = field(repr=False)
     retention_open_s: float
     retention_done_s: float
@@ -453,6 +456,9 @@ VALIDATORS: dict[str, Validator] = {
     "projects": _projects,
     "duplicates.enabled": _bool,
     "duplicates.limit": _int(1, 25),
+    "prefetch.sprints": _bool,
+    "prefetch.epics": _bool,
+    "epic_type": _type_name(),
     "editor": _str(1, 1024, nullable=True),
     "retention.open": _duration("ms", "s", "m", "h", "d"),
     "retention.done": _duration("ms", "s", "m", "h", "d"),
@@ -465,6 +471,7 @@ SECTIONS = {
     "me": ("name",),
     "ticketctl": ("config", "site"),
     "duplicates": ("enabled", "limit"),
+    "prefetch": ("sprints", "epics"),
     "retention": ("open", "done"),
     "limits": ("artifact_bytes", "title_chars"),
 }
@@ -488,6 +495,9 @@ DEFAULTS: dict[str, Any] = {
     "projects": {},
     "duplicates.enabled": True,
     "duplicates.limit": 10,
+    "prefetch.sprints": True,
+    "prefetch.epics": True,
+    "epic_type": "Epic",
     "editor": None,
     "retention.open": 30 * 86400.0,
     "retention.done": 90 * 86400.0,
@@ -785,6 +795,9 @@ class LoadedConfig:
             projects=dict(v["projects"]),
             duplicates_enabled=v["duplicates.enabled"],
             duplicates_limit=v["duplicates.limit"],
+            prefetch_sprints=v["prefetch.sprints"],
+            prefetch_epics=v["prefetch.epics"],
+            epic_type=v["epic_type"],
             editor=v["editor"],
             retention_open_s=v["retention.open"],
             retention_done_s=v["retention.done"],
