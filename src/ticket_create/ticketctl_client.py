@@ -38,7 +38,7 @@ from typing import Any, Literal
 from . import gateway, grammars, siblings, slot
 from .config import Config
 from .errors import CliError, usage_error
-from .sanitize import sanitize
+from .sanitize import clip, sanitize
 
 CALL_TIMEOUT = 60.0
 """Seconds a read or a ``--dry-run`` may take (the Prefetch budget)."""
@@ -196,7 +196,7 @@ _OWN_HOOKS = frozenset({"pre-draft", "post-draft", "post-create"})
 
 
 def _clean(text: object, limit: int) -> str:
-    return sanitize(text)[:limit] if isinstance(text, str) else ""
+    return clip(sanitize(text), limit) if isinstance(text, str) else ""
 
 
 def _error_of(body: Mapping[str, Any]) -> _Err:

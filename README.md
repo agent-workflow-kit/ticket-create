@@ -53,6 +53,8 @@ The bundled permission profile also denies `ticketctl`, `agent-spawn`, `ticket-c
 
 The config is `~/.config/ticket-create/config.yaml` (`XDG_CONFIG_HOME` is respected) plus drop-ins in `config.d/*.yaml`. Every key, with its default and a comment, is in [config.example.yaml](config.example.yaml); the rules are in [Configuration](docs/interface.md#configuration). Unknown keys are refused.
 
+The draft prompt lists the project's open sprints and open epics, so the session can offer a parent; `prefetch.sprints` and `prefetch.epics` (both on by default) switch those reads off, and `epic_type` (default `Epic`) names the issue type the epic list searches for.
+
 A minimal config for one project:
 
 ```yaml

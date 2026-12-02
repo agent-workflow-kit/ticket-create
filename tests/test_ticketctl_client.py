@@ -1626,3 +1626,19 @@ def test_f15_a_board_with_a_rejected_category_is_refused_before_a_call(
     with pytest.raises(CliError):
         f.client.sprint_add_plan("DEMO-4", sprint_id=2, site="main", actor="human:me", board=bad)
     assert f.sc.calls("ticketctl") == []
+
+
+def test_a_sprint_date_cut_never_leaves_half_a_replacement_marker(f: Fixture) -> None:
+    start = "d" * 60 + "\x1b\u202e\r\x85"
+    f.sc.add(
+        "ticketctl",
+        match=["sprints", "list"],
+        stdout=json.dumps(
+            {
+                "site": "main",
+                "sprints": [{"id": 1, "name": "x", "state": "active", "board": 1, "start": start}],
+            }
+        ),
+    )
+    (one,) = f.client.sprints_list(site="main", project="DEMO", state="active", limit=26)
+    assert one.start == "d" * 60

@@ -1122,3 +1122,55 @@ def test_counts_include_the_sprints_and_epics() -> None:
     assert counts["sprints"] == 2 and counts["epics"] == 1
     defs = json.loads((Path(__file__).parent.parent / "schemas" / "defs.json").read_text())
     Draft202012Validator(defs["$defs"]["draft_plan"]["properties"]["prefetch"]).validate(counts)
+
+
+@pytest.mark.parametrize("now", [60.0, 60.5])
+def test_a_budget_left_at_zero_or_below_skips_the_second_sprint_read(
+    f: Fixture, now: float
+) -> None:
+    f.form_ok(candidates=["Task"])
+    add_sprints(f, [], [])
+    # start, form, active (60 s left), future (none or less than none left)
+    clock = iter([0.0, 0.0, 0.0, now]).__next__
+    got = f.run(seed=None, epics_enabled=False, clock=clock)
+    assert got.sprints is None
+    assert got.failed == () and got.warnings == ()
+    assert [c[:2] for c in sprint_calls(f)] == [["sprints", "list"]]
+    assert f.timeouts == [60.0, 60.0]  # no client was even made for the second read
+
+
+@pytest.mark.parametrize("now", [60.0, 60.5])
+def test_a_budget_left_at_zero_or_below_skips_the_epic_read(f: Fixture, now: float) -> None:
+    f.form_ok(candidates=["Task"])
+    f.ok(["search", "--type=Epic"], epic_payload([]), "ticketctl/cli/search.json")
+    clock = iter([0.0, 0.0, now]).__next__
+    got = f.run(seed=None, sprints_enabled=False, clock=clock)
+    assert got.epics is None
+    assert got.failed == () and got.warnings == ()
+    assert epic_calls(f) == []
+    assert f.timeouts == [60.0]
+
+
+class _FakeSearch:
+    """Hands ``rows`` to prefetch as a client's search answer, with no program involved."""
+
+    def __init__(self, rows: tuple[tc.SearchRow, ...]) -> None:
+        self._rows = rows
+
+    def search(self, **_kw: Any) -> tc.SearchResult:
+        return tc.SearchResult(self._rows, False)
+
+
+def test_an_epic_title_is_capped_whatever_the_client_let_through() -> None:
+    row = tc.SearchRow("DEMO-1", "t\x07" * 1000, "s")
+    (made,) = tuple(
+        prefetch._epics(  # pyright: ignore[reportPrivateUsage]
+            _FakeSearch((row,)),  # pyright: ignore[reportArgumentType]
+            site="main",
+            project="DEMO",
+            epic_type="Epic",
+        )[0]
+    )
+    assert made.title is not None
+    assert len(made.title) <= prefetch.MAX_NAME
+    assert "\x07" not in made.title
