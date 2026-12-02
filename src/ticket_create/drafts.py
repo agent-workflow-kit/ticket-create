@@ -115,6 +115,7 @@ NOTES_RE: Final = BODY_MD_RE
 # type_name: a letter or digit of any script is [^\W_] (Python's re, as in the schema).
 TYPE_NAME_RE: Final = r"(?:[^\W_]|[^\W_](?:[^\W_]|[ _.()&/+-]){0,62}(?:[^\W_]|[_.()&/+-]))"
 URL_MAX: Final = 2048
+REPO_MAX: Final = 255
 BODY_MD_MAX: Final = 29000
 NOTES_MAX: Final = 4096
 TICKET_KEY_MAX: Final = 160
@@ -782,7 +783,7 @@ def insert_draft(
 
 _TEXT_GRAMMARS: Final = {
     "site": (SITE_RE, None),
-    "repo": (REPO_RE, None),
+    "repo": (REPO_RE, REPO_MAX),
     "type": (TYPE_NAME_RE, None),
     "assignee": (ASSIGNEE_RE, None),
     "agent_id": (AGENT_ID_RE, None),

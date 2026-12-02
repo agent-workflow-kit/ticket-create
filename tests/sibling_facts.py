@@ -132,6 +132,7 @@ AGENT_SPAWN_DECISION_IDS_MAX = 32
 # at most 64 pairs per agent; the keys `agent` and `kind` are reserved (exit 2).
 AGENT_SPAWN_LABEL_KEY = r"[a-z0-9][a-z0-9_.-]{0,63}"
 AGENT_SPAWN_LABEL_VALUE = r"[A-Za-z0-9._:/#@+=,-]{0,256}"
+AGENT_SPAWN_LABEL_VALUE_MAX = 256  # "Names", "Labels": a value is 0 to 256 characters
 AGENT_SPAWN_RESERVED_LABEL_KEYS = frozenset({"agent", "kind"})
 
 # "Teardown": exit codes (0 removed; 10 no such or already torn down agent).

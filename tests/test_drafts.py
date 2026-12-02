@@ -913,3 +913,14 @@ def test_migration_2_only_adds_it_never_edits_migration_1() -> None:
             .upper()
             .startswith(("CREATE TRIGGER", "CREATE INDEX", "CREATE TABLE", "ALTER TABLE"))
         )
+
+
+# --- the repo id length limit (issue #106) ---------------------------------------------------
+
+
+def test_a_draft_row_takes_a_repo_id_of_255_characters_and_refuses_256(store: Store) -> None:
+    ok = "h/" + "a" * 253
+    assert make(store, repo=ok).repo == ok
+    with pytest.raises(ValueError):
+        make(store, draft_id=D1, repo=ok + "a")
+    assert drafts.REPO_MAX == 255

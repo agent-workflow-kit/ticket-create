@@ -677,10 +677,10 @@ FACTS: tuple[Fact, ...] = (
         "A repo id longer than 255 characters is refused by `memoctl add` (exit 2) and gives "
         "`context` exit 10; a label value is at most 256 characters",
         "Identifiers and grammars, context",
-        status="unverified",
-        note="ticket-create caps neither the repo id nor `repo=<id>` label value at 255 or 256 "
-        "characters, so a longer id could fail the agent-spawn launch (exit 2) instead of being "
-        "refused up front; no test guards it",
+        tests=(
+            f"{SC}::test_our_repo_limit_is_memoctls_and_fits_the_agent_spawn_label_value",
+            "test_draft.py::test_an_over_long_repo_id_never_reaches_agent_spawn_or_any_gateway_call",
+        ),
     ),
 )
 

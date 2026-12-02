@@ -662,3 +662,14 @@ def test_a_new_attempts_column_forces_a_decision_about_the_update_trigger(store:
     ).fetchone()[0]
     for column in IMMUTABLE_ATTEMPT_COLUMNS:
         assert f"NEW.{column} IS NOT OLD.{column}" in sql, column
+
+
+def test_the_repo_length_limit_is_the_schema_limit_everywhere() -> None:
+    import json
+
+    from ticket_create import grammars
+
+    config_path = Path(__file__).parent.parent / "schemas" / "config.json"
+    config = json.loads(config_path.read_text())["$defs"]["repo_id"]
+    assert drafts.REPO_MAX == grammars.REPO_MAX == DEFS["repo_id"]["maxLength"] == 255
+    assert config["maxLength"] == 255

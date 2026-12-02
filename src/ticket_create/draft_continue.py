@@ -47,6 +47,7 @@ from . import (
     audit,
     drafts,
     gate,
+    grammars,
     hooks,
     log,
     outcomes,
@@ -96,6 +97,12 @@ def _prepare(
     ctx: Context, base: Config, row: drafts.Draft, warnings: list[dict[str, str]]
 ) -> d.Prepared:
     """The inputs of the run from the stored row (the stored draft is the seed)."""
+    if row.repo is not None and len(row.repo) > grammars.REPO_MAX:
+        # a row written before the limit existed: refuse it rather than send it on to a launch
+        raise usage_error(
+            "invalid_argument",
+            f"the stored repo id is over {grammars.REPO_MAX} characters; discard the draft",
+        )
     config = ctx.config(row.repo)  # repos.<id> overrides apply from here on
     mode = config.mode
     ticket_env = ticketctl_client.build_env(ctx.env, base.credential_env)

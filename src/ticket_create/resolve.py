@@ -101,6 +101,10 @@ def resolve_repo(
 ) -> str | None:
     """``--repo``, then ``projects.<site>/<KEY>.repo``, then the cwd's ``origin``, then none."""
     if repo is not None:
+        if len(repo) > grammars.REPO_MAX:
+            raise usage_error(
+                "invalid_argument", f"--repo is at most {grammars.REPO_MAX} characters"
+            )
         if re.fullmatch(grammars.REPO, repo) is None:
             raise usage_error("invalid_argument", "--repo is not a repo id (host/path)")
         return repo
@@ -202,7 +206,7 @@ def _finish(host: str, port: str, path: str) -> str | None:
     ):
         return None
     repo_id = host.lower() + (f":{port}" if port else "") + "/" + path
-    return repo_id if re.fullmatch(grammars.REPO, repo_id) else None
+    return repo_id if grammars.is_repo_id(repo_id) else None
 
 
 # --- skill preflight --------------------------------------------------------------------

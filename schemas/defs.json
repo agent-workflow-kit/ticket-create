@@ -93,7 +93,8 @@
     "repo_id": {
       "type": "string",
       "pattern": "^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?(?:/(?![.][.]?(?:/|$))[A-Za-z0-9._-]+)+$",
-      "description": "host/<full project path>. Full match."
+      "maxLength": 255,
+      "description": "host/<full project path>, at most 255 characters (memoctl refuses a longer repo id). Full match."
     },
     "skill_name": {
       "type": "string",

@@ -1460,3 +1460,36 @@ def test_draft_goldens_kind_check_failed_dry_run(h: Harness) -> None:
     r = h.headless("--dry-run")
     assert r.code == 12 and r.doc is not None
     golden.assert_golden("cli", "draft", "dry-run-kind-check-failed", r.doc)
+
+
+# --- the repo id length limit (issue #106) ---------------------------------------------------
+
+
+def test_a_repo_id_of_255_characters_launches_and_256_is_refused_before_any_call(
+    h: Harness,
+) -> None:
+    ok = "h.example/" + "a" * 245
+    h.done(h.artifact())
+    h.teardown()
+    r = h.headless("--repo", ok)
+    assert r.code == 0, r.out
+    assert f"repo={ok}" in h.launches()[0]
+    assert h.launches()[0][h.launches()[0].index("--repo") + 1] == ok
+
+
+def test_an_over_long_repo_id_never_reaches_agent_spawn_or_any_gateway_call(h: Harness) -> None:
+    long_id = "h.example/" + "a" * 246
+    r = h.headless("--repo", long_id)
+    assert (r.code, r.error["reason"]) == (2, "invalid_argument")
+    assert "255" in r.error["message"] and "aaaa" not in r.out + r.err
+    assert h.sc.calls() == [] or all(long_id not in json.dumps(c) for c in h.sc.calls())
+    assert h.argvs() == [] and h.argvs("ticketctl") == []
+    assert h.ids() == []
+
+
+def test_an_over_long_repo_in_config_never_reaches_the_launch(h: Harness) -> None:
+    long_id = "h.example/" + "a" * 246
+    cfg = f"projects:\n  main/DEMO:\n    repo: {long_id}\n"
+    r = h.headless(config=cfg)
+    assert (r.code, r.error["reason"]) == (2, "invalid_config")
+    assert h.argvs() == [] and h.ids() == []

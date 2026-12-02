@@ -28,6 +28,10 @@ REPO = (
     r"^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*"
     r"(?::[0-9]{1,5})?(?:/(?![.][.]?(?:/|$))[A-Za-z0-9._-]+)+$"
 )
+# The notes tool refuses a repo id over 255 characters and the launcher caps a label value at
+# 256, so the flag, the config and the stored row all stop at 255 (schemas repo_id maxLength).
+# tests/sibling_contracts.py (M-05) pins both limits.
+REPO_MAX = 255
 SITE = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
 SPRINT = r"^(?:open|next|[0-9]{1,18})$"
 TICKET_LABEL = LABEL_PATTERN  # owned by slot, the artifact validator
@@ -64,7 +68,22 @@ def _pattern(name: str, pattern: str, *, max_len: int | None = None) -> Parser:
 
 
 project = _pattern("project", PROJECT, max_len=128)
-repo = _pattern("repo id", REPO)
+
+
+def is_repo_id(value: str) -> bool:
+    """Whether ``value`` is a repo id of at most ``REPO_MAX`` characters."""
+    return len(value) <= REPO_MAX and re.fullmatch(REPO, value) is not None
+
+
+def repo(value: str) -> str:
+    """A repo id of at most ``REPO_MAX`` characters; the message never echoes the value."""
+    if len(value) > REPO_MAX:
+        raise argparse.ArgumentTypeError(f"a repo id is at most {REPO_MAX} characters")
+    if not re.fullmatch(REPO, value):
+        raise argparse.ArgumentTypeError("not a valid repo id")
+    return value
+
+
 site = _pattern("site", SITE)
 sprint = _pattern("sprint selector", SPRINT)
 parent = _pattern("parent key", PARENT)
