@@ -11,6 +11,7 @@ import ast
 import itertools
 import json
 import re
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -21,6 +22,7 @@ from jsonschema import Draft202012Validator
 from tests import sibling_contracts as registry
 from tests import sibling_facts as facts
 from tests import support
+from tests.test_fakes import call as fake_call
 from tests.test_ticketctl_client import HASH, OK, PLAN, SPRINT_PLAN, Fixture, write
 from ticket_create import drafts, gate, grammars, manage, session, siblings
 from ticket_create import ticketctl_client as tc
@@ -202,20 +204,35 @@ def load_sprint_ok() -> Any:
     return support.load_sample("ticketctl", "sprint-add-ok")
 
 
-def _lower_table(tool: str) -> list[str]:
-    """The exit cells of the Lower tool exits table's rows for ``tool``."""
-    section = INTERFACE.split("## Lower tool exits")[1].split("An error before any run")[0]
+LOWER_END = "An error before any run"
+
+
+def _lower_section() -> str:
+    parts = INTERFACE.split("## Lower tool exits")[1].split(LOWER_END)
+    assert len(parts) == 2, f"the marker {LOWER_END!r} is gone: the Lower table has no end"
+    assert "\n## " not in parts[0], "the Lower tool exits section ran into another section"
+    return parts[0]
+
+
+def _lower_rows(tool: str) -> list[tuple[str, str]]:
+    """The (exit cell, ticket-create does cell) of each row of the Lower table for ``tool``."""
     current = ""
-    cells: list[str] = []
-    for line in section.splitlines():
+    rows: list[tuple[str, str]] = []
+    for line in _lower_section().splitlines():
         if not line.startswith("|") or line.startswith("|---") or line.startswith("| Call"):
             continue
         parts = [p.strip() for p in line.strip().strip("|").split("|")]
+        assert len(parts) == 4, f"a Lower table row must have 4 cells: {line[:60]!r}"
         if parts[0]:
             current = parts[0]
         if current.startswith(f"`{tool}") or current.startswith(f"`agent-spawn {tool}"):
-            cells.append(parts[1])
-    return cells
+            rows.append((parts[1], parts[2]))
+    return rows
+
+
+def _lower_table(tool: str) -> list[str]:
+    """The exit cells of the Lower tool exits table's rows for ``tool``."""
+    return [exit_cell for exit_cell, _ in _lower_rows(tool)]
 
 
 def _leading_ints(cell: str) -> set[int]:
@@ -229,13 +246,45 @@ def _leading_ints(cell: str) -> set[int]:
 
 
 def test_the_ticketctl_exits_the_lower_table_names_are_documented() -> None:
-    cells = _lower_table("ticketctl")
-    assert len(cells) > 15
+    rows = _lower_rows("ticketctl")
+    assert len(rows) >= 20, len(rows)
+    assert rows[0] == ("0", "records the key, URL and `reused`"), rows[0]  # the parse is whole
     named: set[int] = set()
-    for cell in cells:
-        named |= _leading_ints(cell)
-    assert {0, 11, 12, 13, 20, 21, 22, 10} <= named
-    assert named <= facts.TICKETCTL_EXITS, sorted(named - facts.TICKETCTL_EXITS)
+    for exit_cell, _ in rows:
+        named |= _leading_ints(exit_cell)
+    # every exit the Lower table names, spelled out: a new exit in the constants (or a new one in
+    # the table) must change this set on purpose
+    expected = facts.TICKETCTL_LOWER_TABLE_EXITS
+    assert named == expected, sorted(named ^ expected)
+    assert facts.TICKETCTL_LOWER_TABLE_EXITS <= facts.TICKETCTL_EXITS
+    assert {0, 1, 2, 10, 11, 12, 13, 20, 21, 22} <= named
+
+
+def test_the_lower_table_names_only_exit_and_reason_pairs_ticketctl_documents() -> None:
+    pairs: set[tuple[int, str]] = set()
+    for exit_cell, _ in _lower_rows("ticketctl"):
+        for m in re.finditer(r"\b(\d+) `([a-z_]+)`", exit_cell):
+            pairs.add((int(m.group(1)), m.group(2)))
+    assert {
+        (20, "already_exists"), (12, "outcome_unknown"), (13, "escalated"), (12, "partial"),
+        (20, "sprint_closed"), (20, "stale_ticket"),
+    } <= pairs, sorted(pairs)  # fmt: skip
+    for code, reason in sorted(pairs):
+        assert reason in facts.TICKETCTL_EXIT_REASONS[code], (code, reason)
+
+
+def test_the_lower_table_gives_each_create_exit_its_meaning() -> None:
+    rows = _lower_rows("ticketctl")
+    for exit_pattern, does in (
+        (r"20 `already_exists`", "already_created"),
+        (r"21", "exits 21 with the candidates"),
+        (r"12 with `error\.outcome_unknown` true.*", "exits 12 `outcome_unknown`"),
+        (r"13 `escalated`", "escalation question"),
+        (r"22, 10", "`blocked` state"),
+        (r"11", "exits 11"),
+    ):
+        hits = [d for e, d in rows if re.fullmatch(exit_pattern, e) and does in d]
+        assert hits, (exit_pattern, does)
 
 
 def _anchored(pattern: str) -> str:
@@ -244,10 +293,34 @@ def _anchored(pattern: str) -> str:
 
 def test_our_grammars_fit_ticketctls_dedupe_key_and_actor() -> None:
     assert tc._DEDUPE_KEY == facts.TICKETCTL_DEDUPE_KEY
+    assert grammars.MAX_DECISION_IDS <= facts.TICKETCTL_DECISION_IDS_MAX
     assert _anchored(grammars.DECISION_ID) == facts.TICKETCTL_DEDUPE_KEY
     assert _anchored(grammars.ACTOR) == facts.TICKETCTL_ACTOR
     assert re.fullmatch(facts.TICKETCTL_DEDUPE_KEY, PLAN["dedupe_key"])
     assert re.fullmatch(facts.TICKETCTL_ACTOR, "auto:ticket-create")
+
+
+def test_override_escalation_is_only_sent_when_asked_and_never_by_a_plan_call(
+    f: Fixture, tmp_path: Path
+) -> None:
+    f.add(["create", "--dry-run"], PLAN, "ticketctl/cli/plan.json")
+    f.add(["create", "--yes"], OK, "ticketctl/cli/create.json", times=None)
+    f.client.create_plan(f.request())
+    assert "--override-escalation" not in " ".join(f.argv())
+    write(f)
+    assert not any(a.startswith("--override-escalation") for a in f.argv())
+    # the flag is human-only (an `auto:` actor exits 2 `human_only`), so a call that carries it
+    # carries a `human:` actor
+    assert facts.TICKETCTL_OVERRIDE_ESCALATION_HUMAN_ONLY is True
+    write(f, override_escalation=True)
+    argv = f.argv()
+    assert "--override-escalation=ticketctl" in argv
+    assert any(a.startswith("--actor=human:") for a in argv)
+    (tmp_path / "s").mkdir()
+    g = Fixture(tmp_path / "s")
+    g.add(["sprint", "add"], SPRINT_PLAN, "ticketctl/cli/sprint-add.json", times=None)
+    g.client.sprint_add_plan("DEMO-4", sprint_id=2, site="main", actor="human:me", board="B")
+    assert not any(a.startswith("--override-escalation") for a in g.argv())
 
 
 def test_the_recorded_plan_has_a_string_description_change() -> None:
@@ -314,6 +387,31 @@ def test_the_resume_flags_are_documented_and_none_is_refused() -> None:
         used |= _flags(argv)
     assert used <= facts.AGENT_SPAWN_RESUME_FLAGS, sorted(used - facts.AGENT_SPAWN_RESUME_FLAGS)
     assert not used & facts.AGENT_SPAWN_RESUME_REFUSED_FLAGS
+
+
+def test_the_result_file_mode_is_the_documented_one(tmp_path: Path) -> None:
+    sc = support.Scenario(tmp_path)
+    sc.add(
+        "agent-spawn",
+        stdout_json=support.load_sample("agent-spawn", "launch-done"),
+        schema="agent-spawn/cli/launch.json",
+    )
+    target = tmp_path / "result.json"
+    assert fake_call(sc, "agent-spawn", "launch", "--json", "--result-file", str(target)).ok
+    assert stat.S_IMODE(target.stat().st_mode) == facts.AGENT_SPAWN_RESULT_FILE_MODE == 0o600
+
+
+def test_every_launch_needs_wtctl_unless_its_cwd_is_the_session_directory() -> None:
+    # agent-spawn needs wtctl whenever the launch's cwd is real, also with `--worktree none`
+    assert facts.AGENT_SPAWN_WTCTL_NOT_NEEDED_FOR_CWD == "session-dir"
+    interactive = session.build_argv(
+        make_launch(mode="interactive", actor="human:me", cwd=None), result_file=Path("/r/f.json")
+    )
+    assert "--cwd" not in interactive  # the caller's cwd is real
+    for argv in _launch_argvs():
+        assert argv[argv.index("--worktree") + 1] == "none"
+    # ticket-create checks wtctl for every launch, its own stricter rule (V-8)
+    assert "wtctl" in siblings.WTCTL_NOTE and "--worktree none" in siblings.WTCTL_NOTE
 
 
 def test_the_agent_id_grammar_is_the_pinned_one() -> None:
@@ -439,14 +537,20 @@ def _schema_exit_map() -> dict[str, int]:
 def test_the_outcome_exits_of_the_interface_table_are_claude_sessions() -> None:
     section = INTERFACE.split("## Session outcomes")[1].split("Ending with exit 11")[0]
     table: dict[str, int] = {}
+    rows = 0
     for line in section.splitlines():
         if not line.startswith("| ") or line.startswith("| Outcome"):
             continue
+        assert len(line.split("|")) == 7, f"a Session outcomes row has 5 cells: {line[:60]!r}"
+        if rows == 0:
+            assert line.startswith("| done (0), report `done`"), line[:60]
+        rows += 1
         first = line.split("|")[1]
         for m in re.finditer(r"([a-z]+(?:-[a-z]+)*)(?: or ([a-z]+(?:-[a-z]+)*))? \((\d+)\)", first):
             for name in (m.group(1), m.group(2)):
                 if name:
                     table[name] = int(m.group(3))
+    assert rows >= 8, rows
     assert set(table) == {
         "done", "blocked", "needs-input", "exited-unreported", "killed", "timeout", "lost",
         "failed",
@@ -480,9 +584,13 @@ def test_the_draft_ticket_kind_defaults_the_launch_assumes() -> None:
 
 def test_secret_env_is_never_unlocked_by_us() -> None:
     assert facts.CLAUDE_SESSION_SECRET_ENV_DEFAULT == []
-    for argv in _launch_argvs() + _resume_argvs():
-        assert "--env-allow" not in argv
-        assert "--env-allowlist-only" in argv
+    # `--env-allowlist-only` replaces the kind's `env.allow`, so no `secret_env` variable reaches
+    # the session, not even one the kind's `env.allow` names; a per-call `--env-allow` is never sent
+    argvs = _launch_argvs() + _resume_argvs()
+    assert len(argvs) == 6
+    for argv in argvs:
+        assert "--env-allowlist-only" in argv, argv
+        assert not any(a == "--env-allow" or a.startswith("--env-allow=") for a in argv), argv
 
 
 def test_the_notes_context_command_gets_labels_and_repo_memoctl_accepts() -> None:

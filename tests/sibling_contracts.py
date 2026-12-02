@@ -60,9 +60,12 @@ FACTS: tuple[Fact, ...] = (
     Fact(
         "T-02",
         "ticketctl",
-        "`--yes` needs `--expect-plan`, and `create --yes` also `--dedupe-key`; `--dry-run` needs neither",
-        "Human actions, Exit codes (2 `yes_requires_expect_plan`, `dedupe_key_required`)",
+        "`--yes` needs `--expect-plan`, and `create --yes` also `--dedupe-key`; `--dry-run` needs neither; "
+        "`--override-escalation` is human-only (an `auto:` actor exits 2 `human_only`), and ticket-create "
+        "sends it only on the one retry after a human said yes to an escalation, with a `human:` actor",
+        "Human actions, Exit codes (2 `yes_requires_expect_plan`, `dedupe_key_required`, `human_only`)",
         tests=(
+            f"{SC}::test_override_escalation_is_only_sent_when_asked_and_never_by_a_plan_call",
             f"{SC}::test_every_ticketctl_yes_call_carries_expect_plan_and_a_create_carries_the_dedupe_key",
             f"{TC}::test_the_write_call_argv",
             f"{TC}::test_the_write_call_refuses_a_bad_plan_hash",
@@ -88,7 +91,8 @@ FACTS: tuple[Fact, ...] = (
         "T-04",
         "ticketctl",
         "The plan's `description` change carries the final body as one Markdown string, with "
-        "ticketctl's attribution paragraph first",
+        "ticketctl's attribution paragraph first for an `auto:` actor (mandatory) and, for a `human:` "
+        "actor, only when `attribution.enabled` (default true)",
         "Plan object (rich-text `from` and `to` are the rendered Markdown), Attribution",
         tests=(
             f"{SC}::test_the_recorded_plan_has_a_string_description_change",
@@ -135,6 +139,8 @@ FACTS: tuple[Fact, ...] = (
         pins=("ticketctl/cli/error.json",),
         tests=(
             f"{SC}::test_the_ticketctl_exits_the_lower_table_names_are_documented",
+            f"{SC}::test_the_lower_table_names_only_exit_and_reason_pairs_ticketctl_documents",
+            f"{SC}::test_the_lower_table_gives_each_create_exit_its_meaning",
             f"{PS}::test_ticketctl_success_schemas_need_exit_zero",
             f"{PS}::test_ticketctl_error_envelope_needs_a_non_zero_exit",
             f"{PS}::test_ticketctl_interrupt_prints_no_envelope",
@@ -236,9 +242,9 @@ FACTS: tuple[Fact, ...] = (
     Fact(
         "T-15",
         "ticketctl",
-        "The dedupe key grammar `[A-Za-z0-9._:@/-]{1,128}` and the actor grammar "
-        "`(human|auto):[A-Za-z0-9._@-]{1,64}`",
-        "Identifiers",
+        "The dedupe key grammar `[A-Za-z0-9._:@/-]{1,128}`, the actor grammar "
+        "`(human|auto):[A-Za-z0-9._@-]{1,64}` and at most 16 `--decision-id` (more is exit 2 `invalid_argument`)",
+        "Identifiers, Human actions",
         tests=(f"{SC}::test_our_grammars_fit_ticketctls_dedupe_key_and_actor",),
     ),
     Fact(
@@ -253,11 +259,10 @@ FACTS: tuple[Fact, ...] = (
         "ticketctl",
         "Minimum 0.30.0: `create` (0.30.0), `sprint add` (0.27.0), `get` (0.17.0), `sprints` (0.18.0), "
         "`search` (0.16.0), `sites resolve` (0.10.0) and `validate --probe` (0.13.0) all exist there",
-        "CHANGELOG 0.42.2",
+        "CHANGELOG 0.42.2, docs/interface.md at v0.30.0",
         tests=(f"{SC}::test_the_dependency_minimums_cover_the_flags_we_use",),
-        status="unverified",
-        note="read from the changelog; the first release of `dedupe_match` and the plan keys is "
-        "not named there, so the 0.30.0 minimum is not proved for them",
+        note="the v0.30.0 interface document already names `dedupe_key`, `dedupe_match`, "
+        "`plan_sha256`, `reused`, `existing_key`, `dedupe_key_required` and the Plan and Result objects",
     ),
     Fact(
         "T-18",
@@ -327,6 +332,7 @@ FACTS: tuple[Fact, ...] = (
         "exit; a write failure is only a warning (V-7)",
         "Result file",
         tests=(
+            f"{SC}::test_the_result_file_mode_is_the_documented_one",
             f"{FK}::test_result_file_receives_the_same_json_atomically",
             f"{FK}::test_result_file_equals_form_and_error_exit",
             f"{FK}::test_result_file_write_failure_is_a_warning_not_a_failure",
@@ -350,9 +356,10 @@ FACTS: tuple[Fact, ...] = (
     Fact(
         "A-06",
         "agent-spawn",
-        "The `launch --dry-run` plan: `agent_settings.kind`, `reads_third_party`, `would_refuse`, "
-        "`warnings`, `session_plan.warnings`, `session_plan.profile.mcp` and "
-        "`session_plan.profile.fallback`; exit 0, or 20 when refused",
+        "The `launch --dry-run` plan: `agent_settings.kind`, `reads_third_party`, `would_refuse` and "
+        "`warnings` (pinned), and `session_plan` as claude-session's own plan, which agent-spawn's "
+        "schema leaves untyped and ticket-create reads for `session_plan.warnings`, "
+        "`session_plan.profile.mcp` and `session_plan.profile.fallback`; exit 0, or 20 when refused",
         "launch, schemas/cli/launch-dry-run.json",
         pins=("agent-spawn/cli/launch-dry-run.json",),
         tests=(
@@ -362,6 +369,10 @@ FACTS: tuple[Fact, ...] = (
             f"{SE}::test_inherited_mcp_is_the_warning_mcp_inherited_not_a_failure",
             f"{PS}::test_agent_spawn_read_commands_need_exit_zero_and_dry_run_zero_or_twenty",
         ),
+        status="unverified",
+        note="`session_plan.warnings`, `.profile.mcp` and `.profile.fallback` are claude-session's "
+        "dry-run output; missing: a pinned copy of claude-session's cli/exec-dry-run.json and "
+        "kinds.json",
     ),
     Fact(
         "A-07",
@@ -374,8 +385,8 @@ FACTS: tuple[Fact, ...] = (
     Fact(
         "A-08",
         "agent-spawn",
-        "`show AGENT_ID` prints `agent`, `runs[]` (with `first_working_at`) and `resume`; an unknown "
-        "agent is exit 10",
+        "`show AGENT_ID` prints `agent` and `runs[]` (with `run`, `mode`, `outcome` and "
+        "`first_working_at`); an unknown agent is exit 10",
         "show, schemas/cli/show.json",
         pins=("agent-spawn/cli/show.json",),
         tests=(
@@ -387,8 +398,8 @@ FACTS: tuple[Fact, ...] = (
     Fact(
         "A-09",
         "agent-spawn",
-        "`list --label k=v` (repeatable, ANDed) prints `{agents}`, oldest-to-newest by `created` "
-        "descending, without torn-down agents unless `--status` is given",
+        "`list --label k=v` (repeatable, ANDed) prints `{agents}`, ordered by `created` descending "
+        "(newest first, ties by `agent_id`), without torn-down agents unless `--status` is given",
         "list, schemas/cli/list.json",
         pins=("agent-spawn/cli/list.json",),
         tests=(
@@ -422,7 +433,8 @@ FACTS: tuple[Fact, ...] = (
     Fact(
         "A-12",
         "agent-spawn",
-        "The `--actor` and `--decision-id` grammars (and at most 32 decision ids)",
+        "The `--actor` and `--decision-id` grammars (and at most 32 decision ids; ticket-create keeps to "
+        "ticketctl's 16)",
         "Global flags",
         tests=(
             f"{SC}::test_our_actor_and_decision_ids_fit_agent_spawn",
@@ -440,7 +452,9 @@ FACTS: tuple[Fact, ...] = (
             f"{SE}::test_an_interactive_launch_without_a_terminal_exits_2_no_terminal",
             f"{SE}::test_the_interactive_launch_prints_one_result_line_and_writes_the_file",
         ),
-        note="the live run of V-18 remains",
+        status="unverified",
+        note="the tests assert ticket-create's own fake and messages only; missing: a pinned "
+        "copy or constant of agent-spawn's `--placement here` rules, and the live run of V-18",
     ),
     Fact(
         "A-14",
@@ -483,14 +497,21 @@ FACTS: tuple[Fact, ...] = (
             f"{SE}::test_a_launch_phase_run_with_an_outcome_exit_is_not_a_pre_run_error",
             f"{SE}::test_the_launch_flags_equal_the_interface_table",
         ),
+        status="unverified",
+        note="the tests assert ticket-create's own fake and messages only; missing: a pinned "
+        "agent-spawn example of the exit 13 `phase: launch` envelope",
     ),
     Fact(
         "A-18",
         "agent-spawn",
-        "wtctl must be installed even with `--worktree none` (it finds the records of the cwd), "
-        "so a missing wtctl fails the launch (V-8)",
+        "wtctl is needed whenever the launch's cwd is real (not `--cwd session-dir`), also with "
+        "`--worktree none`, because it finds the records of the cwd; a missing one exits 12 "
+        "`tool_missing` (V-8); ticket-create checks it for every launch",
         "Concepts, Launch order (tool resolution)",
-        tests=("test_siblings.py::test_a_missing_agent_spawn_names_the_wtctl_requirement",),
+        tests=(
+            f"{SC}::test_every_launch_needs_wtctl_unless_its_cwd_is_the_session_directory",
+            "test_siblings.py::test_a_missing_agent_spawn_names_the_wtctl_requirement",
+        ),
     ),
     # --- claude-session -----------------------------------------------------------------
     Fact(
@@ -549,8 +570,9 @@ FACTS: tuple[Fact, ...] = (
         "C-05",
         "claude-session",
         "`secret_env` (default none) strips the named variables from every kind; only the kind's "
-        "`env.allow` unlocks one, never a per-call `--env-allow`; `--env-allowlist-only` replaces "
-        "`env.allow` and turns off inheritance (V-6)",
+        "`env.allow` unlocks one, never a per-call `--env-allow`; `--env-allowlist-only` (always "
+        "passed by ticket-create) replaces `env.allow` and turns off inheritance, so no `secret_env` "
+        "variable is passed, even one the kind's `env.allow` names (V-6)",
         "Config (secret_env), Launch flags (--env-allow, --env-allowlist-only)",
         tests=(
             f"{SC}::test_secret_env_is_never_unlocked_by_us",
@@ -583,7 +605,7 @@ FACTS: tuple[Fact, ...] = (
         ),
     ),
     Fact(
-        "C-09",
+        "C-08",
         "claude-session",
         "`--input-file` stages the file at `inputs/<run>/<basename>` (readable, write-denied) and the "
         "SessionStart line lists the input paths (V-19)",
@@ -591,10 +613,13 @@ FACTS: tuple[Fact, ...] = (
         tests=(
             "test_bundled_plugin.py::test_the_template_staged_for_the_session_is_named_as_the_prompt_says",
         ),
-        note="the live check of V-19 remains",
+        status="unverified",
+        note="the test asserts only that ticket-create names the staged template as its prompt says; "
+        "missing: a pinned copy of claude-session's staging and SessionStart line rules, and the "
+        "live check of V-19",
     ),
     Fact(
-        "C-10",
+        "C-09",
         "claude-session",
         "`--env-allowlist-only` takes plain names matching `[A-Za-z_][A-Za-z0-9_]*` (no patterns such "
         "as `LC_*`)",

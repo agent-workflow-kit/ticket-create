@@ -53,6 +53,41 @@ TICKETCTL_ACTOR = r"(human|auto):[A-Za-z0-9._@-]{1,64}"
 # "Human actions": --yes always needs --expect-plan (exit 2 yes_requires_expect_plan), and with
 # create also --dedupe-key (exit 2 dedupe_key_required); --dry-run skips both checks.
 
+# "Human actions": --decision-id values are caller-supplied and advisory; more than 16 of them
+# exit 2 `invalid_argument`.
+TICKETCTL_DECISION_IDS_MAX = 16
+
+# "Human actions": `--override-escalation[=ticketctl]` is human-only (an `auto:` actor exits 2
+# `human_only`).
+TICKETCTL_OVERRIDE_ESCALATION_HUMAN_ONLY = True
+
+# "Exit codes": the reasons (or codes) each exit carries that the Lower tool exits table names.
+TICKETCTL_EXIT_REASONS: dict[int, frozenset[str]] = {
+    1: frozenset({"audit_failed", "hooks_unavailable"}),
+    2: frozenset({
+        "human_only", "yes_requires_expect_plan", "dedupe_key_required", "stdin_conflict",
+        "invalid_combination", "missing_option", "invalid_argument",
+    }),
+    12: frozenset({
+        "auth_required", "bad_credentials", "forbidden", "rejected", "unavailable", "timeout",
+        "outcome_unknown", "rate_limited", "provider_changed", "partial", "lookup_incomplete",
+    }),
+    13: frozenset({"confirmation_required", "escalated"}),
+    20: frozenset({
+        "stale_ticket", "precondition_failed", "no_such_transition", "sprint_closed",
+        "already_exists", "declined", "read_only", "not_ticketctl_comment",
+        "restricted_comment", "human_comment",
+    }),
+    21: frozenset({
+        "ambiguous_site", "ambiguous_field", "ambiguous_transition", "ambiguous_board",
+        "ambiguous_sprint",
+    }),
+}  # fmt: skip
+
+# The exits the Lower tool exits table of docs/interface.md names for ticketctl (a subset of the
+# exits above: 130 is only an interrupt and has no row of its own).
+TICKETCTL_LOWER_TABLE_EXITS = frozenset({0, 1, 2, 10, 11, 12, 13, 20, 21, 22})
+
 # "Config": the default whole-command timeout, in seconds ("timeout: 120s"); it excludes the
 # confirmation prompt and pre hooks.
 TICKETCTL_DEFAULT_DEADLINE_S = 120
@@ -101,6 +136,13 @@ AGENT_SPAWN_RESERVED_LABEL_KEYS = frozenset({"agent", "kind"})
 
 # "Teardown": exit codes (0 removed; 10 no such or already torn down agent).
 AGENT_SPAWN_TEARDOWN_EXITS = frozenset({0, 1, 2, 10, 11, 12, 13, 20, 21})
+
+# "Result file": `--result-file` is written atomically with mode 0600.
+AGENT_SPAWN_RESULT_FILE_MODE = 0o600
+
+# "Launch order" (tool resolution): `wtctl` is needed whenever the records of a cwd are, which is
+# every launch whose cwd is real, also with `--worktree none`; only `--cwd session-dir` avoids it.
+AGENT_SPAWN_WTCTL_NOT_NEEDED_FOR_CWD = "session-dir"
 
 # "Exit codes": the codes of a run's outcome for waiting commands.
 AGENT_SPAWN_OUTCOME_EXITS = frozenset({0, 13, 14, 15, 16, 17, 18})
