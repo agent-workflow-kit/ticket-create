@@ -28,6 +28,7 @@ TC = "test_ticketctl_client.py"
 SE = "test_session.py"
 PS = "test_pinned_schemas.py"
 FK = "test_fakes.py"
+LD = "test_links_design.py"
 
 
 @dataclass(frozen=True)
@@ -279,6 +280,50 @@ FACTS: tuple[Fact, ...] = (
         note="ticketctl has had `sprints resolve open|next` since 0.31.0 for these rules; "
         "ticket-create keeps its own copy, so a change of the rules in `sprint add` must change "
         "these tests",
+    ),
+    Fact(
+        "T-19",
+        "ticketctl",
+        "`link add KEY --type NAME --direction inward|outward --other KEY2` plans and writes one link "
+        "under `--expect-plan` (all three options required, no default direction; `outward` means "
+        "`KEY` is the source of the type's outward phrase); the plan has one `add_link` step and one "
+        "`links` change, or empty `steps` (`unchanged`) when the link exists; the hooks are `pre-link` "
+        "and `post-link`; there is no `link list` (`get --fields links` reads them)",
+        "link add|remove KEY, Plan object, Hooks, schemas/cli/link-add.json, link-remove.json",
+        pins=("ticketctl/cli/link-add.json", "ticketctl/cli/link-remove.json"),
+        tests=(
+            f"{LD}::test_the_pinned_link_schemas_exist_and_are_the_pinned_release",
+            f"{LD}::test_the_two_link_schemas_differ_only_in_name_and_title",
+            f"{LD}::test_the_pinned_plan_names_the_link_actions_steps_and_hooks_the_design_relies_on",
+            f"{LD}::test_a_link_add_plan_and_result_validate_and_a_missing_step_key_does_not",
+        ),
+        note="`link remove` is pinned only to complete the pair: ticket-create never calls it "
+        "(D-38); ticketctl's live check W22 is pending upstream (V-20)",
+    ),
+    Fact(
+        "T-20",
+        "ticketctl",
+        "An unknown or ambiguous link type, or a link of a ticket to itself, is exit 22 `invalid_value` "
+        "with the known names in `details.candidates` and nothing sent; an unreadable link list is "
+        "exit 12 `provider_changed` with nothing sent; a missing ticket, type or link is exit 10",
+        "link add|remove KEY (Naming a link, Unreadable data)",
+        pins=("ticketctl/cli/error.json",),
+        tests=(f"{LD}::test_an_unknown_link_type_is_exit_22_with_the_candidates",),
+        note="the exit table of the link commands is pinned as data in `tests/links_design.py`; the "
+        "mapping tests arrive with the code change (stage 7)",
+    ),
+    Fact(
+        "T-21",
+        "ticketctl",
+        "Minimum for the link step 0.37.0: the first release with `link add|remove` and the hook "
+        "family `pre-link` and `post-link`; the table minimum 0.30.0 stays for every draft without links",
+        "CHANGELOG 0.37.0, docs/interface.md `link add|remove KEY`",
+        tests=(
+            f"{LD}::test_the_dependency_text_gates_the_link_minimum_by_use_and_names_the_pending_live_check",
+        ),
+        note="the version is the issue comment's (ticketctl PR 99); the CHANGELOG itself is not "
+        "copied here, so only ticket-create's own text is pinned",
+        status="pinned",
     ),
     # --- agent-spawn --------------------------------------------------------------------
     Fact(

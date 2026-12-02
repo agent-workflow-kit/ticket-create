@@ -564,7 +564,7 @@
           "links"
         ]
       },
-      "maxItems": 10,
+      "maxItems": 11,
       "uniqueItems": true,
       "description": "What the human changed: the closed list of names."
     },

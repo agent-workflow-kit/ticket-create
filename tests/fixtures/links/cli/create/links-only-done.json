@@ -1,0 +1,54 @@
+{
+  "draft": {
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "status": "created",
+    "origin": "interactive",
+    "site": "main",
+    "project": "DEMO",
+    "type": "Task",
+    "created_key": "DEMO-4",
+    "created_url": "https://tracker.example.test/browse/DEMO-4",
+    "attempts": [
+      {
+        "n": 1,
+        "generation": 0,
+        "key": "ticket-create:0123456789abcdef0123456789abcdef",
+        "site": "main",
+        "project": "DEMO",
+        "plan_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "body_sha256": "7b1d654faf6262fada4995ccd68f3a11b8ec3e39f7ad16770e5371c1997f35fa",
+        "started_at": "2026-01-02T03:04:05.123456Z",
+        "outcome": "created",
+        "attempt_id": "AAAAAAAAAAAAAAAAAAAAAA",
+        "ticketctl_attempt_id": "0123456789abcdef",
+        "ticket_key": "DEMO-4"
+      }
+    ]
+  },
+  "ticket": {
+    "key": "DEMO-4",
+    "url": "https://tracker.example.test/browse/DEMO-4",
+    "reused": false
+  },
+  "sprint_step": "none",
+  "link_step": "done",
+  "links": [
+    {
+      "type": "Blocks",
+      "direction": "outward",
+      "other": "DEMO-1",
+      "step": "done"
+    },
+    {
+      "type": "Relates",
+      "direction": "inward",
+      "other": "DEMO-2",
+      "step": "done"
+    }
+  ],
+  "sprint": null,
+  "attempt": null,
+  "dry_run": false,
+  "plan": null,
+  "warnings": []
+}

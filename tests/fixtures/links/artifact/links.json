@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "draft_id": "0123456789abcdef0123456789abcdef",
+  "run_token": "abababababababababababababababab",
+  "type": "Task",
+  "title": "A title",
+  "body_md": "A body",
+  "labels": [],
+  "fields": {},
+  "notes": "",
+  "links": [
+    {
+      "type": "Blocks",
+      "direction": "outward",
+      "other": "DEMO-1"
+    },
+    {
+      "type": "Relates",
+      "direction": "inward",
+      "other": "DEMO-2"
+    }
+  ]
+}

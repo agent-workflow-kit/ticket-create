@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from tests import links_design
 from ticket_create import drafts, transitions
 from ticket_create.drafts import (
     ArtifactRef,
@@ -208,6 +209,8 @@ def parse_table(text: str = INTERFACE) -> dict[str, DocRow]:
         src, event, dst, notes = cells
         assert event, line
         tid = match.group(1)
+        if tid in links_design.PENDING_TRANSITIONS:  # designed (D-38), not implemented yet
+            continue
         attempts, outcomes = _doc_attempts(notes, dst, tid)
         rows[tid] = DocRow(
             tid,

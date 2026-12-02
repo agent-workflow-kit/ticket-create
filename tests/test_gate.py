@@ -25,6 +25,7 @@ from ticket_create.errors import CliError
 from ticket_create.lease import LeaseLost
 from ticket_create.state import Store, open_store
 
+from . import links_design
 from .support import Scenario, load_sample
 from .test_lease import HOLDER_A, FakeClock, FakeProcesses
 from .test_transitions import D0, D1, TOK_OTHER, build
@@ -183,9 +184,11 @@ _LIVE_CELL_PHRASES: dict[tuple[str, str], str] = {
 
 def test_the_code_agrees_with_the_interface_table() -> None:
     rows = _doc_rows()
-    assert set(rows) == set(STATUSES)
+    assert set(rows) - links_design.PENDING_STATUSES == set(STATUSES)
     exit_of = {"refused": "20", "usage": "2"}
     for status, cells in rows.items():
+        if status in links_design.PENDING_STATUSES:  # designed (D-38), not implemented yet
+            continue
         assert len(cells) == 5
         resolved: list[str] = []
         for cell in cells:

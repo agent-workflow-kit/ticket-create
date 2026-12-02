@@ -25,6 +25,7 @@ from ticket_create.drafts import (
 )
 from ticket_create.state import StateError, Store, open_store
 
+from . import links_design
 from .test_drafts import (
     D0,
     D1,
@@ -283,14 +284,20 @@ def test_the_grammars_copied_into_drafts_equal_the_schema() -> None:
     assert drafts.WARNING_VALUE_MAX == 1400
     assert drafts.FIELDS_MAX == DEFS["fields"]["maxProperties"]
     assert drafts.PROJECT_MAX == DEFS["project"]["maxLength"]
-    assert set(drafts.OVERRIDE_NAMES) == set(DEFS["overrides"]["items"]["enum"])
-    assert drafts.OVERRIDES_MAX == DEFS["overrides"]["maxItems"]
+    assert set(drafts.OVERRIDE_NAMES) | links_design.PENDING_OVERRIDES == set(
+        DEFS["overrides"]["items"]["enum"]
+    )
+    assert (
+        drafts.OVERRIDES_MAX + len(links_design.PENDING_OVERRIDES) == DEFS["overrides"]["maxItems"]
+    )
     assert set(drafts.SESSION_OUTCOMES) == set(DEFS["session_outcome"]["enum"])
     assert set(drafts.WARNING_CODES) <= set(DEFS["warning_code"]["anyOf"][0]["enum"])
     assert set(drafts.FAILURE_CODES) == set(DEFS["failure_code"]["enum"])
-    assert set(drafts.FAILURE_DETAILS) == set(DEFS["failure_detail"]["enum"])
+    assert set(drafts.FAILURE_DETAILS) | links_design.PENDING_FAILURE_DETAILS == set(
+        DEFS["failure_detail"]["enum"]
+    )
     assert set(drafts.SPRINT_STEPS) == set(DEFS["sprint_step"]["enum"])
-    assert set(drafts.STATUSES) == set(DEFS["status"]["enum"])
+    assert set(drafts.STATUSES) | links_design.PENDING_STATUSES == set(DEFS["status"]["enum"])
 
 
 def _field_value_max() -> int:
@@ -503,7 +510,11 @@ def test_every_accepted_boundary_value_yields_a_draft_that_validates(store: Stor
             "agent_id": "ag-a2z7a2z7",
             "created_url": "https://" + "u" * 2040,
             "ticket_labels": tuple("a" * 64 for _ in range(20)),
-            "overrides": tuple(DEFS["overrides"]["items"]["enum"]),
+            "overrides": tuple(
+                n
+                for n in DEFS["overrides"]["items"]["enum"]
+                if n not in links_design.PENDING_OVERRIDES
+            ),
             "created_key": "P" + "A" * 150 + "-" + "9" * 5,
             "parent": "P" * 32 + "-" + "9" * 12,
             "fields": {
