@@ -638,6 +638,25 @@ def test_our_repo_grammar_fits_memoctls() -> None:
         assert re.fullmatch(grammars.REPO, ok) and re.fullmatch(facts.MEMOCTL_REPO, ok)
 
 
+def test_our_repo_limit_is_memoctls_and_fits_the_agent_spawn_label_value() -> None:
+    # memoctl refuses a repo id over 255 characters; agent-spawn caps the value of `repo=<id>`
+    # at 256, so the memoctl limit is the tighter one and the one ticket-create enforces.
+    assert grammars.REPO_MAX == drafts.REPO_MAX == facts.MEMOCTL_REPO_MAX == 255
+    assert facts.MEMOCTL_REPO_MAX <= facts.AGENT_SPAWN_LABEL_VALUE_MAX == 256
+    at_limit = "h/" + "a" * (facts.MEMOCTL_REPO_MAX - 2)
+    for repo, accepted in ((at_limit, True), (at_limit + "a", False)):
+        assert bool(re.fullmatch(facts.MEMOCTL_REPO, repo)) is True  # the pattern has no length
+        assert (len(repo) <= facts.MEMOCTL_REPO_MAX) is accepted
+        try:
+            argv = session.build_argv(make_launch(repo=repo), result_file=Path("/r/f.json"))
+        except ValueError:
+            assert not accepted
+        else:
+            assert accepted
+            (label,) = [v for v in _label_values(argv) if v.startswith("repo=")]
+            assert len(label.partition("=")[2]) <= facts.AGENT_SPAWN_LABEL_VALUE_MAX
+
+
 def test_ticket_create_never_runs_memoctl() -> None:
     for path in sorted(SRC.glob("*.py")):
         assert "memoctl" not in path.read_text(encoding="utf-8"), path.name

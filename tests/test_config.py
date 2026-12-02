@@ -860,3 +860,23 @@ def test_timeout_one_thirty_is_a_string_and_fails_the_grammar(cfg: Cfg) -> None:
 def test_scrub_refuses_a_bare_string(names: object) -> None:
     with pytest.raises(TypeError):
         scrub_credential_env({"A": "1"}, names)  # type: ignore[arg-type]
+
+
+# --- the repo id length limit (issue #106) ---------------------------------------------------
+
+REPO_255 = "h.example/" + "a" * 245
+REPO_256 = REPO_255 + "a"
+
+
+def test_a_repos_key_of_255_characters_is_accepted_and_256_is_refused(cfg: Cfg) -> None:
+    assert cfg.load(f"repos:\n  {REPO_255}:\n    model: x\n", repo=REPO_255).model == "x"
+    e = _fails(cfg, f"repos:\n  {REPO_256}:\n    model: x\n")
+    assert e.config_key == "repos"
+    assert "255" in str(e) and "aaaa" not in str(e) and "aaaa" not in e.config_key
+
+
+def test_a_project_repo_of_255_characters_is_accepted_and_256_is_refused(cfg: Cfg) -> None:
+    c = cfg.load(f"projects:\n  s/K:\n    repo: {REPO_255}\n")
+    assert c.projects["s/K"].repo == REPO_255
+    e = _fails(cfg, f"projects:\n  s/K:\n    repo: {REPO_256}\n", "projects.s/K.repo")
+    assert "255" in str(e) and "aaaa" not in str(e)

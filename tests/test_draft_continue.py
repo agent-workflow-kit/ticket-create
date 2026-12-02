@@ -1134,3 +1134,19 @@ def test_a_resume_with_an_unusable_result_reads_a_newer_run_from_show(
     assert switched  # the lookup after the resume ran, so the new run was what it read
     assert len(resumes(h)) == 1
     assert_clean(h)
+
+
+# --- the repo id length limit (issue #106) ---------------------------------------------------
+
+
+def test_a_stored_over_long_repo_id_is_refused_and_never_reaches_agent_spawn(h: Harness) -> None:
+    store(h, "failed", failure=Failure("artifact_invalid", "done", "schema"))
+    long_id = "h.example/" + "a" * 246
+    with h.store() as st:  # a row written before the limit existed
+        st.conn.execute("UPDATE drafts SET repo = ? WHERE draft_id = ?", (long_id, DRAFT))
+    no_agent(h)
+    r = cont(h)
+    assert (r.code, r.error["reason"]) == (2, "invalid_argument")
+    assert "255" in r.error["message"] and "aaaa" not in r.out + r.err
+    assert h.launches() == [] and resumes(h) == []
+    assert all(long_id not in json.dumps(c) for c in h.sc.calls())

@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
 
+from .grammars import REPO_MAX
 from .state import StateError
 
 DRAFT_ID_RE: Final = r"[0-9a-f]{32}"
@@ -782,7 +783,7 @@ def insert_draft(
 
 _TEXT_GRAMMARS: Final = {
     "site": (SITE_RE, None),
-    "repo": (REPO_RE, None),
+    "repo": (REPO_RE, REPO_MAX),
     "type": (TYPE_NAME_RE, None),
     "assignee": (ASSIGNEE_RE, None),
     "agent_id": (AGENT_ID_RE, None),

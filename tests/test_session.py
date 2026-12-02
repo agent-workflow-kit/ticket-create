@@ -1393,3 +1393,17 @@ def test_show_last_run_carries_the_mode_and_number_and_refuses_a_run_that_is_not
     with pytest.raises(LaunchError) as info:
         session.show_last_run(spawn_for(sc), AGENT, after_run=1)
     assert not info.value.no_run  # a run that may exist: never read as this call's result
+
+
+# --- the repo id length limit (issue #106) ---------------------------------------------------
+
+
+def test_build_argv_refuses_a_repo_id_over_255_characters() -> None:
+    from tests.test_sibling_contracts import make_launch
+
+    ok = "h/" + "a" * 253
+    argv = session.build_argv(make_launch(repo=ok), result_file=Path("/r/f.json"))
+    assert f"repo={ok}" in argv
+    with pytest.raises(ValueError) as e:
+        session.build_argv(make_launch(repo=ok + "a"), result_file=Path("/r/f.json"))
+    assert "255" in str(e.value) and "aaaa" not in str(e.value)

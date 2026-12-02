@@ -250,3 +250,27 @@ def test_project_length_limit_is_128() -> None:
     assert grammars.project("A" * 128) == "A" * 128
     with pytest.raises(argparse.ArgumentTypeError):
         grammars.project("A" * 129)
+
+
+# --- the repo id length limit (issue #106) ---------------------------------------------------
+
+
+def _repo_of_length(n: int) -> str:
+    return "h/" + "a" * (n - 2)
+
+
+def test_repo_length_limit_is_255_at_the_flag_and_in_the_schema() -> None:
+    assert grammars.REPO_MAX == 255 == DEFS["repo_id"]["maxLength"]
+    assert grammars.repo(_repo_of_length(255)) == _repo_of_length(255)
+    with pytest.raises(argparse.ArgumentTypeError):
+        grammars.repo(_repo_of_length(256))
+
+
+def test_the_over_long_repo_message_names_the_limit_and_never_echoes_the_value() -> None:
+    hostile = "h/" + "\x1b[31mevil" * 100
+    for value in (_repo_of_length(256), hostile, "H/" + "a" * 1000):
+        with pytest.raises(argparse.ArgumentTypeError) as e:
+            grammars.repo(value)
+        assert "255" in str(e.value)
+        assert "evil" not in str(e.value) and "\x1b" not in str(e.value)
+        assert "aaaa" not in str(e.value)

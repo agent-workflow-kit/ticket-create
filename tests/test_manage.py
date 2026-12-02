@@ -646,3 +646,49 @@ def test_commands_resolve_make_spawn_through_the_module_at_call_time(
         before = len(seen)
         world.run(*argv)
         assert len(seen) == before + 1, argv
+
+
+# --- a stored repo id over the 255 character limit (issue #106) -------------------------------
+
+LEGACY_REPO = "h.example/" + "a" * 246
+
+
+def _legacy(world: World, n: int, status: str = "ready", **kw: str) -> str:
+    d = world.draft(n, status, **kw)  # type: ignore[arg-type]
+    world.store.conn.execute("UPDATE drafts SET repo = ? WHERE draft_id = ?", (LEGACY_REPO, d))
+    return d
+
+
+def test_show_reads_a_legacy_repo_id_over_255_back_as_stored(world: World) -> None:
+    d = _legacy(world, 1)
+    code, text, _ = world.run("show", d)
+    assert code == 0 and f"repo: {LEGACY_REPO}" in text
+    code, out, _ = world.run("show", d, "--json")
+    assert code == 0 and json.loads(out)["draft"]["repo"] == LEGACY_REPO
+    code, text, _ = world.run("show", d, "--field", "repo")
+    assert (code, text.strip()) == (0, LEGACY_REPO)
+
+
+def test_list_reads_a_legacy_repo_id_row_without_failing(world: World) -> None:
+    world.listing([])
+    d = _legacy(world, 1)
+    code, text, _ = world.run("list")
+    assert code == 0 and d[:8] in text
+
+
+def test_discard_removes_a_draft_with_a_legacy_repo_id_over_255(world: World) -> None:
+    d = _legacy(world, 1, "failed")
+    world.listing([])
+    code, doc, _ = world.run("discard", d, "--yes", schema="cli/discard.json")
+    assert code == 0 and doc["results"][0]["result"] == "discarded"
+    assert world.ids() == []
+
+
+def test_prune_removes_a_draft_with_a_legacy_repo_id_over_255(world: World) -> None:
+    from tests.test_manage_goldens import old
+
+    _legacy(world, 1, "failed", updated=old())
+    world.listing([])
+    code, _, _ = world.run("prune")
+    assert code == 0
+    assert world.ids() == []

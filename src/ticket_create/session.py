@@ -286,8 +286,8 @@ def build_argv(
     if launch.input_file is not None:
         argv += ["--input-file", _abs_path(launch.input_file, "input_file")]
     if launch.repo is not None:
-        if not re.fullmatch(grammars.REPO, launch.repo):
-            raise ValueError("the repo is not a repo id")
+        if not grammars.is_repo_id(launch.repo):
+            raise ValueError(f"the repo is not a repo id of at most {grammars.REPO_MAX} characters")
         argv += ["--repo", launch.repo]
     argv += ["--worktree", "none"]
     cwd = _cwd_value(launch, headless)

@@ -26,6 +26,7 @@ from typing import Any
 
 import yaml
 
+from .grammars import REPO_MAX
 from .slot import valid_type_name
 
 MAX_CONFIG_BYTES = 1024 * 1024
@@ -329,7 +330,7 @@ _REPO_ID = (
     r"(?:/(?![.][.]?(?:/|$))[A-Za-z0-9._-]+)+"
 )
 _PROJECT_KEY = _SITE + r"/[A-Z][A-Z0-9_]*"
-_repo_id = _str(1, 4096, _REPO_ID, nullable=True)
+_repo_id = _str(1, REPO_MAX, _REPO_ID, nullable=True)
 
 
 def _projects(value: Any, key: str) -> dict[str, Project]:
@@ -673,6 +674,8 @@ def _validate_repos(raw: Any) -> dict[str, dict[str, Any]]:
         raise _fail("repos", "must be a mapping keyed by repo id")
     out: dict[str, dict[str, Any]] = {}
     for repo_id, entry in raw.items():
+        if isinstance(repo_id, str) and len(repo_id) > REPO_MAX:  # never echo the long key
+            raise _fail("repos", f"a repo id is at most {REPO_MAX} characters")
         base = f"repos.{repo_id}"
         if not isinstance(repo_id, str) or not re.fullmatch(_REPO_ID, repo_id):
             raise _fail(base, "must be a repo id such as host/path")

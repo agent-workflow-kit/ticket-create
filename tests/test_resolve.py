@@ -892,3 +892,29 @@ def test_a_template_the_user_cannot_read_is_a_problem(tmp_path: Path) -> None:
         assert resolve.inspect_template("default", path).problem == "unreadable"
     finally:
         path.chmod(stat.S_IRUSR | stat.S_IWUSR)
+
+
+# --- the repo id length limit (issue #106) ---------------------------------------------------
+
+
+def test_an_explicit_repo_of_255_characters_is_accepted_and_256_is_refused(tmp_path: Path) -> None:
+    ok = "h/" + "a" * 253
+    got = resolve.resolve_repo(
+        make_config(tmp_path), {"PATH": ""}, cwd=tmp_path, repo=ok, site="s", project="P"
+    )
+    assert got == ok
+    with pytest.raises(CliError) as exc:
+        resolve.resolve_repo(
+            make_config(tmp_path), {"PATH": ""}, cwd=tmp_path, repo=ok + "a", site="s", project="P"
+        )
+    assert (exc.value.code, exc.value.reason, exc.value.exit_code) == (
+        "usage",
+        "invalid_argument",
+        2,
+    )
+    assert "255" in exc.value.message and "aaaa" not in exc.value.message
+
+
+def test_an_origin_that_gives_an_over_long_id_means_no_repo() -> None:
+    assert resolve.repo_id_from_remote("https://h.example/" + "a" * 246) is None  # 256 characters
+    assert resolve.repo_id_from_remote("https://h.example/" + "a" * 245) == "h.example/" + "a" * 245
