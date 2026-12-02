@@ -1,4 +1,5 @@
-"""Hook execution: ``pre-draft``, ``post-draft`` and ``post-create`` (interface: Hooks; D-12, D-27).
+"""Hook execution: ``pre-draft``, ``pre-create``, ``post-draft`` and ``post-create`` (interface:
+Hooks; D-12, D-27, D-39).
 
 Public API:
 
@@ -11,9 +12,9 @@ Public API:
     MAX_OUTPUT, MAX_REASON                                     the bounds on hook output
 
 ``HookRunner`` is the seam of every command that fires a hook: ``draft`` (``pre-draft`` and
-``post-draft``, issue #28) and ``create`` (``post-create``: ``CreateCall.finish`` calls
-``runner.post("post-create", draft_id, fields)`` exactly once). ``create`` has no ``pre-`` hook of
-its own (D-12).
+``post-draft``, issue #28) and ``create`` (``pre-create``: ``create._pre_create_step`` runs it once
+after the human's yes and before the write, D-39; ``post-create``: ``CreateCall.finish`` calls
+``runner.post("post-create", draft_id, fields)`` exactly once).
 
 Rules, all enforced here and nowhere else:
 
@@ -73,6 +74,11 @@ _FIELDS: Mapping[str, tuple[str, ...]] = {
     "pre-draft": (
         "origin", "site", "project", "type", "mode", "skill", "has_seed", "seed_bytes", "continue",
     ),
+    "pre-create": (
+        "origin", "site", "project", "type", "generation", "again", "attempt_count",
+        "prior_outcomes", "plan_sha256", "dedupe_key", "overrides", "warnings",
+        "sprint_requested", "actor", "event_id",
+    ),
     "post-draft": (
         "origin", "status", "failure", "outcome", "site", "project", "type", "sizes",
         "artifact_sha256", "event_id",
@@ -104,9 +110,10 @@ def build_payload(
 ) -> dict[str, Any]:
     """The payload of ``hook``: the closed ``fields`` of its table, with the common keys.
 
-    ``post-`` payloads carry an ``event_id`` (a fresh one unless ``event_id`` is given, for a
-    golden file). Raises ``ValueError`` for an unknown hook and for a field set that differs from
-    the table, so title, body, notes, a token or any other key cannot be added by a caller.
+    ``post-`` payloads and ``pre-create`` carry an ``event_id`` (a fresh one unless ``event_id``
+    is given, for a golden file). Raises ``ValueError`` for an unknown hook and for a field set
+    that differs from the table, so title, body, notes, a token or any other key cannot be added
+    by a caller.
     """
     order = _FIELDS.get(hook)
     if order is None:
@@ -187,6 +194,7 @@ class HookRunner:
     ) -> None:
         self._lists: Mapping[str, tuple[Hook, ...]] = {
             "pre-draft": configured.pre_draft,
+            "pre-create": configured.pre_create,
             "post-draft": configured.post_draft,
             "post-create": configured.post_create,
         }
@@ -232,6 +240,10 @@ class HookRunner:
             self._log(name, object_id, async_run, result, vetoed=False)
 
     # --- running -----------------------------------------------------------------------------
+
+    def configured(self, name: str) -> bool:
+        """Whether any hook is configured under ``name``."""
+        return bool(self._lists[name])
 
     def pre(self, name: str, object_id: str, fields: Mapping[str, Any]) -> tuple[str, ...]:
         """Run the ``pre-`` hooks of ``name`` in order; return the decision ids they printed.

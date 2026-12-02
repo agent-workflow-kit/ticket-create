@@ -765,7 +765,12 @@ def test_every_golden_file_validates_against_its_schema() -> None:
 
 def test_every_hook_golden_is_public_and_carries_no_model_text() -> None:
     files = [p for p in golden.golden_files() if p.relative_to(golden.GOLDEN).parts[0] == "hooks"]
-    assert {p.parent.name for p in files} == {"pre-draft", "pre-create", "post-draft", "post-create"}
+    assert {p.parent.name for p in files} == {
+        "pre-draft",
+        "pre-create",
+        "post-draft",
+        "post-create",
+    }
     for path in files:
         doc = json.loads(path.read_text(encoding="utf-8"))
         assert doc["reads_third_party"] is False

@@ -118,7 +118,8 @@ def test_the_payload_validates_against_its_schema_and_carries_an_event_id() -> N
 
 
 @pytest.mark.parametrize(
-    "extra", ["title", "body", "notes", "fields", "labels", "parent", "assignee", "run_token", "repo"]
+    "extra",
+    ["title", "body", "notes", "fields", "labels", "parent", "assignee", "run_token", "repo"],
 )
 def test_the_payload_refuses_ticket_text_and_any_key_outside_its_table(extra: str) -> None:
     with pytest.raises(ValueError):
@@ -159,7 +160,9 @@ def hook(out: Path, *opts: str, timeout: float = 30) -> Hook:
     return Hook(cmd=probe_cmd(out, *opts), timeout_s=timeout)
 
 
-def test_the_hook_gets_the_payload_and_the_three_variables(out: Path, writer: log.LogWriter) -> None:
+def test_the_hook_gets_the_payload_and_the_three_variables(
+    out: Path, writer: log.LogWriter
+) -> None:
     with runner(writer, hook(out)) as r:
         assert r.pre("pre-create", DRAFT, FIELDS) == ()
     [rec] = runs(out)
@@ -212,7 +215,9 @@ def test_the_decision_ids_of_stdout_are_returned_as_for_pre_draft(
 
 
 def test_the_reason_is_sanitized_and_bounded(out: Path, writer: log.LogWriter) -> None:
-    with runner(writer, hook(out, "exit=1", "stderr=\\x1b[31mred\\x1b]0;t\\x07 " + "A" * 9000)) as r:
+    with runner(
+        writer, hook(out, "exit=1", "stderr=\\x1b[31mred\\x1b]0;t\\x07 " + "A" * 9000)
+    ) as r:
         with pytest.raises(CliError) as caught:
             r.pre("pre-create", DRAFT, FIELDS)
     reason = caught.value.details["hook_stderr"]
@@ -302,7 +307,9 @@ def test_the_hook_runs_once_after_the_yes_and_before_any_audit_record(
 def test_the_payload_is_draft_state_only(tmp_path: Path, out: Path, human: None) -> None:
     e = make_env(tmp_path, probe_cmd(out))
     answer_ok(e)
-    code, _, err = go(e, "--json", "--type", "Bug", "--assign", "me", "--ticket-label", "secret-label")
+    code, _, err = go(
+        e, "--json", "--type", "Bug", "--assign", "me", "--ticket-label", "secret-label"
+    )
     assert code == 0, err
     [rec] = runs(out)
     text = rec["stdin"]
@@ -320,13 +327,16 @@ def test_the_payload_is_draft_state_only(tmp_path: Path, out: Path, human: None)
 
 
 def test_the_payload_carries_the_earlier_attempts_and_the_plan_hash_the_human_approved(
-    tmp_path: Path, out: Path, human: None
+    tmp_path: Path, out: Path, human: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     e = Env(tmp_path, extra_config={"hooks": {"pre-create": [{"cmd": probe_cmd(out)}]}})
     seed_attempts(e, "ready", [(0, "failed"), (0, "unknown")])
     e.plan(times=None)
     answer_ok(e)
     open_sprint(e)
+    add_plan(e)
+    add_ok(e)
+    answers(monkeypatch, "y")  # the sprint step's own question
     code, _, err = go(e, "--json", "--sprint", "open")
     assert code == 0, err
     [rec] = runs(out)
@@ -337,9 +347,7 @@ def test_the_payload_carries_the_earlier_attempts_and_the_plan_hash_the_human_ap
     assert payload["plan_sha256"] in " ".join(writes(e)[0])  # the hash the write was approved for
 
 
-def test_again_says_so_and_names_the_new_generation(
-    tmp_path: Path, out: Path, human: None
-) -> None:
+def test_again_says_so_and_names_the_new_generation(tmp_path: Path, out: Path, human: None) -> None:
     e = Env(tmp_path, extra_config={"hooks": {"pre-create": [{"cmd": probe_cmd(out)}]}})
     e.seed(status="created", created_key="PROJ-1", created_url="https://x.example/PROJ-1")
     e.plan(plan_doc(key=f"{KEY0}:1"), times=None)
@@ -384,7 +392,9 @@ def test_a_veto_exits_11_and_writes_nothing(
     assert_clean(e)
 
 
-def test_a_timeout_vetoes_and_the_hook_group_is_gone(tmp_path: Path, out: Path, human: None) -> None:
+def test_a_timeout_vetoes_and_the_hook_group_is_gone(
+    tmp_path: Path, out: Path, human: None
+) -> None:
     e = make_env(tmp_path, probe_cmd(out, "sleep=30"))
     e.config_path.write_text(
         json.dumps(
@@ -448,14 +458,17 @@ def test_no_hook_configured_changes_nothing(tmp_path: Path, human: None) -> None
 # --- where it does not run -----------------------------------------------------------------
 
 
-def test_a_dry_run_runs_no_hook(tmp_path: Path, out: Path, pty_tty: Tty, monkeypatch: Any) -> None:
+def test_a_dry_run_runs_no_hook(tmp_path: Path, out: Path) -> None:
     e = make_env(tmp_path, probe_cmd(out, "exit=1"))
     code, _, _ = e.run("--dry-run")
     assert code == 0 and runs(out) == []
 
 
 def test_a_declined_screen_runs_no_hook(
-    tmp_path: Path, out: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    out: Path,
+    pty_tty: Tty,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     e = make_env(tmp_path, probe_cmd(out, "exit=1"))
     monkeypatch.setattr("ticket_create.create.open_tty", lambda: pty_tty)
@@ -471,7 +484,10 @@ def test_a_declined_screen_runs_no_hook(
 
 
 def test_accept_runs_no_hook(
-    tmp_path: Path, out: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    out: Path,
+    pty_tty: Tty,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     e = Env(tmp_path, extra_config={"hooks": {"pre-create": [{"cmd": probe_cmd(out, "exit=1")}]}})
     seed_attempts(e, "ready", [])
@@ -485,14 +501,15 @@ def test_accept_runs_no_hook(
 
 
 def test_a_sprint_only_run_runs_no_hook(
-    tmp_path: Path, out: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    out: Path,
+    pty_tty: Tty,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from .test_create_sprint import KEY, URL
 
     e = Env(tmp_path, extra_config={"hooks": {"pre-create": [{"cmd": probe_cmd(out, "exit=1")}]}})
-    e.seed(
-        status="created", created_key=KEY, created_url=URL, sprint=drafts.Sprint()
-    )
+    e.seed(status="created", created_key=KEY, created_url=URL, sprint=drafts.Sprint())
     e.plan(times=None)
     monkeypatch.setattr("ticket_create.create.open_tty", lambda: pty_tty)
     open_sprint(e)

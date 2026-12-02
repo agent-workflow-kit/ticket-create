@@ -192,7 +192,11 @@ class _Reply:
 
 
 _OWN_HOOKS = frozenset({"pre-draft", "post-draft", "post-create"})
-"""``details.hook`` of the CLI error schema: ticket-create's own hook names only."""
+"""``details.hook`` of the CLI error schema: ticket-create's own hook names, but not ``pre-create``.
+
+ticketctl has a hook of that name too; a ticketctl veto or escalation never names it as ours
+(``details.hook`` ``pre-create`` means ticket-create's own hook ran, D-39).
+"""
 
 
 def _clean(text: object, limit: int) -> str:
