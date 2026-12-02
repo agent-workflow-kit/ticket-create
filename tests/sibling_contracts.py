@@ -338,6 +338,8 @@ FACTS: tuple[Fact, ...] = (
             f"{FK}::test_result_file_write_failure_is_a_warning_not_a_failure",
             f"{SE}::test_a_result_file_that_cannot_be_written_is_only_a_warning_and_show_is_used",
         ),
+        note="the mode is a documented constant checked against ticket-create's own fake; "
+        "agent-spawn's behavior is not run",
     ),
     Fact(
         "A-05",
@@ -512,6 +514,11 @@ FACTS: tuple[Fact, ...] = (
             f"{SC}::test_every_launch_needs_wtctl_unless_its_cwd_is_the_session_directory",
             "test_siblings.py::test_a_missing_agent_spawn_names_the_wtctl_requirement",
         ),
+        status="unverified",
+        note="the cited tests assert a constant against itself and our own message; the agent-spawn "
+        "rule (wtctl needed when `--worktree` is not `none`, and otherwise whenever the cwd-records "
+        "lookup needs it) is not copied from a pinned excerpt; ticket-create checks wtctl on every "
+        "launch, which is stricter",
     ),
     # --- claude-session -----------------------------------------------------------------
     Fact(
