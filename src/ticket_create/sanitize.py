@@ -46,7 +46,6 @@ _ASSIGNED_AFTER_15_0 = (
 )
 
 # Printable ASCII never needs a lookup; every other run goes through the table.
-# (Patterns stay strings: the process-start guard test refuses any ``.compile`` attribute.)
 _NON_PRINTABLE_ASCII_RUN = r"[^\x20-\x7e\n]+"
 # A cut never leaves the start of a ``<U+XXXX>`` marker or of the cut marker at the end.
 _PARTIAL_MARKER = r"<(?:U(?:\+[0-9A-F]{0,6})?|\.{1,3})?$"
