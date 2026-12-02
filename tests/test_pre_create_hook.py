@@ -768,6 +768,17 @@ def test_a_cut_reason_refuses_y(pty: Pty, tmp_path: Path, out: Path) -> None:
     assert writes(e) == [] and audit_records(e) == []
 
 
+def test_a_short_reason_containing_the_cut_marker_refuses_y(
+    pty: Pty, tmp_path: Path, out: Path
+) -> None:
+    e = pty_env(tmp_path, out, "exit=13", "stderr=short reason <...> here")
+    s = start(pty, e)
+    say_yes_to_the_plan(s)
+    s.line("y")
+    assert s.wait_exit() == 13
+    assert writes(e) == [] and audit_records(e) == [] and len(runs(out)) == 1
+
+
 def test_a_reason_cut_for_length_refuses_y_though_the_screen_is_not_cut(
     pty: Pty, tmp_path: Path, out: Path
 ) -> None:
