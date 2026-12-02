@@ -10,6 +10,7 @@ import errno
 import os
 import signal
 import sys
+import termios
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -249,6 +250,70 @@ def test_ctrl_c_while_draining_extra_input_closes_the_line_and_exits_130(
             prompt(tty, "Create? [y/N] ")
         assert caught.value.code == 130
         assert tty.written[1] == "\n"  # the question, then the closing newline
+    finally:
+        tty.close()
+        os.close(master)
+
+
+class InterruptedWriteTty(Tty):
+    """A terminal whose first write (the question) is cut short by a signal."""
+
+    def __init__(self, fd: int, raised: BaseException) -> None:
+        super().__init__(fd)
+        self._raised = raised
+        self.written: list[str] = []
+
+    def write(self, text: str) -> None:
+        self.written.append(text)
+        if len(self.written) == 1:
+            raise self._raised
+        super().write(text)
+
+
+@pytest.mark.parametrize("raised", [KeyboardInterrupt, SignalExit(130, signal.SIGINT)])
+def test_ctrl_c_while_the_question_is_written_closes_the_line_and_exits_130(
+    raised: BaseException,
+) -> None:
+    master, slave = os.openpty()
+    tty = InterruptedWriteTty(slave, raised)
+    try:
+        with pytest.raises(SignalExit) as caught:
+            prompt(tty, "Create? [y/N] ")
+        assert caught.value.code == 130
+        assert tty.written[1] == "\n"  # the question was cut short; the line is still closed
+    finally:
+        tty.close()
+        os.close(master)
+
+
+class InspectingTty(Tty):
+    """A terminal that records the local flags in force when the question is shown."""
+
+    def __init__(self, fd: int, master: int) -> None:
+        super().__init__(fd)
+        self._master = master
+        self.lflag_at_question: int | None = None
+
+    def write(self, text: str) -> None:
+        super().write(text)
+        if self.lflag_at_question is None:
+            self.lflag_at_question = termios.tcgetattr(self.fd)[3]
+            os.write(self._master, b"y\n")
+
+
+def test_the_prompt_sets_noflsh_while_asking_and_restores_the_flags() -> None:
+    # NOFLSH: the kernel must not drop the driver's output (the closing newline) when a
+    # signal character arrives.
+    master, slave = os.openpty()
+    before = termios.tcgetattr(slave)
+    before[3] &= ~termios.NOFLSH
+    termios.tcsetattr(slave, termios.TCSANOW, before)
+    tty = InspectingTty(slave, master)
+    try:
+        assert prompt(tty, "Create? [y/N] ") is True
+        assert tty.lflag_at_question is not None
+        assert tty.lflag_at_question & termios.NOFLSH
+        assert termios.tcgetattr(slave)[3] == before[3]  # terminal_session put it back
     finally:
         tty.close()
         os.close(master)
