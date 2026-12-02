@@ -81,7 +81,7 @@ This plan implements [interface.md](interface.md) and [design.md](design.md). Ea
 **Goal**: Everything verified live that can be, and the release checklist.
 **Success Criteria**: V-12 to V-15 and V-17 to V-19 are verified against the released ticketctl and memoctl and the design's table is updated; the macOS checklist (V-16) is done; the README's setup steps are tested on a clean machine.
 **Tests**: the `live` suite (a real draft and a real create against a throwaway project the maintainer designates, a wrong skill, a missing artifact, secret stripping, the trust dialog in a session directory, a draft session with a stub MCP server configured at user level, a shell profile exporting a canary variable with a Bash call from the session, and a check that `validate` lists the profile's denies and warns `profile_missing_deny` for a profile without them); the macOS checklist.
-**Status**: Not Started
+**Status**: In progress. Offline part done (#44): README, annotated `config.example.yaml` with its tests, the V-n table with accepted defaults, and the registry entry draft in `docs/registry-entry-draft.md`. Still open: the live runs (#19, #41, #42, #43), the macOS checklist and the clean-machine README run.
 
 ## Version roadmap
 
