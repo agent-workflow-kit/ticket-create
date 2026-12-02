@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import signal
 import threading
 from collections.abc import Iterator
@@ -59,6 +60,11 @@ class Result:
     def error(self) -> dict[str, Any]:
         assert self.doc is not None
         return self.doc["error"]
+
+
+def phrase_search(argv: list[str]) -> bool:
+    """A near-duplicate search (it carries the phrase file), not the epic read."""
+    return any(a.startswith("--text-file=") for a in argv)
 
 
 class Harness:
@@ -183,6 +189,50 @@ class Harness:
             times=times,
         )
 
+    def sprints(self) -> None:
+        for state, sprint in (("active", "Sprint two"), ("future", "Sprint three")):
+            self.sc.add(
+                "ticketctl",
+                match=["sprints", "list", f"--state={state}"],
+                stdout_json={
+                    "site": "main",
+                    "sprints": [
+                        {
+                            "id": 2 if state == "active" else 3,
+                            "name": sprint,
+                            "state": state,
+                            "start": None,
+                            "end": None,
+                            "board": 1,
+                        }
+                    ],
+                },
+                schema="ticketctl/cli/sprints-list.json",
+                times=None,
+            )
+
+    def epics(self) -> None:
+        self.sc.add(
+            "ticketctl",
+            match=["search", "--type=Epic"],
+            stdout_json={
+                "tickets": [
+                    {
+                        "key": "DEMO-5",
+                        "site": "main",
+                        "title": "Onboarding",
+                        "status": {"name": "To Do", "category": "new"},
+                        "type": {"name": "Epic", "subtask": False},
+                    }
+                ],
+                "truncated": False,
+                "next": None,
+                "count": None,
+            },
+            schema="ticketctl/cli/search.json",
+            times=None,
+        )
+
     def parent(self) -> None:
         self.sc.add(
             "ticketctl", match=["get"], stdout_json=GET, schema="ticketctl/cli/get.json", times=None
@@ -265,7 +315,7 @@ def h(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Harness:
 
 def assert_clean(h: Harness) -> None:
     """No work file, no lease row and (unless a test says otherwise) nothing left behind."""
-    assert h.leftovers() == {"prompts": [], "results": [], "tmp": []}
+    assert_clean(h)
     assert h.leases() == 0
 
 
@@ -601,7 +651,7 @@ def test_the_post_draft_duplicate_check_adds_warnings_on_the_final_title(h: Harn
     assert r.doc is not None
     codes = [w["code"] for w in r.doc["warnings"]]
     assert "duplicate_candidates" in codes
-    searches = [c for c in h.argvs("ticketctl") if c[0] == "search"]
+    searches = [c for c in h.argvs("ticketctl") if c[0] == "search" and phrase_search(c)]
     assert len(searches) == 2  # the prefetch and the post-draft check
     assert_clean(h)
 
@@ -613,7 +663,7 @@ def test_no_duplicate_search_when_the_config_turns_it_off(h: Harness) -> None:
     h.teardown()
     r = h.headless(config="duplicates:\n  enabled: false\n")
     assert r.code == 0
-    assert [c for c in h.argvs("ticketctl") if c[0] == "search"] == []
+    assert [c for c in h.argvs("ticketctl") if c[0] == "search" and phrase_search(c)] == []
 
 
 # --- every error before a session exists deletes a new draft ---------------------------------
@@ -953,6 +1003,81 @@ def test_dry_run_writes_the_prompt_deletes_it_and_leaves_no_row_lease_or_launch(
     assert len(h.kind_checks()) == 1
     assert h.log_records() == [] or all(r["event"] != "lease" for r in h.log_records())
     assert_clean(h)
+
+
+def test_dry_run_gives_the_session_the_open_sprints_and_epics(h: Harness) -> None:
+    h.form()
+    h.search()
+    h.sprints()
+    h.epics()
+    r = h.headless("--dry-run")
+    assert r.code == 0 and r.doc is not None
+    h.validate(r.doc)
+    plan = r.doc["plan"]
+    assert plan["prefetch"]["sprints"] == 2 and plan["prefetch"]["epics"] == 1
+    prompt = h.prompts[0]
+    assert re.search(r'<untrusted source="sprints" id="[0-9a-f]{32}">\n2: Sprint two \(active\)', prompt)
+    assert "3: Sprint three (future)" in prompt
+    assert re.search(r'<untrusted source="epics" id="[0-9a-f]{32}">\nDEMO-5: Onboarding \(To Do\)', prompt)
+    assert h.leftovers() == {"prompts": [], "results": [], "tmp": []}
+
+
+def test_dry_run_golden_with_sprints_and_epics(h: Harness) -> None:
+    h.form()
+    h.search()
+    h.sprints()
+    h.epics()
+    r = h.headless("--dry-run")
+    assert r.code == 0 and r.doc is not None
+    golden.assert_golden("cli", "draft", "dry-run-sprints-epics", json.loads(json.dumps(r.doc)))
+
+
+def test_an_unresolvable_board_and_a_failed_epic_search_leave_the_blocks_out(h: Harness) -> None:
+    h.form()
+    h.search()
+    h.sc.add(
+        "ticketctl",
+        match=["sprints", "list"],
+        exit=21,
+        stdout_json=envelope("ambiguous_board", details={"candidates": ["Board 1", "Board 2"]}),
+        schema=ENV_ERR,
+        times=None,
+    )
+    h.sc.add(
+        "ticketctl",
+        match=["search", "--type=Epic"],
+        exit=12,
+        stdout_json=envelope("provider_changed"),
+        schema=ENV_ERR,
+        times=None,
+    )
+    r = h.headless("--dry-run")
+    assert r.code == 0 and r.doc is not None
+    assert r.doc["plan"]["prefetch"]["sprints"] == 0 and r.doc["plan"]["prefetch"]["epics"] == 0
+    assert 'source="sprints"' not in h.prompts[0] and 'source="epics"' not in h.prompts[0]
+    assert r.doc["warnings"] == []
+
+
+def test_the_config_turns_the_sprint_and_epic_reads_off(h: Harness) -> None:
+    h.form()
+    h.search()
+    h.sprints()
+    h.epics()
+    r = h.headless("--dry-run", config="prefetch:\n  sprints: false\n  epics: false\n")
+    assert r.code == 0 and r.doc is not None
+    assert r.doc["plan"]["prefetch"]["sprints"] == 0 and r.doc["plan"]["prefetch"]["epics"] == 0
+    calls = h.argvs("ticketctl")
+    assert [c for c in calls if c[:2] == ["sprints", "list"]] == []
+    assert [c for c in calls if "--type=Epic" in c] == []
+
+
+def test_the_configured_epic_type_is_what_the_epic_read_searches_for(h: Harness) -> None:
+    h.form()
+    h.search()
+    r = h.headless("--dry-run", config="epic_type: Initiative\n")
+    assert r.code == 0
+    assert [c for c in h.argvs("ticketctl") if "--type=Initiative" in c]
+    assert [c for c in h.argvs("ticketctl") if "--type=Epic" in c] == []
 
 
 def test_dry_run_needs_no_terminal_even_for_an_interactive_draft(h: Harness) -> None:
