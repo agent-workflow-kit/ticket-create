@@ -5,9 +5,11 @@
 # Unknown keys are refused.
 # Durations: seconds as a number, or a number with ms, s or m; the retention keys also accept h and d.
 
+# Who you are.
 me:
   name: me                      # your name for human:<user> and the audit; defaults to the OS username
 
+# How ticket-create calls ticketctl.
 ticketctl:
   config: null                  # a ticketctl config file (absolute path) passed as --config
   site: null                    # the default --site; null lets ticketctl select one
@@ -25,47 +27,61 @@ credential_env: []              # variable names removed from the environment of
 plugin_dirs: []                 # extra plugin directories (absolute, owned by you)
 
 # Template files by issue type name, or default for every type (the type is the fixed one: flag or default_type). Absolute paths owned by you.
+# Change it when your organization has a ticket format; the template reaches the draft session as the input file template.md.
 templates: {}
 #  default: /opt/ticket-create/templates/default.md
 #  Bug: /opt/ticket-create/templates/bug.md
 
 # Per-project settings keyed by <site>/<project key>.
+# Change it so that `draft` knows the repo and the issue type of a project without flags; with exactly one entry --project may be left out.
 projects: {}
 #  example-site/EX:
 #    repo: git.example.test/team/service    # the repo id used when --repo is absent
 #    default_type: Task                     # the type used when none is given
 
+# The near-duplicate searches shown during a draft and on the review screen.
 duplicates:
   enabled: true                 # run the near-duplicate searches
   limit: 10                     # hits kept, 1 to 25
 
 editor: null                    # the edit command (split with shlex, never a shell); null means $VISUAL, then $EDITOR, then vi
 
+# How long drafts are kept, counted from their last update; `prune` deletes the older ones.
 retention:
   open: 30d                     # lifetime of drafts that have not produced a ticket (drafting, ready, failed, abandoned)
   done: 90d                     # lifetime of drafts that have a ticket or may have one (created, sprint_failed, unknown)
 
+# Size caps for what the draft session writes.
 limits:
   artifact_bytes: 262144        # size cap for the draft artifact and for a --set @FILE value, 4096 to 1048576
   title_chars: 255              # title length cap, 1 to 255
 
-# Hooks (design guide section 8). pre-draft may veto (exit 11) or escalate (exit 13);
-# the post hooks cannot undo anything and may run async. Default timeout 30 seconds.
+# Hooks (design guide section 8): lists of shell commands, each given one JSON document on stdin. Default: none. Not settable per repo.
+# pre-draft may veto (exit 11) or escalate (exit 13); the post hooks cannot undo anything and may run async.
+# Each entry takes cmd (required), timeout (1 to 600 seconds or a duration such as 30s; default 30) and, on the post hooks only, async (default false).
 hooks:
-  pre-draft: []
-  post-draft: []
-  post-create: []
+  pre-draft: []                 # runs before the session starts
+  post-draft: []                # runs after every run that ends ready, failed or abandoned
+  post-create: []               # runs after the create and sprint steps
   # pre-draft:
-  #   - cmd: "gatectl check draft-ticket --timeout 25"
+  #   - cmd: "example-gate check draft-ticket"
   #     timeout: 30
   # post-create:
-  #   - cmd: "notice-route send --source ticket-create --stdin-json"
+  #   - cmd: "example-notify send --stdin-json"
+  #     timeout: 30
   #     async: true
 
-# Per-repo overrides keyed by repo id (host/<full project path>). Only skill, templates, sandbox,
-# setting_sources, env_allowlist, plugin_dirs, permission_profile, cwd and model may be set here (never hooks, ticketctl.*, editor or credential_env).
+# Per-repo overrides keyed by repo id (host/<full project path>, lowercase host). Default: none.
+# Only the keys below may be set here (never hooks, ticketctl.*, editor or credential_env), and each replaces the global value for drafts of that repo.
 repos: {}
 #  git.example.test/team/service:
-#    skill: ticket-create:draft-ticket
-#    sandbox: preferred
-#    model: null
+#    skill: ticket-create:draft-ticket      # the draft skill for this repo
+#    templates:                             # entries replace same-key global entries
+#      default: /opt/ticket-create/templates/service.md
+#    sandbox: preferred                     # required, preferred or off
+#    setting_sources: [project]             # user, project, local
+#    env_allowlist: []                      # names added to the fixed base list
+#    plugin_dirs: []                        # extra plugin directories (absolute)
+#    permission_profile: null               # absolute path; null uses the bundled profile
+#    cwd: session-dir                       # caller or session-dir
+#    model: null                            # passed to agent-spawn

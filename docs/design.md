@@ -82,27 +82,27 @@ See [Dependencies](interface.md#dependencies) for the pinned minimums.
 
 ## Live verification
 
-| # | Fact | Status |
-|---|---|---|
-| V-1 | An interactive `draft-ticket` run under `--placement here` ends with exit 0 when the skill reports `done` with an artifact, with auto-exit returning control | verified (agent-spawn 0.34.0, claude-session 0.45.2) |
-| V-2 | Quitting before a report exits 14 with `report: null`; a wrong skill name sits idle and exits 14 with `first_working_at` null | verified |
-| V-3 | `needs-input` does not end an interactive session; a later `done` supersedes it; ending in `needs-input` exits 13 | verified |
-| V-4 | A `done` with no artifact, a non-JSON artifact and a wrong value are all accepted by claude-session and frozen byte for byte | verified |
-| V-5 | The frozen artifact is mode 0600 in a 0700 directory; `--ephemeral` does not remove it; `forget` keeps it 30 days, `forget --purge` removes it | verified |
-| V-6 | A token-like variable reaches the session by default; `secret_env` and `--env-allowlist-only` remove it with nothing else breaking | verified |
-| V-7 | A `--result-file` write failure is only a warning; `--placement here` with no terminal on stdin and stdout exits 2 and leaves no state | verified |
-| V-8 | The session needs wtctl installed even with `--worktree none` | verified |
-| V-9 | `/dev/tty` opening is the only reliable "a human can be asked" test; an early typed `y` is taken as the answer unless input is flushed | verified (local terminal harness) |
-| V-10 | The reader, the sanitizer and the editor rules withstand the attack corpus (29 file and structure cases, 28 display cases) | verified |
-| V-11 | The dedupe key without title or type never creates a duplicate in any edit scenario; scenario rows also cover a project override and a site override after an attempt (exit 20 `attempt_recorded`) | verified (model of ticketctl's rule); the two override rows are checked in the dedupe scenario table |
-| V-12 | `ticketctl create --dry-run` with no values returns `required_fields`, and a probe with the type `ticket-create-probe` returns the allowed types as candidates | documented in ticketctl's interface; the live check remains; a failure is the warning `form_facts_unavailable` |
-| V-13 | The dry-run plan's `description` change is a string (Markdown) that includes ticketctl's attribution paragraph | documented in ticketctl's interface except the JSON type; the live check verifies the string and the paragraph |
-| V-14 | A session directory shows (or does not show) Claude Code's trust dialog | to verify; headless drafts always pass `session-dir`, so no default is needed |
-| V-15 | Real `memoctl context` loads notes into a draft session when `--repo` is given | to verify when memoctl ships; the mechanism was verified with a stub command |
-| V-16 | The macOS terminal, editor and termios behavior | macOS checklist |
-| V-17 | A headless `launch --mode headless --no-implicit-done --wait --result-file R --json` exits with the run's outcome code and writes a result object with `run.outcome` and `run.report` | to verify live (Stage 4) |
-| V-18 | The interactive launch with `--result-file` and `--json` prints one result line after the session and writes the file | to verify live (Stage 4) |
-| V-19 | The template input is readable at the path the session's start line gives | to verify live (Stage 4) |
+| # | Fact | Status | Still to verify, and the accepted default |
+|---|---|---|---|
+| V-1 | An interactive `draft-ticket` run under `--placement here` ends with exit 0 when the skill reports `done` with an artifact, with auto-exit returning control | verified (agent-spawn 0.34.0, claude-session 0.45.2) | none |
+| V-2 | Quitting before a report exits 14 with `report: null`; a wrong skill name sits idle and exits 14 with `first_working_at` null | verified | none |
+| V-3 | `needs-input` does not end an interactive session; a later `done` supersedes it; ending in `needs-input` exits 13 | verified | none |
+| V-4 | A `done` with no artifact, a non-JSON artifact and a wrong value are all accepted by claude-session and frozen byte for byte | verified | none |
+| V-5 | The frozen artifact is mode 0600 in a 0700 directory; `--ephemeral` does not remove it; `forget` keeps it 30 days, `forget --purge` removes it | verified | none |
+| V-6 | A token-like variable reaches the session by default; `secret_env` and `--env-allowlist-only` remove it with nothing else breaking | verified | none |
+| V-7 | A `--result-file` write failure is only a warning; `--placement here` with no terminal on stdin and stdout exits 2 and leaves no state | verified | none |
+| V-8 | The session needs wtctl installed even with `--worktree none` | verified | none |
+| V-9 | `/dev/tty` opening is the only reliable "a human can be asked" test; an early typed `y` is taken as the answer unless input is flushed | verified (local terminal harness) | none |
+| V-10 | The reader, the sanitizer and the editor rules withstand the attack corpus (29 file and structure cases, 28 display cases) | verified | none |
+| V-11 | The dedupe key without title or type never creates a duplicate in any edit scenario; scenario rows also cover a project override and a site override after an attempt (exit 20 `attempt_recorded`) | verified (model of ticketctl's rule); the two override rows are checked in the dedupe scenario table | none |
+| V-12 | `ticketctl create --dry-run` with no values returns `required_fields`, and a probe with the type `ticket-create-probe` returns the allowed types as candidates | documented in ticketctl's interface; the live check remains; a failure is the warning `form_facts_unavailable` | the live run against the released ticketctl (#41/#42): the `required_fields` shape and the allowed types; if it differs, `form_facts_unavailable` and the screen has less context, `create --dry-run` still blocks on missing fields |
+| V-13 | The dry-run plan's `description` change is a string (Markdown) that includes ticketctl's attribution paragraph | documented in ticketctl's interface except the JSON type; the live check verifies the string and the paragraph | the live run (#41/#42): the type of `description` and the attribution paragraph; accepted default if it cannot be checked: the plan's body is taken as the Markdown string the interface documents, and a `description` that is not a string is refused as an unreadable ticketctl answer (exit 12 `lower_failed`) |
+| V-14 | A session directory shows (or does not show) Claude Code's trust dialog | to verify; the interactive default (the caller's directory) is the unverified case, because it is where a trust dialog could appear | the live run (#43): whether a session directory shows the trust dialog; accepted default if it cannot be checked: headless drafts always use `session-dir` and interactive drafts keep the caller's directory as the default, shipped unverified (it is exactly the case the live run would settle), and the README says nothing about the dialog until it is verified |
+| V-15 | Real `memoctl context` loads notes into a draft session when `--repo` is given | to verify when memoctl ships; the mechanism was verified with a stub command | a live draft with `--repo` once memoctl ships (#43); accepted default: ticket-create passes only `--repo`, so notes are best effort, a missing note is not an error and nothing in ticket-create depends on the result |
+| V-16 | The macOS terminal, editor and termios behavior | macOS checklist | the macOS checklist, owned by the maintainer; accepted default: Linux and WSL are the tested platforms and macOS is stated as unverified in the README |
+| V-17 | A headless `launch --mode headless --no-implicit-done --wait --result-file R --json` exits with the run's outcome code and writes a result object with `run.outcome` and `run.report` | to verify live (Stage 4) | the live headless run (#41); accepted default if it cannot be checked: an unusable result file falls back to `agent-spawn show` (Draft order step 7), so a differing result shape costs one extra call, not correctness |
+| V-18 | The interactive launch with `--result-file` and `--json` prints one result line after the session and writes the file | to verify live (Stage 4) | the live interactive run (#41); accepted default: the result file is what `draft` reads, and if the printed line breaks the screen, `--json` is dropped from the interactive launch in a 0.x release (see the decision above) |
+| V-19 | The template input is readable at the path the session's start line gives | to verify live (Stage 4) | the live run with a template (#42); accepted default: the interface relies on claude-session's documented start line listing the input file path; if the live run shows otherwise, the template text would be inlined in the prompt, a 0.x change |
 
 ## Gateway
 
