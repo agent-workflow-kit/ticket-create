@@ -365,7 +365,9 @@ def test_the_shared_patterns_equal_the_ones_in_defs_json() -> None:
         assert defs[name]["pattern"] == pattern, name
     for name, values in records.DEF_ENUMS.items():
         pending = links_design.PENDING_WORDS.get(name, frozenset())
+        assert not pending & set(values), name  # a pending word the code has is no longer pending
         assert [w for w in defs[name]["enum"] if w not in pending] == list(values), name
+    assert not links_design.PENDING_AUDIT_ACTIONS & set(audit.ACTIONS)
 
 
 def test_the_worst_case_record_fits_the_size_cap(state: Path) -> None:

@@ -184,6 +184,7 @@ _LIVE_CELL_PHRASES: dict[tuple[str, str], str] = {
 
 def test_the_code_agrees_with_the_interface_table() -> None:
     rows = _doc_rows()
+    assert not links_design.PENDING_STATUSES & set(STATUSES)  # pending can only shrink
     assert set(rows) - links_design.PENDING_STATUSES == set(STATUSES)
     exit_of = {"refused": "20", "usage": "2"}
     for status, cells in rows.items():

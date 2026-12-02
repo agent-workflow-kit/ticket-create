@@ -347,7 +347,10 @@
     },
     "link_type": {
       "$ref": "#/$defs/type_name",
-      "description": "A link type name as the draft holds it: the type_name rule (letters, digits, spaces and _ . - ( ) & / +, no colon). Model-written or typed by the human; ticketctl resolves it to the provider's canonical name only once the ticket exists. Full match."
+      "not": {
+        "pattern": "\\n"
+      },
+      "description": "A link type name as the draft holds it: the type_name rule (letters, digits, spaces and _ . - ( ) & / +, no colon). Model-written or typed by the human; ticketctl resolves it to the provider's canonical name only once the ticket exists. Full match: Python's $ accepts a final newline, so the not keyword refuses any newline."
     },
     "link_direction": {
       "enum": [
@@ -359,7 +362,10 @@
     "link_other": {
       "type": "string",
       "pattern": "^[A-Z][A-Z0-9_]{0,31}-[0-9]{1,12}$",
-      "description": "The other end of a link: an existing ticket key, upper case, no URL. Full match."
+      "not": {
+        "pattern": "\\n"
+      },
+      "description": "The other end of a link: an existing ticket key, upper case, no URL. Full match: Python's $ accepts a final newline, so the not keyword refuses any newline."
     },
     "link_step": {
       "enum": [

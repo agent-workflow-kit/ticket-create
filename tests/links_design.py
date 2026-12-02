@@ -15,6 +15,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "links"
 
+# Owner of every pending entry in this module: the #50 code PR (stage 7 of docs/plan.md). It deletes
+# an entry in the commit that implements it; the tests that allow the entry assert that the code
+# does not hold the word yet, so a set can only shrink.
+#
 # Words of the schemas' closed enums that the code's mirrors lack (``drafts.STATUSES`` etc.).
 PENDING_STATUSES = frozenset({"links_failed"})
 PENDING_OVERRIDES = frozenset({"links"})
@@ -32,20 +36,21 @@ PENDING_WORDS: dict[str, frozenset[str]] = {
 }
 
 # The rows T20 to T26 of the Transitions table: id -> (sources, targets). ``rest_status`` and
-# ``unchanged`` are the words of the To column as the code's data table spells them.
+# ``unchanged`` are the words of the To column as the code's data table spells them. Owner: the
+# #50 code PR, which adds the rows to ``transitions.TABLE`` and deletes them here.
 _ALL_BUT_LINKS = frozenset({"ready", "unknown", "created", "sprint_failed"})
 PENDING_TRANSITIONS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     "T20": (frozenset({"unknown"}), frozenset({"rest_status"})),
     "T21": (_ALL_BUT_LINKS | {"links_failed"}, frozenset({"rest_status"})),
-    "T22": (frozenset({"sprint_failed", "links_failed"}), frozenset({"rest_status"})),
+    "T22": (frozenset({"created", "sprint_failed", "links_failed"}), frozenset({"rest_status"})),
     "T23": (frozenset({"created", "sprint_failed", "links_failed"}), frozenset({"rest_status"})),
     "T24": (frozenset({"links_failed"}), frozenset({"unchanged"})),
     "T25": (frozenset({"links_failed"}), frozenset({"unknown"})),
     "T26": (frozenset({"links_failed"}), frozenset({"unchanged"})),
 }
 
-# The Gate table row of ``links_failed``: create, create --again, create --sprint S,
-# draft --continue, discard (the cells as the interface writes them).
+# The Gate table row of ``links_failed`` (owner: the #50 code PR): create, create --again,
+# create --sprint S, draft --continue, discard (the cells as the interface writes them).
 PENDING_GATE_ROW: dict[str, tuple[str, str, str, str, str]] = {
     "links_failed": (
         "link-only run (the stored links)",
@@ -55,6 +60,26 @@ PENDING_GATE_ROW: dict[str, tuple[str, str, str, str, str]] = {
         "allowed",
     ),
 }
+
+# The documented ``code`` set of a ``failed`` outcome record of a ``link_add`` (interface.md, Link
+# step, Failures). ``not_sent`` is the only code of a call that was never started; every other code
+# answers a ``link add --yes`` call that was sent. Owner: the #50 code PR (``audit.FAILED_CODES``).
+LINK_ADD_FAILED_CODES = frozenset(
+    {
+        "vetoed",
+        "lower_failed",
+        "escalated",
+        "ambiguous",
+        "blocked",
+        "internal",
+        "tool_missing",
+        "stale_ticket",
+        "link_invalid",
+        "not_found",
+        "not_sent",
+    }
+)
+LINK_ADD_NEVER_SENT_CODES = frozenset({"not_sent"})
 
 # Ticketctl's published link interface (docs/interface.md `link add|remove KEY` and the plan
 # object, ticketctl 0.42.2, the release PINS.json names). tests/test_sibling_contracts.py reads

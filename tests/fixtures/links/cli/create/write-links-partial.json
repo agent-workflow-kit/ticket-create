@@ -112,8 +112,20 @@
           "type": "Bug",
           "title": "A bug elsewhere"
         },
-        "plan_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
-        "phrase": "Relates: DEMO-4 relates to DEMO-2"
+        "plan_sha256": null,
+        "phrase": null
+      },
+      {
+        "n": 3,
+        "type": "Duplicate",
+        "direction": "outward",
+        "other": "DEMO-3",
+        "other_ticket": {
+          "type": "Task",
+          "title": "A third ticket"
+        },
+        "plan_sha256": null,
+        "phrase": null
       }
     ]
   },
@@ -131,8 +143,7 @@
       "candidates": [
         "Blocks",
         "Cloners",
-        "Duplicate",
-        "Relates"
+        "Duplicate"
       ],
       "lower_error": {
         "code": "invalid_value",

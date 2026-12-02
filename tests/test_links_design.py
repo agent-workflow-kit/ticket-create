@@ -34,6 +34,10 @@ T1_T19_SHA256 = "3c29fccdba0ce2649650757b39ea68ddd9a700854067a792041992c018bfec7
 GATE_ROWS_BEFORE_LINKS_SHA256 = "2caabf24b637de991e7259cf37623fd4eab23a4becd48709bbff151ece1287ba"
 
 
+# The sha256 of the rows T20 to T26 (recomputed on purpose by every change to one of them).
+T20_T26_SHA256 = "ac2e1d6a510519477e604fc8e6189560c12c9dcd5f3f2932f89f516b902e49b6"
+
+
 def sha(lines: list[str]) -> str:
     return hashlib.sha256("\n".join(lines).encode()).hexdigest()
 
@@ -148,7 +152,11 @@ def test_the_artifact_fixture_carries_closed_links_and_the_old_shape_is_still_va
     "link",
     [
         {"type": "Blocks", "direction": "both", "other": "DEMO-1"},  # no such direction
-        {"type": "Blocks", "direction": "outward"},  # all three are required
+        {"type": "Blocks", "direction": "outward"},  # all three are required: no other
+        {"direction": "outward", "other": "DEMO-1"},  # no type
+        {"type": "Blocks", "other": "DEMO-1"},  # no direction
+        {"type": "Blocks", "direction": "outward", "other": "DEMO-1\n"},  # a full match only
+        {"type": "Blocks\n", "direction": "outward", "other": "DEMO-1"},
         {"type": "Blocks", "direction": "outward", "other": "demo-1"},  # upper case only
         {"type": "Blocks", "direction": "outward", "other": "https://t.example.test/browse/DEMO-1"},
         {"type": "Blocks", "direction": "outward", "other": "DEMO-1 "},
@@ -172,6 +180,8 @@ def test_the_artifact_holds_at_most_five_links() -> None:
     assert not check.is_valid({**art, "links": [link] * 6})
     assert DEFS["links"]["maxItems"] == DEFS["draft_links"]["maxItems"] == 5
     assert "at most 5" in INTERFACE.split("## Link step")[1]
+    assert "A draft holds up to 5 links" in INTERFACE.split("## Link step")[1]
+    assert "at most 5 in all (more exits 2 `invalid_argument`)" in INTERFACE.split("### create")[1]
 
 
 def test_the_other_key_grammar_is_the_parent_key_grammar() -> None:
@@ -361,6 +371,13 @@ def test_the_link_step_states_its_security_rules_in_closed_words() -> None:
         "a model must never be able to cause a removal",
         "never in the draft",
         "never sent again in this call",
+        "`y` is refused while any of them is cut until `v` has shown it",
+        "`accept` on an `already_created` screen is refused while any of them is cut until `v` has "
+        "shown it",
+        "at every round",
+        "after an override a `stale_ticket` is not re-planned",
+        "at most 5 tickets in a total budget of 60 seconds",
+        "checks that ticketctl is at least 0.37.0",
     ):
         assert phrase in section, phrase
     assert "link remove" not in {
@@ -389,6 +406,7 @@ def test_the_dependency_text_gates_the_link_minimum_by_use_and_names_the_pending
 ):
     deps = INTERFACE.split("## Dependencies", 1)[1].split("\n## ", 1)[0]
     assert links_design.TICKETCTL_LINK_MINIMUM in deps
+    assert f"needs ticketctl `{links_design.TICKETCTL_LINK_MINIMUM}`" in deps
     assert "only when a draft holds links" in deps
     assert "W22" in deps
     row = next(line for line in deps.splitlines() if line.startswith("| ticketctl "))
@@ -418,3 +436,239 @@ def test_the_schemas_are_valid_json_schema() -> None:
         "hooks/post-create.json",
     ):
         Draft202012Validator.check_schema(json.loads((ROOT / "schemas" / rel).read_text()))
+
+
+@pytest.mark.parametrize("field,value", [("other", "DEMO-1\n"), ("type", "Blocks\n")])
+def test_a_trailing_newline_never_passes_the_link_patterns(field: str, value: str) -> None:
+    # Python's ``$`` accepts a final newline and jsonschema searches, so the schema says it twice.
+    link = {"type": "Blocks", "direction": "outward", "other": "DEMO-1", field: value}
+    assert not golden.validator("artifact.json").is_valid(
+        {**_fixture("artifact/links.json"), "links": [link]}
+    )
+    assert "not" in DEFS["link_" + field], field
+    assert re.search(DEFS["link_" + field]["not"]["pattern"], value)
+    link[field] = {"other": "DEMO-1", "type": "Blocks"}[field]
+    assert golden.validator("artifact.json").is_valid(
+        {**_fixture("artifact/links.json"), "links": [link]}
+    )
+
+
+# --- review round 1: the fixtures ----------------------------------------
+
+
+def test_the_cross_project_warning_of_a_fixture_names_a_link_in_another_project() -> None:
+    doc = _fixture("cli/create/dry-run-links.json")
+    project = doc["draft"]["project"]
+    cross = [x["n"] for x in doc["plan"]["links"] if x["other"].rsplit("-", 1)[0] != project]
+    assert cross == [2]
+    warned = [w for w in doc["warnings"] if w["code"] == "link_cross_project"]
+    assert [w["message"] for w in warned] == [f"link {n}" for n in cross]
+    for fixture in _fixtures():  # no fixture warns about a link that is in the draft's project
+        text = fixture.read_text(encoding="utf-8")
+        if "link_cross_project" in text and fixture.name != "dry-run-links.json":
+            raise AssertionError(fixture.name)
+
+
+def test_the_partial_fixture_leaves_the_stored_type_out_of_the_candidates() -> None:
+    partial = _fixture("cli/create/write-links-partial.json")
+    failed = next(x for x in partial["links"] if x["step"] == "failed")
+    candidates = partial["error"]["details"]["candidates"]
+    assert failed["type"].casefold() not in {c.casefold() for c in candidates}
+
+
+def test_a_link_whose_dry_run_failed_has_no_hash_and_no_phrase_in_the_plan() -> None:
+    partial = _fixture("cli/create/write-links-partial.json")
+    planned = {x["n"]: x for x in partial["plan"]["links"]}
+    assert sorted(planned) == [1, 2, 3]  # one plan entry per stored link
+    assert planned[1]["plan_sha256"] and planned[1]["phrase"]  # the done link has its plan
+    for n in (2, 3):  # the failed one (its dry-run failed) and the pending one were never planned
+        assert planned[n]["plan_sha256"] is None and planned[n]["phrase"] is None
+
+
+def test_only_a_call_that_was_never_started_has_no_ticketctl_attempt_id() -> None:
+    check = golden.validator("audit.json")
+    failed = _fixture("records/audit/outcome-link-add-failed.json")
+    assert failed["result"]["code"] in links_design.LINK_ADD_FAILED_CODES
+    assert failed["result"]["code"] not in links_design.LINK_ADD_NEVER_SENT_CODES
+    assert failed["result"]["ticketctl_attempt_id"]  # a sent call that ticketctl answered
+    never = {
+        **failed,
+        "result": {**failed["result"], "code": "not_sent", "ticketctl_attempt_id": None},
+    }
+    assert check.is_valid(never)
+    text = INTERFACE.split("## Link step", 1)[1].split("\n## ", 1)[0]
+    assert "no `attempted` record and no outcome record" in text  # a step 1 failure sends nothing
+
+
+def test_the_documented_failed_codes_of_a_link_add_are_the_pinned_set() -> None:
+    text = INTERFACE.split("**Failures.**", 1)[1].split("\n\n", 1)[0]
+    listed = text.split("outcome of a `link_add` has the code", 1)[1].split("The write log", 1)[0]
+    assert set(re.findall(r"`([a-z_]+)`", listed)) == links_design.LINK_ADD_FAILED_CODES
+
+
+# --- review round 1: the interface ----------------------------------------
+
+
+def _section(title: str) -> str:
+    return INTERFACE.split(title, 1)[1].split("\n## ", 1)[0]
+
+
+def test_accept_with_links_has_its_own_closed_prompt_rows_and_follows_the_y_rule() -> None:
+    screen = INTERFACE.split("| State | Prompt line |", 1)[1].split("\n\n", 1)[0]
+    assert "| `already_created`, key known, draft holds links, nothing cut |" in screen
+    assert (
+        "N link(s) are added to it. Type accept to record it and add them, anything else cancels:"
+        in screen
+    )
+    assert "| `already_created`, key known, draft holds links, text cut |" in screen
+    t21 = next(r for r in _rows("T") if r.startswith("| T21 "))
+    assert "refused while any link item is cut until `v` has shown it" in t21
+    step5 = _section("## Create order")
+    assert (
+        "`accept` on the `already_created` state goes to step 6a "
+        "(when the draft holds links it is refused" in step5
+    )
+
+
+def test_the_new_rows_override_t16_and_t17_for_a_draft_with_links() -> None:
+    after = INTERFACE.split("Rows T20 to T26 are the link step's additions", 1)[1].split(
+        "T15 from `created`", 1
+    )[0]
+    for phrase in (
+        "T16 and T17 end in `rest_status`",
+        "never `created`",
+        "A sprint-only run on a `links_failed` draft",
+        "then the link-only run",
+    ):
+        assert phrase in after, phrase
+
+
+def test_the_link_flags_ctx_are_set_at_the_step_start_and_on_every_exit_path() -> None:
+    section = _section("## Link step")
+    for phrase in (
+        "`ctx.link_ran` is set when the step starts, before the first dry-run",
+        "`ctx.link_step` is set on every exit path",
+        "a failure in link 1's plan",
+        "A link-only run in which every plan is `unchanged` has no `attempted` record and runs "
+        "`post-create` with `link_step` `done`",
+    ):
+        assert phrase in section, phrase
+
+
+def test_migration_4_is_one_exact_sequence_in_the_design_and_the_interface() -> None:
+    upgrades = _section("## Upgrades")
+    entry = DESIGN.split("Migration 4 (the links release", 1)[1].split("\n", 1)[0]
+    for text in (upgrades, entry):
+        for phrase in (
+            "`PRAGMA foreign_keys=OFF` before `BEGIN IMMEDIATE`",
+            "only when migration 4 is pending",
+            "`drafts_new`",
+            "the three `drafts` triggers",
+            "`PRAGMA foreign_key_check`",
+            "before the commit",
+            "in a `finally`",
+            "after a rollback",
+            "a fresh install runs migrations 1 to 4 in one go",
+        ):
+            assert phrase in text, phrase
+    assert "only additive migrations" not in upgrades
+    assert "Migrations are additive and numbered" not in DESIGN
+    stage = PLAN.split("## Stage 7", 1)[1]
+    for phrase in ("attempts survive", "a failing `foreign_key_check` rolls back", "fresh install"):
+        assert phrase in stage, phrase
+
+
+def test_v20_is_a_release_gate_and_not_an_accepted_default() -> None:
+    row = next(line for line in DESIGN.splitlines() if line.startswith("| V-20 |"))
+    assert "accepted default" not in row
+    assert "must not enable links before W22 has run or a V-20 live case has passed" in row
+    assert "renumbered" in row
+    roadmap = PLAN.split("## Version roadmap", 1)[1]
+    assert re.search(r"\*\*1\.0\*\* requires:.*V-20", roadmap)
+
+
+def test_the_link_item_names_the_direction_in_closed_words_and_the_screen_has_a_glossary() -> None:
+    screen = _section("## Review screen")
+    for phrase in (
+        "(the new ticket is the source)",
+        "(the new ticket is the target)",
+        "outward: the new ticket is the source; inward: the new ticket is the target",
+        "closed text from the direction, never provider text",
+    ):
+        assert phrase in screen, phrase
+    only = _section("## Link step")
+    assert "the closed direction words of the Review screen" in only
+
+
+def test_each_other_ticket_is_read_again_just_before_its_write() -> None:
+    section = _section("## Link step")
+    for phrase in (
+        "**Re-read before each write.**",
+        "`ticketctl get OTHER --fields key,type,title --site S --json`",
+        "after the human's yes and before the link's dry-run",
+        "differs from what the screen showed",
+        "fails without sending",
+    ):
+        assert phrase in section, phrase
+
+
+def test_the_sprint_only_run_accepts_link_and_the_gate_note_agrees() -> None:
+    text = _section("## Sprint step").split("**Sprint-only run.**", 1)[1]
+    assert "It accepts only `--sprint`, `--board`, `--link`, `--site`, `--project`" in text
+    assert "the sprint-only run never saves `--link`" in text
+
+
+def test_the_plan_check_compares_the_type_ticketctl_resolved_after_case_folding() -> None:
+    section = _section("## Link step")
+    assert "the canonical name ticketctl resolved from the stored type" in section
+    assert "equal after case folding" in section
+    assert "(the provider's canonical name may differ in case only)" not in section
+
+
+def test_the_sixteenth_fact_row_and_what_the_code_change_does_about_it() -> None:
+    screen = _section("## Review screen")
+    stage = PLAN.split("## Stage 7", 1)[1]
+    for text in (screen, stage):
+        for phrase in (
+            "`MAX_FACTS`",
+            "15 to 16",
+            "src/ticket_create/review.py",
+            "`links: N`",
+            "between `fields` and `sprint`",
+            "assertion",
+        ):
+            assert phrase in text, phrase
+    assert "raises `ValueError` for no facts or more than 16" in screen
+    assert "more than 15" not in screen
+
+
+def test_the_again_rules_and_the_pre_link_prompt_and_the_rewritten_tests() -> None:
+    t21 = next(r for r in _rows("T") if r.startswith("| T21 "))
+    assert "under `--again` the call's `--link` values replace the list, as T25 does" in t21
+    assert "N of M" in _section("## Create order").split("**Escalation.**", 1)[1]
+    stage = PLAN.split("## Stage 7", 1)[1]
+    for name in (
+        "test_the_new_members_are_optional_in_the_schemas_until_the_code_change_prints_them",
+        "test_the_old_hook_goldens_stay_valid_and_a_payload_never_carries_link_text",
+    ):
+        assert name in stage, name
+    assert "rewrites" in stage
+
+
+def test_the_new_transition_rows_are_pinned_by_digest_and_by_key_phrases() -> None:
+    rows = _rows("T")[19:]
+    assert sha(rows) == T20_T26_SHA256
+    for row, phrase in zip(
+        rows,
+        (
+            "T11 as written",
+            "refused",
+            "once per link",
+            "a declined or failed-before-the-write run saves nothing",
+            "T9 for this status",
+            "T10 as written",
+            "T8 for this status",
+        ),
+        strict=True,
+    ):
+        assert phrase in row, row

@@ -23,7 +23,7 @@
     {
       "type": "Relates",
       "direction": "inward",
-      "other": "DEMO-2",
+      "other": "OTHER-2",
       "step": "none"
     }
   ],
@@ -69,7 +69,7 @@
         "n": 2,
         "type": "Relates",
         "direction": "inward",
-        "other": "DEMO-2",
+        "other": "OTHER-2",
         "other_ticket": {
           "type": "Bug",
           "title": "A bug elsewhere"
@@ -81,7 +81,8 @@
   },
   "warnings": [
     {
-      "code": "link_cross_project"
+      "code": "link_cross_project",
+      "message": "link 2"
     }
   ]
 }

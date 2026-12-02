@@ -284,6 +284,11 @@ def test_the_grammars_copied_into_drafts_equal_the_schema() -> None:
     assert drafts.WARNING_VALUE_MAX == 1400
     assert drafts.FIELDS_MAX == DEFS["fields"]["maxProperties"]
     assert drafts.PROJECT_MAX == DEFS["project"]["maxLength"]
+    assert not links_design.PENDING_OVERRIDES & set(
+        drafts.OVERRIDE_NAMES
+    )  # pending can only shrink
+    assert not links_design.PENDING_FAILURE_DETAILS & set(drafts.FAILURE_DETAILS)
+    assert not links_design.PENDING_STATUSES & set(drafts.STATUSES)
     assert set(drafts.OVERRIDE_NAMES) | links_design.PENDING_OVERRIDES == set(
         DEFS["overrides"]["items"]["enum"]
     )

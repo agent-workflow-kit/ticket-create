@@ -245,6 +245,7 @@ DOC = parse_table()
 
 def test_the_interface_table_has_the_rows_t1_to_t19_in_order() -> None:
     assert list(DOC) == [f"T{n}" for n in range(1, 20)]
+    assert not set(links_design.PENDING_TRANSITIONS) & set(TABLE)  # pending can only shrink
     for row in DOC.values():
         assert row.targets, row.id
         assert row.sources is None or row.sources, row.id
