@@ -1565,6 +1565,15 @@ TERMCTL_FAILURES = [
 LOWER_TEXT = "SECRET-lower-text <b>install tmux with sudo apt</b>"
 
 
+def _printed(exit_code: int, doc: dict[str, Any]) -> dict[str, Any]:
+    """The fake's arguments for an error envelope. agent-spawn's interface prints one at exit 2
+    too, but the fake takes a schema-checked envelope only at the exits of its own table, so the
+    exit-2 case is printed as plain text."""
+    if exit_code == 2:
+        return {"stdout": json.dumps(doc)}
+    return {"stdout_json": doc, "schema": ERROR_SCHEMA}
+
+
 def _termctl_envelope(code: str, extra: dict[str, Any]) -> dict[str, Any]:
     return envelope(
         code,
@@ -1584,8 +1593,7 @@ def test_a_termctl_failure_in_a_window_is_one_fixed_error_without_lower_text(
         match=["launch"],
         forbid=["--dry-run"],
         exit=exit_code,
-        stdout_json=_termctl_envelope(code, extra),
-        schema=ERROR_SCHEMA if exit_code != 2 else None,
+        **_printed(exit_code, _termctl_envelope(code, extra)),
     )  # fmt: skip  (no schema at exit 2)
     with pytest.raises(LaunchError) as caught:
         session.launch(window_launch(), spawn_for(sc), paths)
@@ -1604,8 +1612,7 @@ def test_the_window_resume_check_maps_a_termctl_failure_the_same_way(
         "agent-spawn",
         match=["resume", "--dry-run"],
         exit=exit_code,
-        stdout_json=_termctl_envelope(code, extra),
-        schema=ERROR_SCHEMA if exit_code != 2 else None,
+        **_printed(exit_code, _termctl_envelope(code, extra)),
     )  # fmt: skip  (no schema at exit 2)
     with pytest.raises(LaunchError) as caught:
         session.kind_check_resume(window_launch(), AGENT, spawn_for(sc))

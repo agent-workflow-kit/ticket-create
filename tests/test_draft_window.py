@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from tests.test_draft import Harness, Result, assert_clean
-from tests.test_session import ERROR_SCHEMA, envelope
+from tests.test_session import _printed, envelope
 from ticket_create import draft, drafts
 
 LOWER_TEXT = "SECRET-lower-text <b>sudo apt install tmux</b>"
@@ -246,11 +246,10 @@ def test_a_window_that_cannot_be_opened_is_one_fixed_error_and_the_row_is_gone(
     h.search()
     h.sc.add(
         "agent-spawn", match=["launch"], forbid=["--dry-run"], exit=exit_code,
-        stdout_json=envelope(
+        **_printed(exit_code, envelope(
             code, tool="termctl", message=LOWER_TEXT,
             lower_error={"code": "x", "message": LOWER_TEXT}, **extra,
-        ),
-        schema=ERROR_SCHEMA if exit_code != 2 else None,  # the fake allows no envelope at exit 2
+        )),
     )  # fmt: skip
     r = window(h)
     assert (r.code, r.error["code"]) == (12, "lower_failed"), r.out
