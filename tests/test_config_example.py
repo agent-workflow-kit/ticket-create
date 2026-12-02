@@ -235,3 +235,33 @@ def test_example_uses_only_placeholder_names() -> None:
         raise AssertionError(f"a real-looking host in the example: {host}")
     for host in re.findall(r"\b([a-z0-9.-]+\.test)\b", text):
         assert host.endswith("example.test"), host
+
+
+def _uncommented_example() -> str:
+    """The example with its commented sample blocks switched on (and their empty defaults dropped)."""
+    out = []
+    for line in _example_text().splitlines():
+        if re.match(r"^  (pre-draft|post-create): \[\]", line):
+            continue  # the commented sample below defines the key itself
+        line = re.sub(r"^((?:templates|projects|repos):) (?:\{\}|\[\])", r"\1", line)
+        if re.match(r"^#  +\S", line):
+            line = " " + line[1:]
+        elif re.match(r"^  # +\S", line):
+            line = "  " + line[4:]
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def test_the_commented_samples_are_valid_config(tmp_path: Path) -> None:
+    config = tmp_path / "config.yaml"
+    config.write_text(_uncommented_example())
+    schema = _schema()
+    document = yaml.safe_load(config.read_text())
+    errors = sorted(Draft202012Validator(schema).iter_errors(document), key=str)
+    assert not errors, [e.message for e in errors]
+    for section in ("templates", "projects", "repos", "hooks"):
+        assert document[section], section
+    assert document["hooks"]["pre-draft"] and document["hooks"]["post-create"]
+    assert set(document["repos"]["git.example.test/team/service"]) == set(
+        schema["properties"]["repos"]["additionalProperties"]["properties"]
+    )
