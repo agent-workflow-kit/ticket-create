@@ -287,6 +287,13 @@
           },
           "default": []
         },
+        "pre-create": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pre_hook"
+          },
+          "default": []
+        },
         "post-draft": {
           "type": "array",
           "items": {
