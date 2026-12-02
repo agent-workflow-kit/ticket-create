@@ -229,11 +229,21 @@ class _Scope:
                 self.dirty.add(node.rest)
             elif isinstance(node, ast.Global | ast.Nonlocal):
                 self.dirty.update(node.names)
+        # Names that are modules, or plain aliases (transitively) of one. An alias of any other
+        # name, such as one never bound in the file, is a rebinding.
+        known = set(self.modules)
         changed = True
-        while changed:  # a plain alias of a dirty name is dirty
+        while changed:
             changed = False
             for target, source in copies:
-                if source in self.dirty and target not in self.dirty:
+                if source in known and target not in known:
+                    known.add(target)
+                    changed = True
+        changed = True
+        while changed:  # a plain alias of a dirty or unknown name is dirty
+            changed = False
+            for target, source in copies:
+                if (source in self.dirty or source not in known) and target not in self.dirty:
                     self.dirty.add(target)
                     changed = True
         # Follow chains of aliases to a fixpoint. ``x = x.y`` grows the set each round, so the
@@ -462,6 +472,9 @@ BYPASSES = [
     "import importlib\nimportlib.import_module(name='subprocess')",
     "import importlib\nimportlib.import_module(name=n)",
     "import importlib\nimportlib.import_module('concurrent.futures')",
+    # an alias of a name that is never bound is a rebinding, not a harmless copy
+    "import re\ndef f():\n    re = other\n    re.compile(s,'x','exec')",
+    "import re as r\nr = other\nr.compile(s,'x','exec')",
     "import builtins\nbuiltins.__import__('subprocess')",
     "import pkgutil\npkgutil.resolve_name('subprocess.run')",
     "import pkgutil\npkgutil.resolve_name(x)",
