@@ -285,6 +285,52 @@ HOOKS: dict[tuple[str, str], dict[str, Any]] = {
         "reads_third_party": False,
         "tainted": False,
     },
+    ("pre-create", "headless-again"): {
+        "tool": "ticket-create",
+        "hook": "pre-create",
+        "object_type": "draft",
+        "object_id": DRAFT_ID,
+        "origin": "headless",
+        "site": "site-a",
+        "project": "PROJ",
+        "type": "Bug",
+        "generation": 1,
+        "again": True,
+        "attempt_count": 2,
+        "prior_outcomes": ["failed", "unknown"],
+        "plan_sha256": SHA_A,
+        "dedupe_key": f"ticket-create:{DRAFT_ID}:1",
+        "overrides": ["assignee", "type"],
+        "warnings": ["duplicate_candidates", "previous_attempt_unknown"],
+        "sprint_requested": True,
+        "actor": "human:alex",
+        "event_id": "ev-abcdefghijklmnop",
+        "reads_third_party": False,
+        "tainted": False,
+    },
+    ("pre-create", "interactive"): {
+        "tool": "ticket-create",
+        "hook": "pre-create",
+        "object_type": "draft",
+        "object_id": DRAFT_ID,
+        "origin": "interactive",
+        "site": "site-a",
+        "project": "PROJ",
+        "type": None,
+        "generation": 0,
+        "again": False,
+        "attempt_count": 0,
+        "prior_outcomes": [],
+        "plan_sha256": SHA_A,
+        "dedupe_key": f"ticket-create:{DRAFT_ID}",
+        "overrides": [],
+        "warnings": [],
+        "sprint_requested": False,
+        "actor": "human:alex",
+        "event_id": "ev-abcdefghijklmnop",
+        "reads_third_party": False,
+        "tainted": False,
+    },
     ("post-draft", "ready"): {
         "tool": "ticket-create",
         "hook": "post-draft",
@@ -719,7 +765,7 @@ def test_every_golden_file_validates_against_its_schema() -> None:
 
 def test_every_hook_golden_is_public_and_carries_no_model_text() -> None:
     files = [p for p in golden.golden_files() if p.relative_to(golden.GOLDEN).parts[0] == "hooks"]
-    assert {p.parent.name for p in files} == {"pre-draft", "post-draft", "post-create"}
+    assert {p.parent.name for p in files} == {"pre-draft", "pre-create", "post-draft", "post-create"}
     for path in files:
         doc = json.loads(path.read_text(encoding="utf-8"))
         assert doc["reads_third_party"] is False

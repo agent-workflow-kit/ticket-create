@@ -80,6 +80,7 @@ def test_defaults_without_any_file(cfg: Cfg) -> None:
     assert c.artifact_bytes == 262144 and c.title_chars == 255
     assert c.templates == {} and c.projects == {} and c.editor is None
     assert c.hooks.pre_draft == () and c.hooks.post_draft == () and c.hooks.post_create == ()
+    assert c.hooks.pre_create == ()
     assert c.me_name
 
 
@@ -451,6 +452,9 @@ def test_repo_value_must_be_a_mapping(cfg: Cfg) -> None:
         ("hooks:\n  pre-draft: [{}]\n", "hooks.pre-draft[0].cmd"),
         ("hooks:\n  pre-draft: [{cmd: ''}]\n", "hooks.pre-draft[0].cmd"),
         ("hooks:\n  pre-draft: [{cmd: x, async: true}]\n", "hooks.pre-draft[0].async"),
+        ("hooks:\n  pre-create: [{cmd: x, async: true}]\n", "hooks.pre-create[0].async"),
+        ("hooks:\n  pre-create: [{cmd: x, timeout: 0}]\n", "hooks.pre-create[0].timeout"),
+        ("hooks:\n  pre-create: [{}]\n", "hooks.pre-create[0].cmd"),
         ("hooks:\n  post-draft: [{cmd: x, async: 1}]\n", "hooks.post-draft[0].async"),
         ("hooks:\n  post-create: [{cmd: x, timeout: 0}]\n", "hooks.post-create[0].timeout"),
         ("hooks:\n  post-create: [{cmd: x, timeout: 601}]\n", "hooks.post-create[0].timeout"),
@@ -578,6 +582,15 @@ def test_hook_timeout_accepts_seconds_and_suffixes(cfg: Cfg) -> None:
     assert [h.cmd for h in c.hooks.pre_draft] == ["a", "b", "c", "d"]
     assert c.hooks.post_create[0].async_run is True
     assert c.hooks.pre_draft[0].async_run is False
+
+
+def test_pre_create_hooks_are_read_in_their_own_list(cfg: Cfg) -> None:
+    c = cfg.load("hooks:\n  pre-create:\n    - {cmd: a}\n    - {cmd: b, timeout: 7}\n")
+    assert [(h.cmd, h.timeout_s, h.async_run) for h in c.hooks.pre_create] == [
+        ("a", 30.0, False),
+        ("b", 7.0, False),
+    ]
+    assert c.hooks.pre_draft == () and c.hooks.post_create == ()
 
 
 # --- paths ----------------------------------------------------------------------------
