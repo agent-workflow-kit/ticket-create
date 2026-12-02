@@ -164,9 +164,7 @@ def test_a_term_placement_with_the_placement_here_is_an_invalid_combination(h: H
 
 
 @pytest.mark.parametrize("bad", ["-x", "--evil", "a b", "a/b", "x" * 65, "", "$(id)"])
-def test_a_term_placement_that_fails_its_grammar_is_invalid_argument(
-    h: Harness, bad: str
-) -> None:
+def test_a_term_placement_that_fails_its_grammar_is_invalid_argument(h: Harness, bad: str) -> None:
     r = window(h, "--term-placement", bad)
     assert (r.code, r.error["reason"]) == (2, "invalid_argument")
     assert h.launches() == [] and h.ids() == []
@@ -252,13 +250,12 @@ def test_a_window_that_cannot_be_opened_is_one_fixed_error_and_the_row_is_gone(
             code, tool="termctl", message=LOWER_TEXT,
             lower_error={"code": "x", "message": LOWER_TEXT}, **extra,
         ),
-        schema=ERROR_SCHEMA,
+        schema=ERROR_SCHEMA if exit_code != 2 else None,  # the fake allows no envelope at exit 2
     )  # fmt: skip
     r = window(h)
-    assert (r.code, r.error["code"]) == (12, "lower_failed")
+    assert (r.code, r.error["code"]) == (12, "lower_failed"), r.out
     assert r.error["details"] == {"tool": "termctl"}
     assert "--placement here" in r.error["message"] and "--mode headless" in r.error["message"]
     assert "SECRET" not in r.out + r.err
     assert h.ids() == []
     assert_clean(h)
-

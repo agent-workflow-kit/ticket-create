@@ -26,7 +26,7 @@ from typing import Any
 
 import yaml
 
-from .grammars import REPO_MAX
+from .grammars import REPO_MAX, TERM_PLACEMENT
 from .slot import valid_type_name
 
 MAX_CONFIG_BYTES = 1024 * 1024
@@ -57,7 +57,11 @@ REPO_KEYS = (
 )
 # Refused in a repos.<id> entry because they select a program or a credential destination.
 REPO_FORBIDDEN = ("hooks", "ticketctl", "editor", "credential_env")
-FLAG_KEYS = tuple(k for k in REPO_KEYS if k != "templates") + ("mode", "timeout")
+# ``placement`` and ``term_placement`` are flag keys and config keys, never repo keys: a repository-
+# level setting must not choose where a session opens.
+FLAG_KEYS = tuple(k for k in REPO_KEYS if k != "templates") + (
+    "mode", "timeout", "placement", "term_placement",
+)  # fmt: skip
 
 HOOK_NAMES = ("pre-draft", "post-draft", "post-create")
 
@@ -102,6 +106,8 @@ class Config:
     ticketctl_site: str | None
     skill: str
     mode: str
+    placement: str
+    term_placement: str | None
     model: str | None = field(repr=False)
     timeout_s: float | None
     cwd: str | None
@@ -443,6 +449,8 @@ VALIDATORS: dict[str, Validator] = {
     "ticketctl.site": _str(1, 64, _SITE, nullable=True),
     "skill": _str(1, 128, r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"),
     "mode": _enum("interactive", "headless"),
+    "placement": _enum("here", "window"),
+    "term_placement": _str(1, 64, TERM_PLACEMENT, nullable=True),
     "model": _str(1, 128, _MODEL, nullable=True),
     "timeout": _duration("ms", "s", "m", nullable=True),
     "cwd": _enum("caller", "session-dir", nullable=True),
@@ -482,6 +490,8 @@ DEFAULTS: dict[str, Any] = {
     "ticketctl.site": None,
     "skill": "ticket-create:draft-ticket",
     "mode": "interactive",
+    "placement": "here",
+    "term_placement": None,
     "model": None,
     "timeout": None,
     "cwd": None,
@@ -782,6 +792,8 @@ class LoadedConfig:
             ticketctl_site=v["ticketctl.site"],
             skill=v["skill"],
             mode=v["mode"],
+            placement=v["placement"],
+            term_placement=v["term_placement"],
             model=v["model"],
             timeout_s=v["timeout"],
             cwd=v["cwd"],

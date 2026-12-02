@@ -100,7 +100,8 @@ AGENT_SPAWN_LAUNCH_FLAGS = frozenset(
         "--kind", "--mode", "--skill", "--plugin-dir", "--model", "--timeout",
         "--permission-profile", "--sandbox", "--setting-sources", "--env-allowlist-only",
         "--implicit-done", "--no-implicit-done", "--prompt-file", "--input-file", "--repo",
-        "--worktree", "--cwd", "--placement", "--term-placement", "--label", "--promote", "--no-promote", "--wait",
+        "--worktree", "--cwd", "--placement", "--term-placement", "--label", "--promote",
+        "--no-promote", "--wait",
         "--wait-timeout", "--result-file", "--dry-run", "--json", "--actor", "--decision-id",
         "--ephemeral", "--override-escalation",
     }
@@ -109,7 +110,8 @@ AGENT_SPAWN_LAUNCH_FLAGS = frozenset(
 # "resume" and "Resume order" step 1: what `resume` accepts of those, and what it refuses.
 AGENT_SPAWN_RESUME_FLAGS = frozenset(
     {
-        "--mode", "--placement", "--term-placement", "--prompt-file", "--input-file", "--model", "--timeout",
+        "--mode", "--placement", "--term-placement", "--prompt-file", "--input-file", "--model",
+        "--timeout",
         "--permission-profile", "--sandbox", "--setting-sources", "--env-allowlist-only",
         "--plugin-dir", "--implicit-done", "--no-implicit-done", "--promote", "--no-promote",
         "--wait", "--wait-timeout", "--result-file", "--dry-run", "--json", "--actor",

@@ -39,6 +39,8 @@ PARENT = PARENT_PATTERN
 ACTOR = r"^(?:human|auto):[A-Za-z0-9._@-]{1,64}$"
 DECISION_ID = r"^[A-Za-z0-9._:@/-]{1,128}$"
 SKILL = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+# A termctl placement name for a window: a name, never a flag, a path or a list.
+TERM_PLACEMENT = r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
 FIELD_NAME = FIELD_NAME_PATTERN
 # The board grammar: 1 to 128 characters, none of the control, format or invisible
 # characters listed in schemas/defs.json (tab and newline included).
@@ -90,6 +92,7 @@ parent = _pattern("parent key", PARENT)
 actor = _pattern("actor", ACTOR)
 decision_id = _pattern("decision id", DECISION_ID)
 skill = _pattern("skill name", SKILL)
+term_placement = _pattern("term placement", TERM_PLACEMENT)
 
 
 def type_name(value: str) -> str:

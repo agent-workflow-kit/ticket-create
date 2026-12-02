@@ -1471,7 +1471,9 @@ def test_a_term_placement_that_fails_its_grammar_never_reaches_the_argv(bad: str
 @pytest.mark.parametrize("bad", ["tab", "", "Window", "window ", "--wait"])
 def test_a_placement_that_is_not_here_or_window_is_refused(bad: str) -> None:
     with pytest.raises(ValueError):
-        session.build_argv(window_launch(placement=bad), result_file=Path("/r/f.json"))
+        session.build_argv(
+            make_launch(mode="interactive", placement=bad), result_file=Path("/r/f.json")
+        )
 
 
 def test_a_term_placement_with_the_placement_here_is_refused() -> None:
@@ -1578,7 +1580,8 @@ def test_a_termctl_failure_in_a_window_is_one_fixed_error_without_lower_text(
     sc: Scenario, paths: state.StatePaths, exit_code: int, code: str, extra: dict[str, Any]
 ) -> None:
     sc.add("agent-spawn", match=["launch"], forbid=["--dry-run"], exit=exit_code,
-           stdout_json=_termctl_envelope(code, extra), schema=ERROR_SCHEMA)  # fmt: skip
+           stdout_json=_termctl_envelope(code, extra),
+           schema=ERROR_SCHEMA if exit_code != 2 else None)  # the fake allows no envelope at exit 2  # fmt: skip
     with pytest.raises(LaunchError) as caught:
         session.launch(window_launch(), spawn_for(sc), paths)
     err = caught.value
@@ -1593,7 +1596,8 @@ def test_the_window_resume_check_maps_a_termctl_failure_the_same_way(
     sc: Scenario, exit_code: int, code: str, extra: dict[str, Any]
 ) -> None:
     sc.add("agent-spawn", match=["resume", "--dry-run"], exit=exit_code,
-           stdout_json=_termctl_envelope(code, extra), schema=ERROR_SCHEMA)  # fmt: skip
+           stdout_json=_termctl_envelope(code, extra),
+           schema=ERROR_SCHEMA if exit_code != 2 else None)  # the fake allows no envelope at exit 2  # fmt: skip
     with pytest.raises(LaunchError) as caught:
         session.kind_check_resume(window_launch(), AGENT, spawn_for(sc))
     assert (caught.value.code, caught.value.details) == ("lower_failed", {"tool": "termctl"})
@@ -1615,7 +1619,7 @@ def test_the_same_failure_without_a_window_is_the_ordinary_lower_failed(
 
 def test_a_termctl_veto_in_a_window_stays_a_veto(sc: Scenario, paths: state.StatePaths) -> None:
     sc.add("agent-spawn", match=["launch"], forbid=["--dry-run"], exit=11,
-           stdout_json=envelope("vetoed", tool="termctl", hook="pre-open", agent_id=AGENT),
+           stdout_json=envelope("vetoed", hook="pre-launch", agent_id=AGENT),
            schema=ERROR_SCHEMA)  # fmt: skip
     with pytest.raises(LaunchError) as caught:
         session.launch(window_launch(), spawn_for(sc), paths)

@@ -589,7 +589,9 @@ FACTS: tuple[Fact, ...] = (
         ),
         status="unverified",
         note="the envelope shape is pinned; that a missing tmux really produces it is the live "
-        "run of V-21",
+        "run of V-21; agent-spawn's interface says exits 1 and 2 print an envelope too, but the "
+        "fake refuses one at exit 2 (test_pinned_schemas), so the exit-2 case is scripted "
+        "without the schema",
     ),
     # --- claude-session -----------------------------------------------------------------
     Fact(

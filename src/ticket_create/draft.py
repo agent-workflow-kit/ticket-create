@@ -180,10 +180,32 @@ class Prepared:
     template: resolve.TemplateCheck | None
     warnings: tuple[dict[str, str], ...]
     make_client: prefetch.MakeClient
+    placement: str = "here"  # of an interactive run; a headless run is always "here" and None
+    term_placement: str | None = None
 
     @property
     def headless(self) -> bool:
         return self.mode == "headless"
+
+    @property
+    def needs_tty(self) -> bool:
+        """Only an interactive run placed ``here`` owns the caller's terminal."""
+        return self.mode == "interactive" and self.placement == "here"
+
+
+def _placement_of(config: Config) -> tuple[str, str | None]:
+    """The placement of a new draft's run: the flag, else the config key, else ``here``. A headless
+    run has none (its configured value is simply not used); a term placement is for a window."""
+    if config.mode == "headless":
+        return "here", None
+    return config.placement, config.term_placement if config.placement == "window" else None
+
+
+def default_actor_of(ctx: Context, config: Config, mode: str, placement: str) -> str:
+    """``session.default_actor``, where a window run asks the terminal whether a human is there."""
+    return session.default_actor(
+        config, mode, human_present=placement == "here" or ctx.human_present()
+    )
 
 
 def _prepare(ctx: Context, args: argparse.Namespace) -> Prepared:
@@ -222,7 +244,13 @@ def _prepare(ctx: Context, args: argparse.Namespace) -> Prepared:
         raise usage_error(
             "missing_seed", "a headless draft needs a seed: pass --idea or --idea-file"
         )
-    if mode == "interactive" and not args.dry_run and not stdio_is_terminal():
+    placement, term_placement = _placement_of(config)
+    if (
+        mode == "interactive"
+        and placement == "here"
+        and not args.dry_run
+        and not stdio_is_terminal()
+    ):
         raise usage_error(
             "no_terminal", "an interactive draft needs a terminal on stdin and stdout"
         )
@@ -230,7 +258,9 @@ def _prepare(ctx: Context, args: argparse.Namespace) -> Prepared:
     return Prepared(
         config=config,
         mode=mode,
-        actor=ctx.actor_arg or session.default_actor(config, mode),
+        actor=ctx.actor_arg or default_actor_of(ctx, config, mode, placement),
+        placement=placement,
+        term_placement=term_placement,
         site=site,
         project=choice.project,
         type=fixed_type,
@@ -320,9 +350,11 @@ def _spec(ctx: Context, prep: Prepared, draft_id: str, staged: Staged) -> sessio
         prompt_file=staged.prompt_path,
         input_file=staged.input_file,
         repo=prep.repo,
-        actor=ctx.actor_arg,
+        actor=prep.actor,
         decision_ids=ctx.decision_ids,
         caller_cwd=Path.cwd(),
+        placement=prep.placement,
+        term_placement=prep.term_placement,
     )
 
 
@@ -464,7 +496,8 @@ def _dry_run(ctx: Context, prep: Prepared) -> Outcome:
         "prefetch": staged.prefetch.counts(),
         "prompt_bytes": size,
         "session": {
-            "placement": None if prep.headless else "here",
+            "placement": None if prep.headless else prep.placement,
+            "term_placement": prep.term_placement,
             "worktree": "none",
             "sandbox": config.sandbox,
             "model": _flag(argv, "--model"),
@@ -639,7 +672,7 @@ def _run_new(
                 config.hooks, env=ctx.env, credential_env=config.credential_env, logger=logger
             )
         )
-        tty = None if prep.headless else stack.enter_context(open_tty())
+        tty = stack.enter_context(open_tty()) if prep.needs_tty else None
         store = stack.enter_context(state.open_store(ctx.env))
         try:
             held = lease.acquire(
@@ -662,6 +695,8 @@ def _run_new(
             ticket_labels=prep.ticket_labels,
             has_seed=prep.seed is not None,
             seed_bytes=len(prep.seed.encode("utf-8")) if prep.seed is not None else 0,
+            placement=prep.placement,
+            term_placement=prep.term_placement,
         )
         result: Launched | LaunchError | None = None
         staged: Staged | None = None

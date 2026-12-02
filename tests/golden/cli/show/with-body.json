@@ -27,7 +27,9 @@
       "parent": null,
       "ticket_labels": null,
       "has_seed": false,
-      "seed_bytes": 0
+      "seed_bytes": 0,
+      "placement": "here",
+      "term_placement": null
     },
     "warnings": [],
     "agent_id": null,

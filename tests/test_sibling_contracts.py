@@ -611,7 +611,7 @@ def test_secret_env_is_never_unlocked_by_us() -> None:
     # `--env-allowlist-only` replaces the kind's `env.allow`, so no `secret_env` variable reaches
     # the session, not even one the kind's `env.allow` names; a per-call `--env-allow` is never sent
     argvs = _launch_argvs() + _resume_argvs()
-    assert len(argvs) == 6
+    assert len(argvs) == 8
     for argv in argvs:
         assert "--env-allowlist-only" in argv, argv
         assert not any(a == "--env-allow" or a.startswith("--env-allow=") for a in argv), argv

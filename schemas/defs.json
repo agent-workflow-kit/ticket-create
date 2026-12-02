@@ -1690,7 +1690,8 @@
             "ticketctl",
             "agent-spawn",
             "claude-session",
-            "wtctl"
+            "wtctl",
+            "termctl"
           ]
         },
         "minimum": {

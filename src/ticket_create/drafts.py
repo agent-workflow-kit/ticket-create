@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
 
-from .grammars import REPO_MAX
+from .grammars import REPO_MAX, TERM_PLACEMENT
 from .state import StateError
 
 DRAFT_ID_RE: Final = r"[0-9a-f]{32}"
@@ -182,6 +182,8 @@ class Seed:
     ticket_labels: tuple[str, ...] | None = None
     has_seed: bool = False
     seed_bytes: int = 0
+    placement: str = "here"
+    term_placement: str | None = None
 
 
 @dataclass(frozen=True)
@@ -321,6 +323,27 @@ def _check_pattern(
     return text
 
 
+PLACEMENTS: Final = ("here", "window")
+
+
+def _placement_ok(placement: object, term_placement: object) -> bool:
+    """``here`` or ``window``; a term placement is a name (flag grammar), for a window only."""
+    if not isinstance(placement, str) or placement not in PLACEMENTS:
+        return False
+    if term_placement is None:
+        return True
+    return (
+        placement == "window"
+        and isinstance(term_placement, str)
+        and re.fullmatch(TERM_PLACEMENT, term_placement) is not None
+    )
+
+
+def _check_placement(placement: object, term_placement: object, name: str) -> None:
+    if not _placement_ok(placement, term_placement):
+        raise ValueError(f"{name}.placement is here or window, and a term placement needs window")
+
+
 def _check_ticket_key(value: object, name: str, *, nullable: bool = True) -> str | None:
     return _check_pattern(value, TICKET_KEY_RE, name, nullable=nullable, max_len=TICKET_KEY_MAX)
 
@@ -418,6 +441,8 @@ def _seed_to_json(seed: Seed) -> dict[str, Any]:
         "ticket_labels": labels,
         "has_seed": seed.has_seed,
         "seed_bytes": seed.seed_bytes,
+        "placement": seed.placement,
+        "term_placement": seed.term_placement,
     }
 
 
@@ -429,6 +454,7 @@ def _check_seed(seed: Seed) -> None:
     if not isinstance(seed.has_seed, bool):
         raise ValueError("seed.has_seed must be a boolean")
     _check_int(seed.seed_bytes, "seed.seed_bytes")
+    _check_placement(seed.placement, seed.term_placement, "seed")
 
 
 def _in_set(value: object, allowed: frozenset[str]) -> bool:
@@ -508,7 +534,9 @@ def _object(text: object, what: str, allowed: frozenset[str]) -> dict[str, Any]:
     return value
 
 
-_SEED_KEYS: Final = frozenset({"type", "parent", "ticket_labels", "has_seed", "seed_bytes"})
+_SEED_KEYS: Final = frozenset(
+    {"type", "parent", "ticket_labels", "has_seed", "seed_bytes", "placement", "term_placement"}
+)
 _SPRINT_KEYS: Final = frozenset({"selector", "id", "name", "board", "step"})
 _WARNING_KEYS: Final = frozenset({"code", "field", "value"})
 _FAILURE_KEYS: Final = frozenset({"code", "outcome", "detail"})
@@ -521,12 +549,18 @@ def _parse_seed(text: object) -> Seed:
     seed_bytes = raw.get("seed_bytes", 0)
     if not isinstance(has_seed, bool) or not _is_int(seed_bytes) or seed_bytes < 0:
         raise _unreadable("seed")
+    placement = raw.get("placement", "here")  # a seed stored before placement existed
+    term_placement = _str_or_none(raw.get("term_placement"), "seed")
+    if not _placement_ok(placement, term_placement):
+        raise _unreadable("seed")
     return Seed(
         type=_str_or_none(raw.get("type"), "seed"),
         parent=_str_or_none(raw.get("parent"), "seed"),
         ticket_labels=None if labels is None else _str_list(labels, "seed"),
         has_seed=has_seed,
         seed_bytes=seed_bytes,
+        placement=placement,
+        term_placement=term_placement,
     )
 
 

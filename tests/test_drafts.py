@@ -216,7 +216,9 @@ def test_a_seed_stored_before_placement_existed_reads_as_here(store: Store) -> N
         dict(placement="here", term_placement="side"),
     ],
 )
-def test_the_writer_refuses_a_seed_with_a_bad_placement(store: Store, bad: dict[str, object]) -> None:
+def test_the_writer_refuses_a_seed_with_a_bad_placement(
+    store: Store, bad: dict[str, object]
+) -> None:
     with pytest.raises(ValueError, match="seed"):
         make(store, seed=Seed(None, None, None, False, 0, **bad))  # type: ignore[arg-type]
 

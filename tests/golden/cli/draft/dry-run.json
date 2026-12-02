@@ -36,6 +36,7 @@
     "prompt_bytes": 1427,
     "session": {
       "placement": null,
+      "term_placement": null,
       "worktree": "none",
       "sandbox": "off",
       "model": null,

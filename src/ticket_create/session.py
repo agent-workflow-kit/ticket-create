@@ -98,6 +98,10 @@ _OUTCOMES: Final = frozenset(
         "lost", "not-started", "vetoed", "escalated",
     }
 )  # fmt: skip
+WINDOW_UNAVAILABLE: Final = (
+    "the window could not be opened: window placement needs tmux (3.2 or newer) and termctl; "
+    "use --placement here or --mode headless"
+)
 _SIGNAL_EXITS: Final = frozenset({129, 130, 143})
 _SESSION_EXITS: Final = frozenset({0, 14, 15, 16, 17, 18}) | _SIGNAL_EXITS
 """Exits after which a session may exist: never a pre-run error."""
@@ -144,6 +148,13 @@ class Launch:
     model: str | None = None
     timeout_s: float | None = None
     decision_ids: tuple[str, ...] = ()
+    placement: str = "here"
+    term_placement: str | None = None
+
+    @property
+    def windowed(self) -> bool:
+        """True for an interactive run in a window: no terminal of the caller is used."""
+        return self.mode == "interactive" and self.placement == "window"
 
     @classmethod
     def from_config(
@@ -158,6 +169,8 @@ class Launch:
         actor: str | None = None,
         caller_cwd: Path | None = None,
         decision_ids: Sequence[str] = (),
+        placement: str = "here",
+        term_placement: str | None = None,
     ) -> Launch:
         """The launch the effective ``config`` describes.
 
@@ -192,13 +205,16 @@ class Launch:
             model=config.model,
             timeout_s=config.timeout_s,
             decision_ids=tuple(decision_ids),
+            placement=placement,
+            term_placement=term_placement,
         )
 
 
-def default_actor(config: Config, mode: str) -> str:
+def default_actor(config: Config, mode: str, *, human_present: bool = True) -> str:
     """The actor of a launch without ``--actor``: ``human:<user>`` interactive, else
-    ``auto:ticket-create``."""
-    if mode == "interactive":
+    ``auto:ticket-create``. An interactive run in a window whose caller has no terminal passes
+    ``human_present=False``: a caller that cannot be asked is not a human at the keyboard."""
+    if mode == "interactive" and human_present:
         return f"human:{normalize_actor_name(config.me_name)}"
     return "auto:ticket-create"
 
@@ -256,6 +272,31 @@ def env_names(launch: Launch) -> list[str]:
     return names
 
 
+def _placement_argv(launch: Launch) -> list[str]:
+    """The placement flags of an interactive launch or resume.
+
+    ``here`` is the caller's terminal (agent-spawn implies ``--wait``); ``window`` opens a tmux
+    window, so ``--wait`` is passed and the optional termctl placement name follows. Both values
+    are checked here, whatever the caller did: only two fixed words and a name that passes the
+    flag grammar ever reach the argument vector.
+    """
+    if launch.placement not in ("here", "window"):
+        raise ValueError("the placement is here or window")
+    term = launch.term_placement
+    if term is not None and (
+        launch.placement != "window" or not re.fullmatch(grammars.TERM_PLACEMENT, term)
+    ):
+        raise ValueError("the term placement is a name and needs the placement window")
+    if launch.placement == "here":
+        return ["--placement", "here"]
+    return [
+        "--placement",
+        "window",
+        "--wait",
+        *([] if term is None else ["--term-placement", term]),
+    ]
+
+
 def build_argv(
     launch: Launch, *, result_file: Path | None = None, dry_run: bool = False
 ) -> list[str]:
@@ -278,7 +319,7 @@ def build_argv(
     if not re.fullmatch(grammars.SKILL, launch.skill):
         raise _config_error("skill", "is not a valid skill name")
     argv = ["launch", "--kind", AGENT_KIND, "--mode", launch.mode]
-    argv += ["--wait"] if headless else ["--placement", "here"]
+    argv += ["--wait"] if headless else _placement_argv(launch)
     argv += ["--skill", launch.skill]
     for directory in launch.plugin_dirs:
         argv += ["--plugin-dir", _abs_path(directory, "plugin_dirs")]
@@ -348,7 +389,7 @@ def build_resume_argv(
         raise ValueError("the mode is interactive or headless")
     headless = launch.mode == "headless"
     argv = ["resume", agent_id, "--mode", launch.mode]
-    argv += ["--no-implicit-done", "--wait"] if headless else ["--placement", "here"]
+    argv += ["--no-implicit-done", "--wait"] if headless else _placement_argv(launch)
     argv += ["--prompt-file", _abs_path(launch.prompt_file, "prompt_file")]
     if result_file is not None:
         argv += ["--result-file", _abs_path(result_file, "result_file")]
@@ -622,15 +663,25 @@ def _pre_run_error(
     escalated: bool = False,
     lower: Mapping[str, str] | None = None,
     no_run: bool | None = None,
+    window: bool = False,
 ) -> LaunchError:
     """The pre-run error table: exit 11 vetoed, exit 13 (or an escalation) escalated, else
     ``lower_failed``. ``details`` carry ``hook`` and ``lower_error`` only.
 
     ``no_run`` is true only for an exit that cannot come after a session started: not 0, not a
     run outcome (14 to 18) and not an end by a signal (129, 130, 143). A caller that knows better
-    (the kind check never starts a session) passes it."""
+    (the kind check never starts a session) passes it.
+
+    ``window`` says the launch asked for a window: an error that names termctl as the failing tool
+    (a missing or old tmux, no server, a refused placement) is then one fixed ``lower_failed``
+    that names the other ways to run, with none of the lower tools' text."""
     if no_run is None:
         no_run = exit_code is not None and exit_code not in _SESSION_EXITS
+    if window and exit_code not in (11, 13) and not escalated and _names_termctl(envelope):
+        return LaunchError(
+            "lower_failed", WINDOW_UNAVAILABLE, no_run=no_run, agent_id=agent_id,
+            details={"tool": "termctl"},
+        )  # fmt: skip
     lower_error = dict(lower) if lower is not None else _lower_error(envelope or {})
     hook = _clean((envelope or {}).get("hook"), 128)
     if exit_code == 11:
@@ -655,6 +706,11 @@ def _pre_run_error(
     if lower_error:
         details["lower_error"] = lower_error
     return LaunchError(code, text, no_run=no_run, agent_id=agent_id, details=details)
+
+
+def _names_termctl(envelope: Mapping[str, Any] | None) -> bool:
+    """True when agent-spawn's error envelope names termctl as the tool it passes a failure of."""
+    return envelope is not None and envelope.get("tool") == "termctl"
 
 
 def _phase_error(run: Run, exit_code: int | None, agent_id: str) -> LaunchError:
@@ -709,7 +765,9 @@ def kind_check(
         envelope = doc.get("error") if doc is not None else None
         envelope = envelope if isinstance(envelope, dict) else None
         agent = _agent_id(envelope.get("agent_id")) if envelope else None  # pyright: ignore[reportUnknownMemberType]
-        raise _pre_run_error(done.returncode, envelope, agent, no_run=True)  # pyright: ignore[reportUnknownArgumentType]
+        raise _pre_run_error(  # pyright: ignore[reportUnknownArgumentType]
+            done.returncode, envelope, agent, no_run=True, window=launch.windowed
+        )
     if doc is None:
         raise _signal_failure("unreadable_output")
     return _judge_plan(doc)
@@ -736,7 +794,9 @@ def kind_check_resume(
     if done.returncode != 0:
         envelope = doc.get("error") if doc is not None else None
         envelope = envelope if isinstance(envelope, dict) else None
-        raise _pre_run_error(done.returncode, envelope, None, no_run=True)  # pyright: ignore[reportUnknownArgumentType]
+        raise _pre_run_error(  # pyright: ignore[reportUnknownArgumentType]
+            done.returncode, envelope, None, no_run=True, window=launch.windowed
+        )
     if doc is None or doc.get("resume") is not True:
         raise _signal_failure("unreadable_output")
     return _judge_plan(doc)
@@ -866,7 +926,7 @@ def launch(
     and the result file; whatever it raises ends the launch with nothing spawned. (The caller
     uses it to honor a signal it remembered while this function prepared.)
     """
-    interactive = launch.mode == "interactive"
+    interactive = launch.mode == "interactive" and not launch.windowed  # owns the caller's terminal
     if interactive and tty is None:
         raise usage_error("no_terminal", "an interactive draft needs a terminal")
     with result_path(paths, launch.draft_id) as rpath:
@@ -889,7 +949,18 @@ def launch(
                 )
             timed_out = code is None
         else:
-            bound = (launch.timeout_s or HEADLESS_DEFAULT_BOUND) + WAIT_GRACE
+            # A headless run, or a window run: stdin closed, no terminal of the caller touched.
+            # A window is not bounded without a timeout (a human works in it); SIGINT is forwarded
+            # so that Ctrl-C at the caller stops the wait (the session keeps running), where a
+            # headless run ignores it.
+            if launch.windowed:
+                bound = None if launch.timeout_s is None else launch.timeout_s + WAIT_GRACE
+                forward = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
+                ignore: tuple[int, ...] = ()
+            else:
+                bound = (launch.timeout_s or HEADLESS_DEFAULT_BOUND) + WAIT_GRACE
+                forward = (signal.SIGTERM, signal.SIGHUP)
+                ignore = (signal.SIGINT,)
             if before_spawn is not None:
                 before_spawn()
             done = spawn.run(
@@ -898,15 +969,18 @@ def launch(
                 timeout=bound,
                 cwd=None,
                 max_output=KIND_CHECK_OUTPUT,
-                forward_signals=(signal.SIGTERM, signal.SIGHUP),
-                ignore_signals=(signal.SIGINT,),
+                forward_signals=forward,
+                ignore_signals=ignore,
             )
             if done.not_found:
                 raise _missing_tool()
             code, stdout, timed_out = done.returncode, done.stdout, done.timed_out
             forwarded = done.forwarded_signal
         doc = _read_result_file(rpath)
-    return _map(launch, spawn, code, doc, stdout, timed_out, forwarded, resume_agent, after_run)
+    return _map(
+        launch, spawn, code, doc, stdout, timed_out, forwarded, resume_agent, after_run,
+        window=launch.windowed,
+    )  # fmt: skip
 
 
 def _run_interactive(
@@ -990,6 +1064,8 @@ def _map(
     forwarded: int | None,
     agent_hint: str | None = None,
     after_run: int | None = None,
+    *,
+    window: bool = False,
 ) -> Launched:
     """Turn the exit code and the result document into a :class:`Launched` or a failure."""
     envelope: Mapping[str, Any] | None = None
@@ -1030,7 +1106,7 @@ def _map(
                 no_run=False,
                 details={"tool": "agent-spawn"},
             )
-        raise _pre_run_error(code, envelope, known_agent)
+        raise _pre_run_error(code, envelope, known_agent, window=window)
     if doc is not None and envelope is None and doc.get("dry_run") is None:
         run = _run(doc.get("run"), doc.get("first_working_at"))
         if run is not None and known_agent is not None:
@@ -1038,7 +1114,7 @@ def _map(
                 raise _phase_error(run, code, known_agent)
             return Launched(known_agent, run, code, "result_file", forwarded)
     if envelope is not None and code in _OUTCOME_EXITS:
-        raise _pre_run_error(code, envelope, known_agent)
+        raise _pre_run_error(code, envelope, known_agent, window=window)
     return _from_show(spec, spawn, code, known_agent, forwarded, after_run)
 
 

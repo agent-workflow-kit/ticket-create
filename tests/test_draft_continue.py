@@ -1247,6 +1247,7 @@ def test_the_config_placement_is_not_read_by_a_continuation(h: Harness) -> None:
 
 def test_a_term_placement_without_a_window_is_an_invalid_combination(h: Harness) -> None:
     store(h, "failed", failure=Failure("artifact_invalid", "done", "schema"))  # a stored `here`
+    no_agent(h)
     r = interactive(h, "--term-placement", "side")
     assert (r.code, r.error["reason"]) == (2, "invalid_combination")
     row = h.row()
