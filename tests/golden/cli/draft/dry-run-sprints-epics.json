@@ -1,0 +1,47 @@
+{
+  "draft": {
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "status": "drafting",
+    "origin": "headless",
+    "site": "main",
+    "project": "DEMO",
+    "type": null,
+    "created_key": null,
+    "created_url": null,
+    "attempts": []
+  },
+  "session": null,
+  "dry_run": true,
+  "plan": {
+    "site": "main",
+    "project": "DEMO",
+    "repo": null,
+    "type": null,
+    "skill": "ticket-create:draft-ticket",
+    "mode": "headless",
+    "kind_check": {
+      "ok": true,
+      "kind": "draft-ticket",
+      "reads_third_party": false,
+      "warnings": 0
+    },
+    "prefetch": {
+      "allowed_types": 2,
+      "required_fields": 0,
+      "duplicates": 3,
+      "parent": 0,
+      "sprints": 2,
+      "epics": 1
+    },
+    "prompt_bytes": 1738,
+    "session": {
+      "placement": null,
+      "worktree": "none",
+      "sandbox": "off",
+      "model": null,
+      "timeout": null,
+      "setting_sources": []
+    }
+  },
+  "warnings": []
+}

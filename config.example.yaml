@@ -44,6 +44,13 @@ duplicates:
   enabled: true                 # run the near-duplicate searches
   limit: 10                     # hits kept, 1 to 25
 
+# What the draft session is told about the project besides the near-duplicates: its open sprints and its open epics (read-only, best effort; a read that fails leaves its list out).
+prefetch:
+  sprints: true                 # list the active and future sprints (ticketctl derives the board from the project)
+  epics: true                   # list the open epics, so the session can offer one as the parent
+
+epic_type: Epic                 # the issue type name the epic list searches for; set it when your site names its epic type differently
+
 editor: null                    # the edit command (split with shlex, never a shell); null means $VISUAL, then $EDITOR, then vi
 
 # How long drafts are kept, counted from their last update; `prune` deletes the older ones.
