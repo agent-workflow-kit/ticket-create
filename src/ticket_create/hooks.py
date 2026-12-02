@@ -53,7 +53,7 @@ from .config import Hook, Hooks, scrub_credential_env
 from .errors import CliError
 from .log import LogWriter
 from .records import RecordInvalid
-from .sanitize import clip, sanitize
+from .sanitize import CUT_MARKER, clip, sanitize
 
 __all__ = ["MAX_OUTPUT", "MAX_REASON", "HookRunner", "build_payload", "new_event_id"]
 
@@ -175,10 +175,18 @@ def _decision_ids(res: gateway.GatewayResult) -> tuple[str, ...]:
     return tuple(dict.fromkeys(items))
 
 
+def _fit(text: str, *, cut: bool = False) -> str:
+    """``text`` within ``MAX_REASON``; a text that was or is cut ends with ``CUT_MARKER``, so
+    nobody reads a clipped reason as the whole one (a line cut already holds the marker)."""
+    if len(text) <= MAX_REASON and (not cut or text.endswith(CUT_MARKER)):
+        return text
+    return clip(text, MAX_REASON - len(CUT_MARKER)) + CUT_MARKER
+
+
 def _reason(res: gateway.GatewayResult) -> str:
     head = res.stderr[: 4 * MAX_REASON]
     text = sanitize(head, cut_lines=True).strip()
-    return clip(text, MAX_REASON)
+    return _fit(text, cut=len(res.stderr) > len(head))
 
 
 class HookRunner:
@@ -340,7 +348,7 @@ class HookRunner:
                 if cancel is not None and cancel.is_set()
                 else f"timed out after {hook.timeout_s:g} seconds"
             )
-            reason = clip(what + (f": {reason}" if reason else ""), MAX_REASON)
+            reason = _fit(what + (f": {reason}" if reason else ""), cut=reason.endswith(CUT_MARKER))
         return _Result(
             exit_code=res.returncode,
             timed_out=res.timed_out,

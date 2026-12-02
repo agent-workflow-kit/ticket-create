@@ -66,7 +66,7 @@ from .grammars import MAX_DECISION_IDS
 from .records import RecordInvalid
 from .review import FactValues, Item, build_facts, build_items, render_screen, suggested_value
 from .runtime import Context, Outcome, normalize_actor_name
-from .sanitize import sanitize
+from .sanitize import CUT_MARKER, sanitize
 from .screen_state import ScreenState, check_freeze, existing_ticket, plan_and_screen, prompt_line
 from .state import StateError, Store, open_store
 from .terminal import (
@@ -1166,12 +1166,16 @@ def sprint_after_create(
     )
 
 
-def _override_question(review: Review, planned: Planned, escalation: tc.Escalation) -> bool:
+def _override_question(
+    review: Review, planned: Planned, escalation: tc.Escalation, *, cut: bool = False
+) -> bool:
     """The second question; ``y`` only when the whole reason and the hook names were shown.
 
     The screen holds the hook names and the reason (a gutter item each) and the facts; the
     prompt line is the closed text. A size change since the draw drops the answer and draws again,
-    a refused or cut layout offers no ``y``, and anything but ``y`` or ``yes`` declines.
+    a refused or cut layout offers no ``y``, and anything but ``y`` or ``yes`` declines. ``cut``
+    says the reason was already cut before the screen was made (a hook's long stderr): ``y`` is
+    refused then too.
     """
     tty = review.tty
     if tty is None:
@@ -1194,7 +1198,7 @@ def _override_question(review: Review, planned: Planned, escalation: tc.Escalati
             answer = read_answer(tty, drawn.prompt)
             if window_size(tty) == size:
                 break
-    return answer in ("y", "yes") and not drawn.refused and drawn.cut == 0
+    return answer in ("y", "yes") and not cut and not drawn.refused and drawn.cut == 0
 
 
 def _ask_override(review: Review, approved: Approved, asked: _Escalated) -> bool:
@@ -1270,25 +1274,27 @@ def _pre_create_step(res: _Resources, review: Review, approved: Approved) -> App
     the hook cannot be skipped.
     """
     runner = res.runner
-    if runner is None or not runner.configured("pre-create"):
+    if runner is None:  # the runner is made before this step: a missing one must not skip a gate
+        raise CliError("internal", "the hook runner is missing; nothing was written")
+    if not runner.configured("pre-create"):
         return approved
     draft_id = review.entered.row.draft_id
     lease = review.entered.lease
-    fields = _pre_create_fields(review, approved)
     try:
+        fields = _pre_create_fields(review, approved)
         with lease.renewing() if lease is not None else nullcontext():
             runner.pre("pre-create", draft_id, fields)
     except CliError as err:
         doc = _result_doc(review, approved.planned)
         if err.code != "escalated":
             raise _with(err, review, doc) from None
-        escalation = tc.Escalation(
-            hooks=("pre-create",),
-            decision_ids=(),
-            reason=str(err.details.get("hook_stderr", "")) if err.details else "",
-        )
+        reason = str(err.details.get("hook_stderr", "")) if err.details else ""
+        escalation = tc.Escalation(hooks=("pre-create",), decision_ids=(), reason=reason)
         with lease.renewing() if lease is not None else nullcontext():
-            overridden = _override_question(review, approved.planned, escalation)
+            # a cut reason (the runner marks it) refuses `y` exactly as a cut screen does
+            overridden = _override_question(
+                review, approved.planned, escalation, cut=CUT_MARKER in reason
+            )
         if not overridden:
             raise _with(err, review, doc) from None
     else:
