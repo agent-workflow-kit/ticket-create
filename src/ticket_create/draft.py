@@ -281,6 +281,9 @@ def _stage(
         parent=prep.parent,
         duplicates_enabled=config.duplicates_enabled,
         duplicates_limit=config.duplicates_limit,
+        sprints_enabled=config.prefetch_sprints,
+        epics_enabled=config.prefetch_epics,
+        epic_type=config.epic_type,
         tmp_dir=tmp,
     )
     input_file: Path | None = None

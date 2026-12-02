@@ -76,6 +76,7 @@ def test_defaults_without_any_file(cfg: Cfg) -> None:
     assert c.model is None and c.timeout_s is None and c.cwd is None
     assert c.setting_sources == () and c.credential_env == () and c.env_allowlist == ()
     assert c.duplicates_enabled is True and c.duplicates_limit == 10
+    assert c.prefetch_sprints is True and c.prefetch_epics is True and c.epic_type == "Epic"
     assert c.retention_open_s == 30 * 86400 and c.retention_done_s == 90 * 86400
     assert c.artifact_bytes == 262144 and c.title_chars == 255
     assert c.templates == {} and c.projects == {} and c.editor is None
@@ -344,7 +345,20 @@ def test_repo_override_of_a_forbidden_key_is_rejected(cfg: Cfg, body: str) -> No
 
 
 @pytest.mark.parametrize(
-    "key", ["me", "mode", "timeout", "duplicates", "retention", "limits", "projects", "repos", "x"]
+    "key",
+    [
+        "me",
+        "mode",
+        "timeout",
+        "duplicates",
+        "prefetch",
+        "epic_type",
+        "retention",
+        "limits",
+        "projects",
+        "repos",
+        "x",
+    ],
 )
 def test_repo_override_of_any_unlisted_key_is_rejected(cfg: Cfg, key: str) -> None:
     with pytest.raises(ConfigError) as e:
@@ -420,6 +434,15 @@ def test_repo_value_must_be_a_mapping(cfg: Cfg) -> None:
         ("duplicates:\n  limit: true\n", "duplicates.limit"),
         ("duplicates:\n  limit: '5'\n", "duplicates.limit"),
         ("duplicates:\n  enabled: 'yes'\n", "duplicates.enabled"),
+        ("prefetch:\n  sprints: 'yes'\n", "prefetch.sprints"),
+        ("prefetch:\n  epics: 1\n", "prefetch.epics"),
+        ("prefetch:\n  epics: null\n", "prefetch.epics"),
+        ("epic_type: 5\n", "epic_type"),
+        ("epic_type: ''\n", "epic_type"),
+        ("epic_type: null\n", "epic_type"),
+        ("epic_type: '--x'\n", "epic_type"),
+        ('epic_type: "a\\nb"\n', "epic_type"),
+        ("epic_type: " + "'" + "x" * 65 + "'\n", "epic_type"),
         ("limits:\n  artifact_bytes: 4095\n", "limits.artifact_bytes"),
         ("limits:\n  artifact_bytes: 1048577\n", "limits.artifact_bytes"),
         ("limits:\n  title_chars: 0\n", "limits.title_chars"),
@@ -772,6 +795,8 @@ def test_relative_home_falls_back_to_the_passwd_home() -> None:
         "me.name",
         "duplicates.limit",
         "duplicates.enabled",
+        "prefetch.sprints",
+        "prefetch.epics",
         "retention.open",
         "limits.title_chars",
     ],
@@ -880,3 +905,50 @@ def test_a_project_repo_of_255_characters_is_accepted_and_256_is_refused(cfg: Cf
     assert c.projects["s/K"].repo == REPO_255
     e = _fails(cfg, f"projects:\n  s/K:\n    repo: {REPO_256}\n", "projects.s/K.repo")
     assert "255" in str(e) and "aaaa" not in str(e)
+
+
+# --- the sprint and epic prefetch (issue #49) -------------------------------
+
+
+def test_the_prefetch_keys_and_the_epic_type_can_be_set(cfg: Cfg) -> None:
+    c = cfg.load("prefetch:\n  sprints: false\nepic_type: Initiative\n")
+    assert c.prefetch_sprints is False and c.prefetch_epics is True
+    assert c.epic_type == "Initiative"
+    c = cfg.load("prefetch:\n  epics: false\n")
+    assert c.prefetch_sprints is True and c.prefetch_epics is False
+
+
+def test_a_drop_in_replaces_one_prefetch_key_and_keeps_the_other(cfg: Cfg) -> None:
+    cfg.main("prefetch:\n  sprints: false\n  epics: false\n")
+    cfg.dropin("20-b.yaml", "prefetch:\n  epics: true\n")
+    c = cfg.load()
+    assert c.prefetch_sprints is False and c.prefetch_epics is True
+
+
+def test_the_prefetch_keys_and_the_epic_type_are_not_read_from_the_environment(cfg: Cfg) -> None:
+    c = cfg.load(
+        env={
+            "TICKET_CREATE_PREFETCH__SPRINTS": "false",
+            "TICKET_CREATE_PREFETCH__EPICS": "false",
+            "TICKET_CREATE_EPIC_TYPE": "Initiative",
+        }
+    )
+    assert c.prefetch_sprints is True and c.prefetch_epics is True and c.epic_type == "Epic"
+
+
+def test_a_repo_epic_type_with_a_valid_value_is_rejected_as_not_allowed(cfg: Cfg) -> None:
+    with pytest.raises(ConfigError) as e:
+        cfg.load(f"repos:\n  {REPO}:\n    epic_type: Initiative\n")
+    assert key_of(e) == f"repos.{REPO}.epic_type"
+    assert "not allowed in a per-repo override" in str(e.value)
+
+
+def test_a_repo_prefetch_with_a_valid_value_is_rejected_as_not_allowed(cfg: Cfg) -> None:
+    with pytest.raises(ConfigError) as e:
+        cfg.load(f"repos:\n  {REPO}:\n    prefetch:\n      sprints: false\n")
+    assert key_of(e) == f"repos.{REPO}.prefetch"
+    assert "not allowed in a per-repo override" in str(e.value)
+
+
+def test_the_epic_type_env_variable_does_not_set_epic_type(cfg: Cfg) -> None:
+    assert cfg.load(env={"TICKET_CREATE_EPIC_TYPE": "Initiative"}).epic_type == "Epic"

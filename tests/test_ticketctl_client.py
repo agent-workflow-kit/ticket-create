@@ -271,6 +271,46 @@ def test_search_flags_a_truncated_listing(f: Fixture, tmp_path: Path) -> None:
     assert f.client.search(project="DEMO", text_file=tmp_path / "x", site="main").truncated is True
 
 
+def test_search_by_type_lists_rows_with_no_text_file(f: Fixture) -> None:
+    f.add(["search"], load_sample("ticketctl", "search-basic"), "ticketctl/cli/search.json")
+    rows = f.client.search(project="DEMO", site="main", types=("Epic",), limit=51)
+    assert rows.tickets[0].key == "DEMO-1"
+    argv = f.argv()
+    assert argv[:2] == ["search", "--json"]
+    for want in (
+        "--project=DEMO",
+        "--type=Epic",
+        "--status-category=new",
+        "--status-category=indeterminate",
+        "--limit=51",
+        "--fields=key,title,status",
+        "--site=main",
+    ):
+        assert want in argv
+    assert not any(a.startswith("--text") for a in argv)
+
+
+@pytest.mark.parametrize("bad", ["--x", "", "a\nb", "x" * 65, "\x07"])
+def test_search_refuses_a_type_outside_the_type_grammar(f: Fixture, bad: str) -> None:
+    with pytest.raises(CliError):
+        f.client.search(project="DEMO", site="main", types=(bad,))
+    assert f.sc.calls("ticketctl") == []
+
+
+def test_sprints_list_by_project_and_state_passes_no_board(f: Fixture) -> None:
+    f.add(
+        ["sprints", "list"],
+        load_sample("ticketctl", "sprints-list"),
+        "ticketctl/cli/sprints-list.json",
+    )
+    f.client.sprints_list(site="main", project="DEMO", state="active", limit=26)
+    argv = f.argv()
+    assert argv[:3] == ["sprints", "list", "--json"]
+    for want in ("--site=main", "--project=DEMO", "--state=active", "--limit=26"):
+        assert want in argv
+    assert not any(a.startswith("--board") for a in argv)
+
+
 def test_search_rejects_a_project_that_could_be_a_flag(f: Fixture, tmp_path: Path) -> None:
     with pytest.raises(CliError):
         f.client.search(project="--x", text_file=tmp_path / "x", site="main")
@@ -1586,3 +1626,19 @@ def test_f15_a_board_with_a_rejected_category_is_refused_before_a_call(
     with pytest.raises(CliError):
         f.client.sprint_add_plan("DEMO-4", sprint_id=2, site="main", actor="human:me", board=bad)
     assert f.sc.calls("ticketctl") == []
+
+
+def test_a_sprint_date_cut_never_leaves_half_a_replacement_marker(f: Fixture) -> None:
+    start = "d" * 60 + "\x1b\u202e\r\x85"
+    f.sc.add(
+        "ticketctl",
+        match=["sprints", "list"],
+        stdout=json.dumps(
+            {
+                "site": "main",
+                "sprints": [{"id": 1, "name": "x", "state": "active", "board": 1, "start": start}],
+            }
+        ),
+    )
+    (one,) = f.client.sprints_list(site="main", project="DEMO", state="active", limit=26)
+    assert one.start == "d" * 60
