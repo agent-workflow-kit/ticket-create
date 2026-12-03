@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ticket-create/cli/browse.json",
+  "title": "browse --result-file and --json",
+  "description": "The intent a `browse` picker records on exit (design guide section 10). `create` and `continue` carry exactly the one chosen draft; `back` carries none. Written only with --result-file, never for an error or a signal exit.",
+  "type": "object",
+  "properties": {
+    "intent": {
+      "enum": [
+        "create",
+        "continue",
+        "back"
+      ]
+    },
+    "selected": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs.json#/$defs/draft_id"
+      },
+      "maxItems": 1
+    }
+  },
+  "required": [
+    "intent",
+    "selected"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "intent": {
+            "const": "back"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "selected": {
+            "maxItems": 0
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "selected": {
+            "minItems": 1
+          }
+        }
+      }
+    }
+  ]
+}

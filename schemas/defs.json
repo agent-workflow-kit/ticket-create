@@ -1833,6 +1833,7 @@
         "invalid_argument",
         "missing_option",
         "no_terminal",
+        "tui_missing",
         "invalid_config",
         "input_changed",
         "declined",

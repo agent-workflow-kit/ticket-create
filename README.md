@@ -25,6 +25,12 @@ Python 3.12 or later, Linux or WSL (macOS is a local checklist, not yet verified
 uv tool install git+https://github.com/agent-workflow-kit/ticket-create
 ```
 
+The picker `ticket-create browse` is optional and needs Textual. Install it with the `tui` extra; without it `browse` exits 2 with this hint and every other command works as before.
+
+```sh
+uv tool install 'ticket-create[tui] @ git+https://github.com/agent-workflow-kit/ticket-create'
+```
+
 Then run `ticket-create validate` right away: it checks the config, the sibling tools and the skill before you start a draft.
 
 ### Required siblings
@@ -104,6 +110,8 @@ ticket-create create DRAFT_ID
 - `ticket-create validate [--probe]` checks the config, siblings, skill and templates.
 - `ticket-create export --audit` and `export --log` print the public records.
 
+- `ticket-create browse` opens a terminal picker over your drafts (needs the `tui` extra, below): `enter` shows a draft, `c` runs `create` on it, `o` runs `draft --continue`, `x` runs `discard`, `p` and `P` run `prune --dry-run` and `prune`, `/` filters, `q` quits and `?` lists the keys. Every key runs the command of the same name, so `create` still shows its own review screen and asks its own `y`. With `--result-file PATH`, `c` and `o` only write `{"intent", "selected"}` and exit, so a script or another TUI can run the command itself. Keys and rules: [Browse picker](docs/interface.md#browse-picker).
+
 Every flag is in [Commands](docs/interface.md#commands).
 
 ## Exit codes and troubleshooting
@@ -114,6 +122,7 @@ The full table is in [Exit codes](docs/interface.md#exit-codes). With `--json` e
 - 12 `tool_missing` or `tool_too_old`: install or upgrade the sibling named in `details`.
 - 12 `skill_not_found`: the skill was not found in the plugin directories searched; check `skill` and `plugin_dirs`.
 - 2 `no_terminal`: an interactive draft in this terminal needs one; use `--placement window` or `--mode headless` with a seed.
+- 2 `tui_missing` or `no_terminal` from `browse`: install the `tui` extra, or run it in a terminal.
 - 12 `lower_failed` with `details.tool` `termctl`: the window could not be opened (no tmux, tmux too old, no server); use `--placement here` or `--mode headless`.
 - 13 `needs_human`: `create` and `discard` ask a human; run them in a terminal.
 - 14 to 18: the draft session did not report (quit, killed, timed out, lost, failed). The message names `draft --continue DRAFT_ID`.
