@@ -7,7 +7,9 @@ T22 or T23. The stored status always equals ``rest_status``.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -19,14 +21,21 @@ from ticket_create.drafts import (
     Sprint,
     get_draft,
     insert_attempt,
-    resolve_attempt,
     rest_status,
     update_draft,
 )
-from ticket_create.state import Store
+from ticket_create.state import Store, open_store
 from ticket_create.transitions import TABLE, Refused, UndefinedTransition
 
-from .test_transitions import D0, SHA, apply, build, env, store  # noqa: F401
+from .test_transitions import D0, SHA, apply, build
+
+
+@pytest.fixture
+def store(tmp_path: Path) -> Iterator[Store]:
+    env = {"XDG_STATE_HOME": str(tmp_path / "xdg"), "HOME": str(tmp_path / "home")}
+    with open_store(env) as s:
+        yield s
+
 
 A = Link("Blocks", "outward", "PROJ-1")
 B = Link("Relates", "inward", "PROJ-2")

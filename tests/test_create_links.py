@@ -25,7 +25,7 @@ from ticket_create.terminal import Tty
 from .create_support import Env
 from .support import load_sample
 from .test_create_finish import audit_records, guarded_signals, lease_count, log_events  # noqa: F401
-from .test_create_write import answer_ok, approve, go, writes
+from .test_create_write import answer_ok, approve, go
 from .test_siblings import install_fakes
 from .test_ticketctl_client import envelope
 
@@ -129,12 +129,13 @@ def make_env(
     status: str = "ready",
     ticketctl_version: str = "ticketctl 0.42.2\n",
     gets: bool = True,
+    plan: dict[str, Any] | None = None,
     **seed: Any,
 ) -> Env:
     e = Env(tmp_path)
     e.env["PATH"] = str(install_fakes(tmp_path, e.scenario, ("ticketctl",)))
     e.seed(status=status, links=held, **seed)
-    e.plan(times=None)
+    e.plan(plan, times=None)
     version(e, ticketctl_version)
     for link in held if gets else ():
         script_get(e, link.other)
@@ -691,3 +692,218 @@ def test_the_link_only_done_golden(
     code, out, _ = go(e, "--json")
     assert code == 0 and out.isascii()
     golden.assert_golden("cli", "create", "links-only-done", settle(json.loads(out)))
+
+
+# --- the screen, on a pseudo-terminal -------------------------------------------------------------
+
+
+def pty_env(tmp_path: Path, held: tuple[Link, ...] = (BLOCKS, RELATES), **kw: Any) -> Env:
+    e = Env(tmp_path)
+    e.env["PATH"] = str(install_fakes(tmp_path, e.scenario, ("ticketctl",)))
+    e.seed(links=held)
+    e.plan(times=None)
+    version(e)
+    for link in held:
+        script_get(e, link.other, **kw)
+    return e
+
+
+def test_the_screen_shows_each_link_above_the_line_with_the_glossary_and_the_links_row(
+    pty: Any, tmp_path: Path
+) -> None:
+    from .test_create_write import start
+
+    e = pty_env(tmp_path, title="A <b>hostile</b> title \x1b[31m")
+    s = start(pty, e)
+    s.wait_for("Create this ticket? [y/N]")
+    screen = s.screen
+    assert "Blocks outward PROJ-1 (the new ticket is the source)" in screen
+    assert "Relates inward PROJ-2 (the new ticket is the target)" in screen
+    assert "outward: the new ticket is the source; inward: the new ticket is the target" in screen
+    assert "Story: A <b>hostile</b> title" in screen  # provider text, above the line only
+    assert "\x1b[31m" not in screen
+    rows = screen.splitlines()
+    facts = [r for r in rows if r.startswith(("links:", "fields:", "sprint", "origin:"))]
+    assert "links: 2" in facts
+    s.line("n")
+    assert s.wait_exit() == 20
+    assert [a for a in e.calls() if a[:2] == ["create", "--yes"]] == []  # nothing was written
+    assert link_calls(e) == []  # and no link was planned before the ticket exists
+
+
+def test_y_is_refused_while_a_link_item_is_cut_until_v_has_shown_it(
+    pty: Any, tmp_path: Path
+) -> None:
+    from .test_create_write import start
+
+    long_title = "\n".join(f"line {i} of a very long title of the other ticket" for i in range(40))
+    e = pty_env(tmp_path, held=(BLOCKS,), title=long_title)
+    answer_ok(e)
+    script_plan(e, "PROJ-1")
+    script_write_ok(e, "PROJ-1")
+    s = start(pty, e, rows=19)
+    s.wait_for("item(s) are cut")
+    s.line("y")  # refused: a cut item has not been shown
+    assert s.wait_exit() == 20
+    assert [a for a in e.calls() if a[:2] == ["create", "--yes"]] == []
+    assert link_calls(e) == []
+
+
+def test_accept_with_links_names_them_in_the_prompt_and_writes_them_under_the_same_yes(
+    pty: Any, tmp_path: Path
+) -> None:
+    from .create_support import plan_doc
+    from .test_create_write import start
+
+    e = Env(tmp_path)
+    e.env["PATH"] = str(install_fakes(tmp_path, e.scenario, ("ticketctl",)))
+    e.seed(links=(BLOCKS, RELATES))
+    e.plan(plan_doc(steps=False, match="PROJ-7", description="Stored body"), times=None)
+    version(e)
+    for key in ("PROJ-1", "PROJ-2", "PROJ-7"):
+        script_get(e, key)
+    for other, kind, direction in (
+        ("PROJ-1", "Blocks", "outward"),
+        ("PROJ-2", "Relates", "inward"),
+    ):
+        script_plan(e, other, kind=kind, direction=direction)
+        script_write_ok(e, other)
+    s = start(pty, e)
+    s.wait_for("Type accept to record it and add them, anything else cancels:")
+    assert "2 link(s) are added to it." in s.screen.replace("\n", "")  # the line wraps
+    s.line("y")  # y is not accepted on this screen
+    assert s.wait_exit() == 20
+    assert link_calls(e) == []
+
+
+def test_accept_with_links_runs_the_link_step_after_recording_the_ticket(
+    pty: Any, tmp_path: Path
+) -> None:
+    from .create_support import plan_doc
+    from .test_create_write import start
+
+    e = Env(tmp_path)
+    e.env["PATH"] = str(install_fakes(tmp_path, e.scenario, ("ticketctl",)))
+    e.seed(links=(BLOCKS, RELATES))
+    e.plan(plan_doc(steps=False, match="PROJ-7", description="Stored body"), times=None)
+    version(e)
+    for key in ("PROJ-1", "PROJ-2", "PROJ-7"):
+        script_get(e, key)
+    for other, kind, direction in (
+        ("PROJ-1", "Blocks", "outward"),
+        ("PROJ-2", "Relates", "inward"),
+    ):
+        script_plan(e, other, kind=kind, direction=direction)
+        script_write_ok(e, other)
+    s = start(pty, e)
+    s.wait_for("Type accept to record it and add them")
+    s.line("accept")
+    assert s.wait_exit() == 0
+    row = e.row()
+    assert row.created_key == "PROJ-7" and row.status == "created"
+    assert [x.step for x in row.links] == ["done", "done"]
+    assert [a[2] for a in link_writes(e)] == ["PROJ-7", "PROJ-7"]  # the existing ticket
+    assert [a for a in e.calls() if a[:2] == ["create", "--yes"]] == []  # accept never creates
+
+
+# --- signals in the write window -----------------------------------------------------------
+
+
+def signal_in_first_link_write(monkeypatch: pytest.MonkeyPatch, signum: int) -> None:
+    import signal as sig
+
+    from ticket_create import ticketctl_client as tc
+
+    real = tc.Client.link_add_write
+
+    def write(self: tc.Client, *args: Any, **kw: Any) -> tc.LinkWrite:
+        sig.raise_signal(signum)  # remembered, not raised: the signals are deferred
+        return real(self, *args, **kw)
+
+    monkeypatch.setattr(tc.Client, "link_add_write", write)
+
+
+@pytest.mark.parametrize("name", ["SIGINT", "SIGHUP", "SIGTERM"])
+def test_a_signal_in_a_link_write_starts_no_further_write_and_never_changes_the_exit(
+    env: Env, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    import signal as sig
+
+    answer_ok(env)
+    for other, kind, direction in (
+        ("PROJ-1", "Blocks", "outward"),
+        ("PROJ-2", "Relates", "inward"),
+    ):
+        script_plan(env, other, kind=kind, direction=direction)
+        script_write_ok(env, other)
+    signal_in_first_link_write(monkeypatch, int(getattr(sig, name)))
+    code, out, _ = go(env, "--json")
+    assert code == 12, out  # the partial of the writes sent, never 130, 129 or 143
+    assert json.loads(out)["error"]["code"] == "partial"
+    assert len(link_writes(env)) == 1  # the second link was not started
+    assert steps(env) == ["done", "pending"] and env.row().status == "links_failed"
+    closed = [
+        r for r in audit_records(env) if r["action"] == "link_add" and r["phase"] == "outcome"
+    ]
+    assert [r["result"]["outcome"] for r in closed] == ["done"]
+    assert lease_count(env) == 0
+
+
+def test_every_attempted_link_record_is_closed_even_when_the_audit_outcome_is_unknown(
+    env: Env,
+) -> None:
+    answer_ok(env)
+    script_plan(env, "PROJ-1")
+    env.scenario.add(
+        "ticketctl", match=["link", "add", "--yes", "--other=PROJ-1"], stdout="{", exit=1
+    )
+    code, _, _ = go(env, "--json")
+    assert code == 12
+    attempted = [r["attempt_id"] for r in audit_records(env) if r["phase"] == "attempted"]
+    outcomes = [r["attempt_id"] for r in audit_records(env) if r["phase"] == "outcome"]
+    assert sorted(attempted) == sorted(outcomes)
+
+
+# --- --again --------------------------------------------------------------------------------------
+
+
+def test_again_takes_the_calls_links_and_never_copies_a_done_link(
+    tmp_path: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from .create_support import KEY0, plan_doc
+
+    e = failed_draft(tmp_path, pty_tty, monkeypatch, plan=plan_doc(key=f"{KEY0}:1"))
+    script_get(e, "PROJ-9")
+    answer_ok(e)
+    script_plan(e, "PROJ-9", kind="Clones", direction="inward")
+    script_write_ok(e, "PROJ-9")
+    code, out, _ = go(e, "--json", "--again", "--link", "Clones:inward:PROJ-9")
+    assert code == 0, out
+    row = e.row()
+    assert row.generation == 1 and row.status == "created"
+    assert [(x.type, x.other, x.step) for x in row.links] == [("Clones", "PROJ-9", "done")]
+    assert [a[2] for a in link_writes(e)] == [KEY]  # the new ticket, not the old one
+
+
+def test_a_declined_again_leaves_the_stored_links_alone(
+    tmp_path: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ticket_create.create import Cancelled, Review
+
+    from .create_support import KEY0, plan_doc
+
+    e = failed_draft(tmp_path, pty_tty, monkeypatch, plan=plan_doc(key=f"{KEY0}:1"))
+    script_get(e, "PROJ-9")
+
+    def decline(self: Review, tty: Tty) -> Cancelled:
+        planned = self.plan()
+        self.save_overrides()
+        return Cancelled(planned)
+
+    monkeypatch.setattr(Review, "interactive", decline)
+    before = e.row().links
+    code, _, _ = go(e, "--json", "--again", "--link", "Clones:inward:PROJ-9")
+    assert code == 20
+    after = e.row()
+    assert after.links == before and after.generation == 0 and after.status == "links_failed"
+    assert "links" not in after.overrides  # nothing of them is saved: T25 sets them, not T24

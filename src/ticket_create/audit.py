@@ -228,7 +228,9 @@ def _check_pairing(entry: AuditEntry) -> None:
         if entry.attempt_id is None:
             raise RecordInvalid("audit record: an attempted record needs an attempt id")
         if entry.action not in WRITE_ACTIONS:
-            raise RecordInvalid("audit record: an attempted record needs the action create, sprint_add or link_add")
+            raise RecordInvalid(
+                "audit record: an attempted record needs the action create, sprint_add or link_add"
+            )
         if outcome != "attempted" or set(entry.result or {}) != {"outcome"}:
             raise RecordInvalid(
                 "audit record: an attempted record needs the result outcome attempted only"

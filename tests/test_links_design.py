@@ -431,7 +431,7 @@ def test_the_design_entry_and_the_plan_stage_exist() -> None:
     assert "(1) reusing `sprint_failed`" in DESIGN
     assert re.search(r"^\| V-21 \|", DESIGN, re.M) and "W22" in DESIGN
     assert "## Stage 7: link creation" in PLAN
-    assert "**Status**: Design written (this change). Code: Not Started." in PLAN
+    assert "**Status**: Design written (D-38). Code: implemented by the #50 code change" in PLAN
     assert "Migration 4" in DESIGN and "foreign_key_check" in DESIGN
     assert "migration 4" in INTERFACE
 
