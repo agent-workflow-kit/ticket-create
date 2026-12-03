@@ -24,12 +24,14 @@ import argparse
 import re
 import sys
 import threading
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any, Final
 
 from . import gateway, manage, terminal
-from .editor import _POLL, DEFAULT_GRACE, _end_for_signal, _forwarded_signals
+from .editor import DEFAULT_GRACE, POLL, end_for_signal, forwarded_signals
 from .errors import CliError, usage_error
 from .gateway import InteractiveStartError
 from .grammars import DRAFT_ID_LEN
@@ -42,6 +44,8 @@ CHILD_TIMEOUT: Final = 120.0
 CHILD_MAX_OUTPUT: Final = 1024 * 1024
 SHOWN_TEXT_MAX: Final = 64 * 1024
 CUT_MARKER: Final = "\n<...>"
+PRUNE_WINDOW: Final = 3.0
+"""Seconds the first press of ``P`` waits for the second."""
 
 TUI_HINT: Final = (
     "browse needs the tui extra: uv tool install "
@@ -197,12 +201,13 @@ def load_rows(ctx: Context, *, include_created: bool) -> list[Row]:
 class Model:
     """Rows, filters and the selection; no I/O and no Textual."""
 
-    def __init__(self) -> None:
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
         self.rows: list[Row] = []
         self.query = ""
         self.status_filter: str | None = None
         self.selected: str | None = None
-        self._prune_armed = False
+        self._prune_armed_at: float | None = None
 
     @property
     def statuses(self) -> tuple[str, ...]:
@@ -287,13 +292,18 @@ class Model:
         return None
 
     def press_prune(self) -> bool:
-        """True on the second press in a row (the confirmation); the first only arms it."""
-        confirmed = self._prune_armed
-        self._prune_armed = not confirmed
-        return confirmed
+        """True on the second press within ``PRUNE_WINDOW`` seconds (the confirmation); the first
+        press, or one after the window, only arms it."""
+        now = self._clock()
+        armed = self._prune_armed_at
+        if armed is not None and now - armed <= PRUNE_WINDOW:
+            self._prune_armed_at = None
+            return True
+        self._prune_armed_at = now
+        return False
 
     def cancel_prune(self) -> None:
-        self._prune_armed = False
+        self._prune_armed_at = None
 
 
 # --- the intent ----------------------------------------------------------------------------
@@ -361,6 +371,7 @@ def run_on_terminal(
     env: Mapping[str, str],
     tty: terminal.Tty | None = None,
     grace: float = DEFAULT_GRACE,
+    pending: list[int] | None = None,
 ) -> int | None:
     """Run a child on the human's terminal and return its exit code (negative for a signal,
     ``None`` when it could not be started).
@@ -368,28 +379,34 @@ def run_on_terminal(
     The caller has left its own screen. The terminal is snapshotted before and restored after
     on every exit (``terminal_session``). SIGTERM and SIGHUP sent to us are forwarded to the
     child's group (SIGKILL after ``grace``) and end the call with ``SignalExit``; SIGINT is
-    ignored while the child owns the terminal.
+    ignored while the child owns the terminal (a real Ctrl-C reaches the child's foreground
+    group). The handlers are installed before the terminal is opened, and a signal that arrived
+    before the child starts ends the call without starting it. A caller that installed
+    ``forwarded_signals`` itself (before leaving its screen) passes its ``pending`` list.
     """
-    own = tty if tty is not None else terminal.open_tty()
-    try:
-        with terminal.terminal_session(own), _forwarded_signals() as pending:
-            try:
-                proc = gateway.start_interactive(argv, env=env, tty_fd=own.fd)
-            except InteractiveStartError:
-                return None
-            try:
-                while True:
-                    exited = proc.wait(_POLL)
-                    if pending:
-                        _end_for_signal(proc, pending, grace)
-                    if exited:
-                        break
-            finally:
-                proc.close()
-            return proc.returncode
-    finally:
-        if tty is None:
-            own.close()
+    with nullcontext(pending) if pending is not None else forwarded_signals() as seen:
+        own = tty if tty is not None else terminal.open_tty()
+        try:
+            with terminal.terminal_session(own):
+                if seen:
+                    raise terminal.signal_exit(seen[0])
+                try:
+                    proc = gateway.start_interactive(argv, env=env, tty_fd=own.fd)
+                except InteractiveStartError:
+                    return None
+                try:
+                    while True:
+                        exited = proc.wait(POLL)
+                        if seen:
+                            end_for_signal(proc, seen, grace)
+                        if exited:
+                            break
+                finally:
+                    proc.close()
+                return proc.returncode
+        finally:
+            if tty is None:
+                own.close()
 
 
 # --- the command ---------------------------------------------------------------------------

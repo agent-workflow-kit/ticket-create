@@ -24,11 +24,13 @@ from rich.text import Text
 from textual.app import App, ComposeResult, SuspendNotSupported
 from textual.binding import Binding, BindingType
 from textual.containers import VerticalScroll
+from textual.events import Key
 from textual.message import Message
 from textual.widgets import DataTable, Footer, Header, Input, Static
 
 from . import browse, terminal
 from .browse import ACTIONS, AppOutcome, ChildResult, Model, Row
+from .editor import forwarded_signals
 from .errors import CliError
 from .runtime import Context
 from .sanitize import sanitize
@@ -36,7 +38,7 @@ from .terminal import SignalExit
 
 Loader = Callable[[bool], list[Row]]
 Captured = Callable[[list[str], threading.Event], ChildResult]
-OnTerminal = Callable[[list[str]], int | None]
+OnTerminal = Callable[[list[str], list[int]], int | None]
 ArgvBuilder = Callable[[str, str | None], list[str]]
 
 HELP = (
@@ -70,6 +72,7 @@ class BrowseApp(App[AppOutcome]):
     tests replace; ``run_app`` fills them with the real ones."""
 
     TITLE = "ticket-create browse"
+    ENABLE_COMMAND_PALETTE = False  # its screenshot command would write drafts' titles to disk
     CSS = """
     #table { height: 2fr; }
     #empty { height: auto; padding: 0 1; }
@@ -79,6 +82,7 @@ class BrowseApp(App[AppOutcome]):
     """
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding("q", "quit_picker", "Quit"),
+        Binding("ctrl+q", "quit_picker", "Quit", show=False, priority=True),
         Binding("question_mark", "help", "Help"),
         Binding("r", "refresh", "Refresh"),
         Binding("slash", "filter", "Filter"),
@@ -104,9 +108,10 @@ class BrowseApp(App[AppOutcome]):
         focus: str | None = None,
         record_intents: bool = False,
         handle_signals: bool = False,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        super().__init__()
-        self.model = Model()
+        super().__init__(ansi_color=True)  # the terminal's own colours, no opaque theme
+        self.model = Model(clock)
         self._load, self._captured, self._on_terminal, self._argv = (
             load,
             captured,
@@ -142,6 +147,7 @@ class BrowseApp(App[AppOutcome]):
         yield Footer()
 
     async def on_mount(self) -> None:
+        self.theme = "ansi-dark"  # default colours of the terminal, no opaque background
         table = self.query_one("#table", DataTable)
         table.add_columns("id", "status", "agent", "updated", "where", "title")
         table.focus()
@@ -266,6 +272,10 @@ class BrowseApp(App[AppOutcome]):
     def _after(self) -> None:
         self.model.cancel_prune()
 
+    def on_key(self, event: Key) -> None:
+        if event.key != "P":
+            self.model.cancel_prune()
+
     def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
         key = event.row_key.value
         if not self._rebuilding and key is not None:
@@ -353,7 +363,10 @@ class BrowseApp(App[AppOutcome]):
         if self.model.press_prune():
             self._run_captured("prune")
         else:
-            self._say("press P again to run prune; any other key cancels")
+            self._say(
+                f"press P again within {browse.PRUNE_WINDOW:g} seconds to run prune; "
+                "any other key cancels"
+            )
 
     # --- running commands --------------------------------------------------------------
 
@@ -391,9 +404,8 @@ class BrowseApp(App[AppOutcome]):
             else ("did not run" if code is None else f"exited {code}")
         )
         if message.action in ("show", "show_body"):
-            if message.draft_id != self.model.selected:
-                return  # the selection moved on: this text is for another draft
-            self._set_detail(message.result.text or f"({verb} printed nothing)")
+            if message.draft_id == self.model.selected:  # else: the text is for another draft
+                self._set_detail(message.result.text or f"({verb} printed nothing)")
         else:
             self._set_detail(message.result.text or f"({verb} printed nothing)")
             self._start_load()
@@ -410,8 +422,11 @@ class BrowseApp(App[AppOutcome]):
             return
         argv = self._argv(name, chosen)
         try:
-            with self.suspend():
-                code = self._on_terminal(argv)
+            with forwarded_signals() as pending:
+                with self.suspend():
+                    code = self._on_terminal(argv, pending)
+                if pending:  # a signal in the moments around the command is never lost
+                    raise terminal.signal_exit(pending[0])
         except SignalExit as sig:
             self._finish(AppOutcome(signal=sig.signum or int(signal.SIGTERM)))
             return
@@ -430,7 +445,7 @@ def run_app(ctx: Context, *, focus: str | None, record_intents: bool) -> AppOutc
     app = BrowseApp(
         load=lambda include: browse.load_rows(ctx, include_created=include),
         captured=lambda argv, cancel: browse.run_captured(argv, env=env, cancel=cancel),
-        on_terminal=lambda argv: browse.run_on_terminal(argv, env=env),
+        on_terminal=lambda argv, pending: browse.run_on_terminal(argv, env=env, pending=pending),
         argv=lambda name, draft_id: browse.child_argv(name, draft_id, fwd),
         focus=focus,
         record_intents=record_intents,
@@ -439,6 +454,7 @@ def run_app(ctx: Context, *, focus: str | None, record_intents: bool) -> AppOutc
     result: Any = None
     with terminal.open_tty() as tty, terminal.raise_on_signals(), terminal.terminal_session(tty):
         result = app.run()
+        terminal.reinstall_raise_on_signals()  # the loop's close gave the signals back
     if isinstance(result, AppOutcome):
         return result
     return AppOutcome(error="the screen ended with an error")

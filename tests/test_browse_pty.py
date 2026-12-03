@@ -48,6 +48,19 @@ def test_it_draws_the_list_and_q_quits_with_exit_0(world: World, pty: Start) -> 
     assert restored(session)
 
 
+def test_the_screen_sets_no_background_colour_so_the_terminal_theme_shows(
+    world: World, pty: Start
+) -> None:
+    world.draft(1, "ready", title="first title")
+    session = start(pty)
+    session.wait_for("first title")
+    session.send("q")
+    assert session.wait_exit() == 0
+    raw = bytes(session.raw)
+    assert b"first title" in raw
+    assert b"48;5;" not in raw and b"48;2;" not in raw
+
+
 def restored(session: PtySession) -> bool:
     """The terminal modes the picker and Textual turn on are off again after the exit."""
     e = session.emulator
@@ -195,3 +208,12 @@ def test_sigterm_is_forwarded_to_the_command_and_the_terminal_comes_back(pty: St
     session.wait_for("signal-exit=143 restored=True")
     assert session.wait_exit() == 143
     assert not child.exists()  # the command did not outlive the picker's SIGTERM exit
+
+
+def test_a_signal_that_arrived_before_the_command_starts_ends_the_call_without_starting_it(
+    pty: Start,
+) -> None:
+    session = probe(pty, "early")
+    session.wait_for("signal-exit=143 restored=True")
+    assert session.wait_exit() == 143
+    assert "child-pid" not in session.screen

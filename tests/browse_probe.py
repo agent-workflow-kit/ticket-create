@@ -2,12 +2,14 @@
 
 It runs a child on the terminal it was started on through ``browse.run_on_terminal`` and prints
 one line per fact a test waits for. Modes: ``raw`` (the child switches the terminal to raw mode
-and exits 3), ``hang`` (the child prints its pid and waits; a SIGTERM to the probe must end both).
+and exits 3), ``hang`` (the child prints its pid and waits; a SIGTERM to the probe must end both)
+and ``early`` (a SIGTERM is already pending when the call starts: the child must never start).
 """
 
 from __future__ import annotations
 
 import os
+import signal
 import sys
 import termios
 
@@ -27,6 +29,7 @@ def say(text: str) -> None:
 
 def main(mode: str) -> int:
     child = RAW_CHILD if mode == "raw" else HANG_CHILD
+    early = [int(signal.SIGTERM)] if mode == "early" else None
     argv = [sys.executable, "-c", child]
     env = {"PATH": ""}
     with terminal.open_tty() as tty:
@@ -34,7 +37,7 @@ def main(mode: str) -> int:
         say("probe-ready")
         try:
             with terminal.raise_on_signals():
-                code = browse.run_on_terminal(argv, env=env, tty=tty, grace=2.0)
+                code = browse.run_on_terminal(argv, env=env, tty=tty, grace=2.0, pending=early)
         except terminal.SignalExit as sig:
             say(f"signal-exit={sig.code} restored={termios.tcgetattr(tty.fd) == before}")
             return sig.code

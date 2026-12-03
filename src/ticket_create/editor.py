@@ -33,7 +33,7 @@ from .terminal import SignalExit, Tty, terminal_session
 
 DEFAULT_GRACE = 5.0
 """Seconds an editor gets to end after a forwarded SIGTERM or SIGHUP before SIGKILL."""
-_POLL = 0.05
+POLL = 0.05
 _SIGNAL_CODES = {signal.SIGHUP: 129, signal.SIGTERM: 143}
 
 
@@ -108,7 +108,7 @@ def parse(text: str, title_chars: int) -> Edited | EditorAbort:
 
 
 @contextmanager
-def _forwarded_signals() -> Iterator[list[int]]:
+def forwarded_signals() -> Iterator[list[int]]:
     """Collect SIGHUP and SIGTERM for forwarding to the editor and ignore SIGINT.
 
     The editor owns the terminal, so a Ctrl-C reaches it and not us; a SIGINT sent to us
@@ -140,7 +140,7 @@ def _forwarded_signals() -> Iterator[list[int]]:
             signal.signal(sig, old)
 
 
-def _end_for_signal(proc: InteractiveProcess, pending: list[int], grace: float) -> NoReturn:
+def end_for_signal(proc: InteractiveProcess, pending: list[int], grace: float) -> NoReturn:
     """Forward the first signal, give the editor ``grace`` seconds, then raise the signal exit.
 
     A second signal while the editor is still running ends the wait at once (the group is
@@ -150,7 +150,7 @@ def _end_for_signal(proc: InteractiveProcess, pending: list[int], grace: float) 
     seen = len(pending)
     proc.send_signal(first)
     deadline = time.monotonic() + grace
-    while not proc.wait(_POLL):
+    while not proc.wait(POLL):
         if len(pending) > seen or time.monotonic() >= deadline:
             proc.close()
             break
@@ -180,16 +180,16 @@ def run_editor(
     except EditorCommandError as exc:
         return EditorAbort("editor_command_invalid", str(exc))
     child_env = scrub_credential_env(source, config.credential_env)
-    with terminal_session(tty), _forwarded_signals() as pending:
+    with terminal_session(tty), forwarded_signals() as pending:
         try:
             proc = start_interactive([*argv, str(path)], env=child_env, tty_fd=tty.fd)
         except InteractiveStartError as exc:
             return EditorAbort("editor_not_started", sanitize(str(exc)))
         try:
             while True:
-                exited = proc.wait(_POLL)
+                exited = proc.wait(POLL)
                 if pending:  # also when the editor ended first: a signal is never lost
-                    _end_for_signal(proc, pending, grace)
+                    end_for_signal(proc, pending, grace)
                 if exited:
                     break
         finally:

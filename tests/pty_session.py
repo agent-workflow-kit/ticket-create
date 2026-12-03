@@ -73,6 +73,8 @@ class PtySession:
         self.emulator = Emulator(rows, cols)
         self.timeout = timeout
         self.eof_seen = False
+        self.raw = bytearray()
+        """Every byte read so far, for a test that checks the raw sequences."""
         self.expect_unhandled = False
         """Set by a test that deliberately prints sequences the emulator does not model."""
 
@@ -115,6 +117,7 @@ class PtySession:
         if data == b"":
             self.eof_seen = True
             return False
+        self.raw += data
         self.emulator.feed(data)
         return True
 

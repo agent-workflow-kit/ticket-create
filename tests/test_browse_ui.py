@@ -14,6 +14,7 @@ import threading
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -45,6 +46,7 @@ class Fakes:
     rows: list[Row] = field(default_factory=list)
     created_rows: list[Row] = field(default_factory=list)
     fail: str | None = None
+    fail_exc: Exception | None = None
     loads: list[bool] = field(default_factory=list)
     captured_argv: list[list[str]] = field(default_factory=list)
     terminal_argv: list[list[str]] = field(default_factory=list)
@@ -52,10 +54,13 @@ class Fakes:
     captured_code: int | None = 0
     terminal_code: int | None = 0
     terminal_raises: BaseException | None = None
+    terminal_signal: int | None = None
     release: threading.Event | None = None
 
     def load(self, include_created: bool) -> list[Row]:
         self.loads.append(include_created)
+        if self.fail_exc is not None:
+            raise self.fail_exc
         if self.fail is not None:
             raise CliError("internal", self.fail)
         return self.rows + (self.created_rows if include_created else [])
@@ -66,8 +71,10 @@ class Fakes:
             self.release.wait(5)
         return ChildResult(self.captured_code, self.captured_text)
 
-    def on_terminal(self, argv: list[str]) -> int | None:
+    def on_terminal(self, argv: list[str], pending: list[int]) -> int | None:
         self.terminal_argv.append(argv)
+        if self.terminal_signal is not None:
+            pending.append(self.terminal_signal)  # as the signal handler of the real run would
         if self.terminal_raises is not None:
             raise self.terminal_raises
         return self.terminal_code
@@ -311,8 +318,9 @@ def test_a_slow_show_for_another_draft_does_not_replace_the_detail() -> None:
         await pilot.press("down")
         assert fakes.release is not None
         fakes.release.set()
-        await pilot.pause(0.2)
-        assert app._detail.plain != "detail text"
+        await settle(pilot, lambda: "show exited 0" in app._status_text())
+        assert app._detail.plain == ""  # nothing was shown: the text was for the other draft
+        assert "running" not in app._status_text()
 
     drive(app, script)
 
@@ -491,3 +499,224 @@ def test_help_lists_the_keys() -> None:
         assert "q quit" in app._detail.plain and "press twice" in app._detail.plain
 
     drive(app, script)
+
+
+# --- review round 1 ------------------------------------------------------------------------
+
+HOSTILE = "\x1b[2J\x1b]0;pwned\x07evil\nnext [red]x[/red]"
+
+
+def test_ctrl_q_is_the_same_quit_as_q() -> None:
+    app = Fakes(rows=[mkrow(1)]).app()
+
+    async def script(pilot: Any) -> None:
+        await pilot.press("ctrl+q")
+
+    assert drive(app, script) == AppOutcome("back", ())
+
+
+def test_the_command_palette_is_off_so_ctrl_p_does_nothing_and_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "private-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(home)
+    app = Fakes(rows=[mkrow(1)]).app()
+
+    async def script(pilot: Any) -> None:
+        await pilot.press("ctrl+p")
+        await pilot.pause()
+        assert len(app.screen_stack) == 1
+        assert app.use_command_palette is False
+
+    assert drive(app, script) is None
+    assert list(home.iterdir()) == []
+
+
+def test_the_screen_uses_the_terminal_colours() -> None:
+    app = Fakes(rows=[mkrow(1)]).app()
+
+    async def script(pilot: Any) -> None:
+        assert app.ansi_color is True and app.native_ansi_color
+        assert app.theme == "ansi-dark"
+
+    drive(app, script)
+
+
+@pytest.mark.parametrize("title", ["[red]x[/red]", "[link=http://x]y[/link]", "\\[escaped]"])
+def test_a_markup_like_title_is_a_plain_text_cell_with_no_spans(title: str) -> None:
+    app = Fakes(rows=[mkrow(1, title=title)]).app()
+
+    async def script(pilot: Any) -> None:
+        table = app.query_one("#table", DataTable)
+        cell = table.get_cell(ident(1), table.ordered_columns[-1].key)
+        assert isinstance(cell, Text)
+        assert cell.plain == title and cell.spans == []
+
+    drive(app, script)
+
+
+def test_every_cell_is_a_text_with_no_spans() -> None:
+    app = Fakes(rows=[mkrow(1, title="[b]t[/b]")]).app()
+
+    async def script(pilot: Any) -> None:
+        table = app.query_one("#table", DataTable)
+        cells = table.get_row(ident(1))
+        assert len(cells) == 6
+        assert all(isinstance(c, Text) and c.spans == [] for c in cells)
+
+    drive(app, script)
+
+
+def test_a_hostile_load_error_is_sanitized_everywhere_it_is_shown() -> None:
+    app = Fakes(fail=HOSTILE).app()
+
+    async def script(pilot: Any) -> None:
+        shown = app._status_text()
+        assert "\x1b" not in app._load_error and "\x07" not in app._load_error
+        assert "\x1b" not in shown and "\x07" not in shown
+        assert "<U+001B>" in app._load_error
+        status = app.query_one("#status", Static).content
+        assert isinstance(status, Text) and "\x1b" not in status.plain
+
+    drive(app, script)
+
+
+def test_a_hostile_exception_name_is_sanitized_too() -> None:
+    name = "Bad\x1b[2JError"
+    app = Fakes(fail_exc=type(name, (Exception,), {})("x")).app()
+
+    async def script(pilot: Any) -> None:
+        assert app._load_error == "Bad<U+001B>[2JError"
+
+    drive(app, script)
+
+
+def test_a_hostile_notice_is_sanitized_on_one_line_and_bounded() -> None:
+    app = Fakes(rows=[mkrow(1)]).app()
+
+    async def script(pilot: Any) -> None:
+        app._say(HOSTILE + "z" * 500)
+        assert "\x1b" not in app._notice and "\x07" not in app._notice and "\n" not in app._notice
+        assert "<U+001B>" in app._notice and len(app._notice) <= 200
+        status = app.query_one("#status", Static).content
+        assert isinstance(status, Text) and "\x1b" not in status.plain and "\n" not in status.plain
+
+    drive(app, script)
+
+
+def test_a_notice_from_a_child_failure_has_no_child_text() -> None:
+    fakes = Fakes(rows=[mkrow(1)], captured_text=HOSTILE, captured_code=7)
+    app = fakes.app()
+
+    async def script(pilot: Any) -> None:
+        await pilot.press("enter")
+        await settle(pilot, lambda: "show exited 7" in app._status_text())
+        assert "\x1b" not in app._status_text() and "pwned" not in app._status_text()
+
+    drive(app, script)
+
+
+def test_the_running_notice_is_replaced_even_when_the_selection_moved() -> None:
+    fakes = Fakes(rows=[mkrow(1), mkrow(2)])
+    fakes.release = threading.Event()
+    app = fakes.app()
+
+    async def script(pilot: Any) -> None:
+        await pilot.press("enter")
+        await settle(pilot, lambda: "running show" in app._status_text())
+        await pilot.press("down")
+        assert fakes.release is not None
+        fakes.release.set()
+        await settle(pilot, lambda: "running" not in app._status_text())
+        assert "show exited 0" in app._status_text()
+
+    drive(app, script)
+
+
+def test_the_first_prune_press_expires() -> None:
+    now = [10.0]
+    fakes = Fakes(rows=[mkrow(1)])
+    app = fakes.app(clock=lambda: now[0])
+
+    async def script(pilot: Any) -> None:
+        await pilot.press("P")
+        now[0] += browse.PRUNE_WINDOW + 1
+        await pilot.press("P")  # late: a first press again
+        assert fakes.captured_argv == []
+        await pilot.press("P")
+        await settle(pilot, lambda: len(fakes.captured_argv) == 1)
+
+    drive(app, script)
+
+
+@pytest.mark.parametrize("other", ["down", "up", "end", "tab"])
+def test_a_cursor_or_other_key_disarms_prune(other: str) -> None:
+    fakes = Fakes(rows=[mkrow(1), mkrow(2)])
+    app = fakes.app()
+
+    async def script(pilot: Any) -> None:
+        await pilot.press("P", other, "P")
+        assert fakes.captured_argv == []  # the second P is a first press
+        await pilot.press("P")
+        await settle(pilot, lambda: len(fakes.captured_argv) == 1)
+
+    drive(app, script)
+
+
+def test_a_signal_that_arrives_while_a_command_runs_ends_the_picker_after_it() -> None:
+    fakes = Fakes(rows=[mkrow(1)], terminal_signal=int(signal.SIGTERM))
+    app = fakes.app()
+
+    async def script(pilot: Any) -> None:
+        await pilot.press("c")
+        await pilot.pause()
+
+    assert drive(app, script) == AppOutcome(signal=int(signal.SIGTERM))
+
+
+def test_the_raise_handlers_are_back_right_after_the_screen_returns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from contextlib import contextmanager
+
+    from tests.test_browse import context
+    from ticket_create import browse_ui, terminal
+
+    seen: dict[signal.Signals, Any] = {}
+
+    def fake_run(self: BrowseApp, *a: Any, **k: Any) -> AppOutcome:
+        # the event loop's close gives the signals back to the defaults
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        signal.signal(signal.SIGHUP, signal.SIG_DFL)
+        return AppOutcome()
+
+    @contextmanager
+    def fake_session(tty: Any) -> Any:
+        yield
+        # this is the rest of the block run_app holds open after the screen returned
+        seen.update(
+            {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)}
+        )
+
+    class FakeTty:
+        fd = -1
+
+        def __enter__(self) -> FakeTty:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    before = {s: signal.getsignal(s) for s in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)}
+    monkeypatch.setattr(BrowseApp, "run", fake_run)
+    monkeypatch.setattr(terminal, "open_tty", lambda: FakeTty())
+    monkeypatch.setattr(terminal, "terminal_session", fake_session)
+    assert browse_ui.run_app(context(), focus=None, record_intents=False) == AppOutcome()
+    for sig, handler in seen.items():
+        assert callable(handler) and handler not in (signal.default_int_handler,), sig
+        with pytest.raises(SignalExit):
+            handler(int(sig), None)
+    assert {s: signal.getsignal(s) for s in seen} == before  # and the old ones come back

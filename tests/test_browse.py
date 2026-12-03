@@ -157,6 +157,42 @@ def test_hostile_text_is_sanitized_to_one_line() -> None:
     assert "[red]x[/red]" in r.title  # drawn literally: the screen never parses markup
 
 
+HOSTILE = "\x1b[2J\x1b]0;pwned\x07evil\nsecond ‮txt‬ [red]x[/red]"
+ROW_FIELDS = ("status", "agent", "updated_at", "site", "project", "title")
+
+
+@pytest.mark.parametrize("field", ROW_FIELDS)
+def test_every_row_field_is_sanitized_to_one_line(field: str) -> None:
+    item = row(1)
+    item[field] = HOSTILE
+    (r,) = browse.rows_from_list({"drafts": [item]})
+    texts = [r.status, r.agent, r.updated_at, r.where, r.title]
+    for text in texts:
+        assert "\x1b" not in text and "\x07" not in text and "\n" not in text
+        assert "‮" not in text
+    shown = {
+        "status": r.status,
+        "agent": r.agent,
+        "updated_at": r.updated_at,
+        "site": r.where,
+        "project": r.where,
+        "title": r.title,
+    }[field]
+    assert "<U+001B>" in shown
+
+
+def test_the_where_column_is_the_site_and_the_project() -> None:
+    (r,) = browse.rows_from_list({"drafts": [row(1)]})
+    assert r.where == "s/P"
+
+
+@pytest.mark.parametrize("text", [HOSTILE, "plain\x00\x1b[31m\nline"])
+def test_detail_text_is_sanitized_and_keeps_its_lines(text: str) -> None:
+    shown = browse.bounded(text)
+    assert "\x1b" not in shown and "\x07" not in shown and "\x00" not in shown
+    assert "\n" in shown  # the detail pane is multi-line, unlike a cell
+
+
 def test_a_missing_title_is_empty() -> None:
     (r,) = browse.rows_from_list({"drafts": [row(1, title=None)]})
     assert r.title == ""
@@ -274,6 +310,24 @@ def test_prune_needs_the_key_twice_and_anything_else_cancels() -> None:
     assert m.press_prune() is False
 
 
+def test_the_first_prune_press_expires_after_the_window() -> None:
+    now = [100.0]
+    m = browse.Model(clock=lambda: now[0])
+    assert m.press_prune() is False
+    now[0] += browse.PRUNE_WINDOW - 0.1
+    assert m.press_prune() is True  # still inside the window
+
+
+def test_a_late_second_prune_press_only_arms_again() -> None:
+    now = [100.0]
+    m = browse.Model(clock=lambda: now[0])
+    assert m.press_prune() is False
+    now[0] += browse.PRUNE_WINDOW + 0.1
+    assert m.press_prune() is False  # expired: this press is a first press
+    now[0] += 0.5
+    assert m.press_prune() is True  # and it armed a new window
+
+
 # --- the intent ----------------------------------------------------------------------------
 
 
@@ -388,6 +442,7 @@ def test_a_captured_child_output_is_sanitized_and_bounded(tmp_path: Path) -> Non
 def test_a_captured_child_is_stopped_by_the_cancel_event(tmp_path: Path) -> None:
     script = tmp_path / "sleepy.py"
     script.write_text("import time\ntime.sleep(60)\n")
+    before = sorted(p.name for p in tmp_path.iterdir())
     cancel = threading.Event()
     timer = threading.Timer(0.3, cancel.set)
     timer.start()
@@ -397,7 +452,10 @@ def test_a_captured_child_is_stopped_by_the_cancel_event(tmp_path: Path) -> None
         )
     finally:
         timer.cancel()
-    assert done.code != 0
+    # the gateway ends the group and reports it as it does a time limit: no exit code
+    assert done.code is None and done.timed_out
+    assert done.text == ""
+    assert sorted(p.name for p in tmp_path.iterdir()) == before  # nothing was written
 
 
 def test_a_missing_program_is_a_result_not_an_exception() -> None:
