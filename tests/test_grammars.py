@@ -58,6 +58,11 @@ CASES: dict[str, tuple[Callable[[str], Any], list[str], list[str]]] = {
         ["plugin:skill", "draft-ticket", "a" + "b" * 127],
         ["", ":a", "-a", "a b", "a" * 129, "a\n"],
     ),
+    "term_placement": (
+        grammars.term_placement,
+        ["side", "a", "Tab_1", "a-b", "9" + "x" * 63],
+        ["", "-a", "_a", "a b", "x" * 65, "a\n", "a/b", "a;b", "--evil", "日本", "a=b"],
+    ),
     "assign": (
         grammars.assign,
         ["me", "none", "712020:abc-def", "a", "a" * 128],
@@ -123,6 +128,7 @@ def test_every_rejected_list_has_a_trailing_newline_case() -> None:
         (grammars.ACTOR, "actor"),
         (grammars.DECISION_ID, "decision_id"),
         (grammars.SKILL, "skill_name"),
+        (grammars.TERM_PLACEMENT, "term_placement"),
         (grammars.BOARD, "board"),
         (grammars.FIELD_NAME, "field_name"),
     ],

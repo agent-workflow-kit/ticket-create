@@ -93,8 +93,31 @@ def _sibling_warnings(ctx: Context) -> list[dict[str, str]]:
     ]
 
 
+def _placement(args: argparse.Namespace, row: drafts.Draft, mode: str) -> tuple[str, str | None]:
+    """The placement of a continuation: the stored one (``here`` for a draft that stores none),
+    unless ``--placement`` or ``--term-placement`` says otherwise for this run only. The config
+    keys are not read, so changing the config never moves an existing draft. A headless run has
+    no window: a flag is then an invalid combination and the stored value is not used."""
+    if mode == "headless":
+        if args.placement is not None or args.term_placement is not None:
+            raise usage_error(
+                "invalid_combination", "--placement and --term-placement need an interactive run"
+            )
+        return "here", None
+    placement = args.placement or row.seed.placement
+    if args.term_placement is not None and placement != "window":
+        raise usage_error("invalid_combination", "--term-placement needs the placement window")
+    if placement != "window":
+        return placement, None
+    return placement, args.term_placement or row.seed.term_placement
+
+
 def _prepare(
-    ctx: Context, base: Config, row: drafts.Draft, warnings: list[dict[str, str]]
+    ctx: Context,
+    args: argparse.Namespace,
+    base: Config,
+    row: drafts.Draft,
+    warnings: list[dict[str, str]],
 ) -> d.Prepared:
     """The inputs of the run from the stored row (the stored draft is the seed)."""
     if row.repo is not None and len(row.repo) > grammars.REPO_MAX:
@@ -105,11 +128,14 @@ def _prepare(
         )
     config = ctx.config(row.repo)  # repos.<id> overrides apply from here on
     mode = config.mode
+    placement, term_placement = _placement(args, row, mode)
     ticket_env = ticketctl_client.build_env(ctx.env, base.credential_env)
     return d.Prepared(
         config=config,
         mode=mode,
-        actor=ctx.actor_arg or session.default_actor(config, mode),
+        actor=ctx.actor_arg or d.default_actor_of(ctx, config, mode, placement),
+        placement=placement,
+        term_placement=term_placement,
         site=row.site,
         project=row.project,
         type=row.seed.type,
@@ -434,7 +460,7 @@ def _run(
         conn, check = store.conn, held.check_token
         row = entered.row
         trace.draft_id = row.draft_id
-        prep = _prepare(ctx, base, row, warnings)
+        prep = _prepare(ctx, args, base, row, warnings)
         spawn = d._agent_spawn(ctx, prep.config)
         runner.pre(
             "pre-draft", row.draft_id,
@@ -465,11 +491,11 @@ def _run(
             pending = defer.ensure()
         else:
             way = _choose(row, agent, last)
-            if not prep.headless and not d.stdio_is_terminal():
+            if prep.needs_tty and not d.stdio_is_terminal():
                 raise usage_error(
                     "no_terminal", "an interactive draft needs a terminal on stdin and stdout"
                 )
-            tty = None if prep.headless else stack.enter_context(d.open_tty())
+            tty = stack.enter_context(d.open_tty()) if prep.needs_tty else None
             env = _Env(ctx, prep, paths, spawn, logger, conn, check, row, agent, last, defer, tty)
             old = agent if agent is not None and agent.status == "parked" else None
             tried = _try(env, way, old=old)

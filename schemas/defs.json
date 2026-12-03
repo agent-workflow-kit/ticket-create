@@ -101,6 +101,11 @@
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
       "description": "A Claude Code skill name. Full match."
     },
+    "term_placement": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$",
+      "description": "A termctl placement name for a window (--term-placement, the config key term_placement)."
+    },
     "agent_id": {
       "type": "string",
       "pattern": "^ag-[a-z2-7]{8}$",
@@ -869,6 +874,24 @@
         "seed_bytes": {
           "type": "integer",
           "minimum": 0
+        },
+        "placement": {
+          "enum": [
+            "here",
+            "window"
+          ],
+          "default": "here"
+        },
+        "term_placement": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/term_placement"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -879,7 +902,7 @@
         "seed_bytes"
       ],
       "additionalProperties": false,
-      "description": "What draft was given: the fixed type, parent and ticket labels (null when not given) and the size of the idea text (the text itself is never stored). Written once with the row."
+      "description": "What draft was given: the fixed type, parent and ticket labels (null when not given) and the size of the idea text (the text itself is never stored). Written once with the row. placement and term_placement are the placement of the first run (a draft stored before they existed reads as here and null)."
     },
     "draft_warning": {
       "type": "object",
@@ -1456,6 +1479,16 @@
                 "maxLength": 32
               },
               "maxItems": 8
+            },
+            "term_placement": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/term_placement"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             }
           },
           "required": [
@@ -1870,7 +1903,8 @@
             "ticketctl",
             "agent-spawn",
             "claude-session",
-            "wtctl"
+            "wtctl",
+            "termctl"
           ]
         },
         "minimum": {

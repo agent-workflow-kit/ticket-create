@@ -61,6 +61,26 @@
       ],
       "default": "interactive"
     },
+    "placement": {
+      "enum": [
+        "here",
+        "window"
+      ],
+      "default": "here",
+      "description": "Where an interactive session runs: here (the caller's terminal) or window (a tmux window through agent-spawn and termctl). Not used by a headless run; not a repos.<id> key."
+    },
+    "term_placement": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/term_placement"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The termctl placement name given to a window (used only with placement window)."
+    },
     "model": {
       "oneOf": [
         {
@@ -473,6 +493,10 @@
       "type": "string",
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
       "description": "Full match."
+    },
+    "term_placement": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
     },
     "sandbox_level": {
       "enum": [

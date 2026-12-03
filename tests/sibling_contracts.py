@@ -423,8 +423,8 @@ FACTS: tuple[Fact, ...] = (
     Fact(
         "A-05",
         "agent-spawn",
-        "Exits: the result object for 0, 11 to 18 and 22; the error envelope for 10, 11, 12, 13, 20 "
-        "and 21; 13 to 18 are the run's outcome",
+        "Exits: the result object for 0, 11 to 18 and 22; the error envelope for 1, 2, 10, 11, 12, 13, "
+        "20 and 21; 13 to 18 are the run's outcome",
         "Exit codes, Output by exit code, schemas/cli/error.json",
         pins=("agent-spawn/cli/error.json",),
         tests=(
@@ -548,7 +548,7 @@ FACTS: tuple[Fact, ...] = (
     Fact(
         "A-15",
         "agent-spawn",
-        "Minimum 0.34.0: `--implicit-done` flags (0.34.0), `--placement here` (0.25.0), "
+        "Minimum 0.34.0: `--implicit-done` flags (0.34.0), `--placement here` (0.25.0), `--placement window` and `--term-placement` (0.22.0), "
         "`list`/`show` and labels (0.16.0), `wait` and result files (0.14.0); `--no-implicit-done` "
         "needs claude-session 0.43.0",
         "CHANGELOG 0.38.3, Launch flags",
@@ -598,6 +598,50 @@ FACTS: tuple[Fact, ...] = (
         "rule (wtctl needed when `--worktree` is not `none`, and otherwise whenever the cwd-records "
         "lookup needs it) is not copied from a pinned excerpt; ticket-create checks wtctl on every "
         "launch, which is stricter",
+    ),
+    Fact(
+        "A-19",
+        "agent-spawn",
+        "`--placement window` hosts an interactive run in a termctl window (tmux 3.2 or newer) and "
+        "is agent-spawn's default for an interactive launch, so ticket-create passes the placement "
+        "every time; `--wait` and `--result-file` work for any placement and a window needs no "
+        "terminal on the caller (the `here` usage checks apply to `here` only); "
+        "`--term-placement NAME` goes to `termctl open --placement` (V-22); tmux 3.2 or newer is "
+        "termctl's floor (its interface, tmux checks), not agent-spawn's; agent-spawn ignores "
+        "`--placement` with a headless run and warns, so ticket-create's `invalid_combination` "
+        "for a placement flag with a headless run is stricter",
+        "Launch flags (`--placement`, `--term-placement`), Launch order (place), resume",
+        tests=(
+            f"{SC}::test_the_window_flags_are_documented_by_agent_spawn",
+            f"{SE}::test_a_window_launch_passes_placement_wait_and_the_term_placement",
+            f"{SE}::test_a_window_resume_passes_placement_wait_and_the_term_placement",
+            f"{SE}::test_a_window_launch_needs_no_terminal_and_reads_the_result_file",
+        ),
+        status="unverified",
+        note="the tests assert ticket-create's own fake and argument vectors; the live run of V-22 "
+        "remains",
+    ),
+    Fact(
+        "A-20",
+        "agent-spawn",
+        "A window that cannot be opened is an error that names termctl as the failing tool: exit "
+        "12 `failed` or `tool_missing` with `tool: termctl` (`lower_code` `tmux_missing`, "
+        "`tmux_too_old` or `server_unavailable`), or exit 2 `usage` with `tool: termctl` "
+        "(`not_supported`), before any run exists",
+        "Launch order (window preflight, tool resolution), schemas/cli/error.json (`tool`, "
+        "`lower_code`); agent-spawn's own `--dry-run` runs the window preflight too, so the kind check "
+        "of a real draft can return it",
+        pins=("agent-spawn/cli/error.json",),
+        tests=(
+            f"{SE}::test_a_termctl_failure_in_a_window_is_one_fixed_error_without_lower_text",
+            f"{SE}::test_the_same_failure_without_a_window_is_the_ordinary_lower_failed",
+            "test_draft_window.py::test_a_window_the_kind_check_cannot_open_is_the_same_fixed_error",
+            "test_draft_continue.py::test_the_resume_check_of_a_window_continuation_maps_a_termctl_failure",
+        ),
+        status="unverified",
+        note="the envelope shape is pinned; that a missing tmux really produces it is the live "
+        "run of V-22; agent-spawn's interface says exits 1 and 2 print an envelope, and the fake "
+        "and the pinned-schema tests allow it at both",
     ),
     # --- claude-session -----------------------------------------------------------------
     Fact(

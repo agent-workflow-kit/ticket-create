@@ -84,6 +84,8 @@ This starts an interactive Claude session (the skill `ticket-create:draft-ticket
 
 `--dry-run` prints the plan (site, project, skill, prefetch counts) and launches nothing.
 
+To keep your terminal free, run the session in a tmux window: `ticket-create draft --placement window` (or `placement: window` in the config, optionally with `term_placement`, the termctl placement name; `--term-placement NAME` on one call). It needs tmux 3.2 or newer and termctl, which agent-spawn uses to open the window; the command waits in your terminal until the session ends, and then everything is as above. A window draft can be started with no terminal on stdin or stdout, but the review offer and `create` still ask you at a terminal, so a caller with none leaves the draft stored for you. `draft --continue` reuses the draft's placement unless you pass `--placement`. The default stays `here`, and the window placement has not been verified against a live run yet.
+
 ## Review and create
 
 ```sh
@@ -111,7 +113,8 @@ The full table is in [Exit codes](docs/interface.md#exit-codes). With `--json` e
 - 10 `draft_not_found`: no draft has that id. A prefix shorter than 6 characters is 2 `invalid_argument`; a prefix that matches several drafts is 21 `ambiguous_draft`.
 - 12 `tool_missing` or `tool_too_old`: install or upgrade the sibling named in `details`.
 - 12 `skill_not_found`: the skill was not found in the plugin directories searched; check `skill` and `plugin_dirs`.
-- 2 `no_terminal`: an interactive draft needs a terminal; use `--mode headless` with a seed.
+- 2 `no_terminal`: an interactive draft in this terminal needs one; use `--placement window` or `--mode headless` with a seed.
+- 12 `lower_failed` with `details.tool` `termctl`: the window could not be opened (no tmux, tmux too old, no server); use `--placement here` or `--mode headless`.
 - 13 `needs_human`: `create` and `discard` ask a human; run them in a terminal.
 - 14 to 18: the draft session did not report (quit, killed, timed out, lost, failed). The message names `draft --continue DRAFT_ID`.
 - 20 `refused`: see the `reason` (`already_created`, `draft_not_ready`, `live`, `declined`, ...).
