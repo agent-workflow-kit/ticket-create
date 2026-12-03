@@ -342,9 +342,14 @@ FACTS: tuple[Fact, ...] = (
         "exit 12 `provider_changed` with nothing sent; a missing ticket, type or link is exit 10",
         "link add|remove KEY (Naming a link, Unreadable data)",
         pins=("ticketctl/cli/error.json",),
-        tests=(f"{LD}::test_an_unknown_link_type_is_exit_22_with_the_candidates",),
-        note="the exit table of the link commands is pinned as data in `tests/links_design.py`; the "
-        "mapping tests arrive with the code change (stage 7)",
+        tests=(
+            f"{LD}::test_an_unknown_link_type_is_exit_22_with_the_candidates",
+            "test_create_links.py::test_a_failed_link_stops_the_step_and_names_the_links_done",
+            "test_create_links.py::test_a_definite_refusal_is_a_failed_link_with_its_code",
+        ),
+        note="the exit table of the link commands is pinned as data in `tests/links_design.py`; "
+        "the mapping (a failed link, the audit code, no new write) is tested in "
+        "`test_create_links.py`",
     ),
     Fact(
         "T-23",
