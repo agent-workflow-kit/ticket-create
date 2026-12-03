@@ -120,7 +120,7 @@ The full table is in [Exit codes](docs/interface.md#exit-codes). With `--json` e
 
 ## Hooks
 
-`pre-draft`, `post-draft` and `post-create`; see [Hooks](docs/interface.md#hooks). A gate on the write itself belongs in ticketctl's own `pre-create` hook.
+`pre-draft`, `pre-create`, `post-draft` and `post-create`; see [Hooks](docs/interface.md#hooks). `pre-create` runs after your yes and before anything is written, sees only draft state (origin, generation, earlier attempts, plan hash, warning codes, never ticket text) and can only veto (exit 11) or ask you once more (exit 13). A gate that needs only what ticketctl's payload holds still belongs in ticketctl's own `pre-create` hook.
 
 ## Where things live
 

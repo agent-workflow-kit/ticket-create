@@ -102,6 +102,10 @@
             }
           ]
         },
+        "pre_create_override": {
+          "const": true,
+          "description": "Present only when the human overrode an escalation of a pre-create hook."
+        },
         "agent_id": {
           "$ref": "defs.json#/$defs/agent_id"
         },
