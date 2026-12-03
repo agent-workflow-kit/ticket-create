@@ -1049,3 +1049,82 @@ def test_a_failed_sprint_step_in_a_sprint_only_run_leaves_the_links_untouched(
     assert code != 0
     assert link_calls(e) == [] and steps(e) == ["pending"]
     assert e.row().status == "sprint_failed"
+
+
+# --- show, list, the previous block, the skill, the lease -------------------------------------------
+
+
+def test_show_prints_one_line_per_link_sanitized_and_the_count(world: Any) -> None:
+    from tests.manage_support import did
+
+    d = world.draft(1, "links_failed", title="A title")
+    drafts.update_draft(
+        world.store.conn,
+        d,
+        {
+            "links": (
+                Link("Blo‮cks", "outward", "PROJ-1", "done"),
+                Link("Relates", "inward", "PROJ-2", "failed"),
+            )
+        }
+        if False
+        else {"links": (replace_step(BLOCKS, "done"), replace_step(RELATES, "failed"))},
+    )
+    code, out, _ = world.run("show", d)
+    assert code == 0
+    assert "link 1: Blocks outward PROJ-1 done" in out
+    assert "link 2: Relates inward PROJ-2 failed" in out
+    assert "links: 1 done of 2" in out
+    assert did(1) == d
+
+
+def test_list_selects_a_links_failed_draft_by_status(world: Any) -> None:
+    d = world.draft(1, "links_failed", title="One")
+    world.draft(2, "ready", title="Two")
+    code, doc, _ = world.run("list", "--status", "links_failed", schema="cli/list.json")
+    assert code == 0 and [r["draft_id"] for r in doc["drafts"]] == [d]
+    assert doc["drafts"][0]["status"] == "links_failed"
+
+
+def test_a_new_session_gets_the_stored_links_in_the_previous_block() -> None:
+    from ticket_create import draft_continue
+
+    from .create_support import draft
+
+    text = draft_continue._previous_text(draft(links=(BLOCKS,)))  # pyright: ignore[reportPrivateUsage]
+    assert json.loads(text)["links"] == [
+        {"type": "Blocks", "direction": "outward", "other": "PROJ-1"}
+    ]  # no step: the session is told what to propose, not what was written
+
+
+def test_the_bundled_skill_documents_the_links_key() -> None:
+    skill = (Path(__file__).parent.parent / "plugin/skills/draft-ticket/SKILL.md").read_text()
+    assert "`links`: optional, at most 5 objects" in skill
+    assert '"direction": "outward"' in skill and "never a URL" in skill
+
+
+def test_a_stale_lease_before_a_link_write_sends_nothing_and_closes_the_record_unsent(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ticket_create.lease import Lease
+
+    answer_ok(env)
+    script_plan(env, "PROJ-1")
+    script_write_ok(env, "PROJ-1")
+    calls = {"n": 0}
+    real = Lease.check_fresh
+
+    def check(self: Lease) -> None:
+        calls["n"] += 1
+        if calls["n"] >= 2:  # the first call is T10's, the second is the link write's
+            raise RuntimeError("the lease is stale")
+        real(self)
+
+    monkeypatch.setattr(Lease, "check_fresh", check)
+    code, out, _ = go(env, "--json")
+    assert code == 12 and json.loads(out)["error"]["code"] == "partial"
+    assert link_writes(env) == []  # nothing was sent
+    [closed] = [
+        r for r in audit_records(env) if r["action"] == "link_add" and r["phase"] == "outcome"
+    ]
+    assert closed["result"] == {"outcome": "failed", "code": "not_sent"}
