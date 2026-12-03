@@ -868,4 +868,3 @@ The state database has a version and numbered migrations (migrations 1 to 3 only
 ## Platform notes
 
 Linux and WSL are tested; macOS is a local checklist (`/dev/tty`, termios restore, the editor). The interactive draft needs no tmux. Python 3.12 or later.
- 

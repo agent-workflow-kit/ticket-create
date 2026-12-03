@@ -97,4 +97,3 @@ This plan implements [interface.md](interface.md) and [design.md](design.md). Ea
 - **1.0** requires: the live suite green against released ticketctl, agent-spawn and claude-session; the interface unchanged for two minor releases; V-12 to V-19 settled, and V-21 settled (ticketctl's W22 run, or one live case of ours) before link creation is enabled.
 - **1.x** (additive): window placement for interactive drafts; a gated automatic create (a config opt-in plus an enforced gate, never a bare `--yes`); sprint and epic lists in the prefetch; link creation (ticketctl offers `link add` since 0.37.0; designed in D-38, stage 7); a `pre-create` hook (D-39: built on the maintainer's decision, for gates that need draft state ticketctl's own hook cannot see; issue #51, done: interface, schema, tests and code); a `reconcile` command if label lookup in `list` proves too lazy; a TUI picker for drafts.
 - **2.0**: nothing planned.
- 
