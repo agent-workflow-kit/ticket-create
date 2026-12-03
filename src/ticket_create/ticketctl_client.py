@@ -495,6 +495,8 @@ WriteKind = Literal[
     "tool_missing",
     "stale_ticket",
     "sprint_closed",
+    "link_invalid",
+    "not_found",
 ]
 
 
@@ -529,6 +531,32 @@ class SprintWrite:
     ticketctl_attempt_id: str | None = None
     escalation: Escalation | None = None
     error: CliError | None = None
+
+
+@dataclass(frozen=True)
+class LinkWrite:
+    """The mapped answer of ``link add --yes``: ``step`` is ``done``, ``failed``, ``stale``
+    (re-plan once), ``escalated`` or ``unknown`` (never sent again)."""
+
+    step: Literal["done", "failed", "stale", "escalated", "unknown"]
+    kind: WriteKind
+    ticketctl_attempt_id: str | None = None
+    escalation: Escalation | None = None
+    error: CliError | None = None
+
+
+@dataclass(frozen=True)
+class LinkPlan:
+    """A ``link add --dry-run`` plan. ``phrase`` is the provider's resolved phrase (untrusted,
+    sanitized and cut); ``steps`` are the plan's raw steps for the caller's check against the
+    draft."""
+
+    plan: Plan
+    phrase: str | None
+
+    @property
+    def empty(self) -> bool:
+        return self.plan.steps_empty
 
 
 @dataclass(frozen=True)
@@ -748,7 +776,7 @@ def _attempt_id(err: _Err | None) -> str | None:
     return None
 
 
-def _verdict(reply: _Reply, *, action: Literal["create", "sprint"]) -> _Verdict:
+def _verdict(reply: _Reply, *, action: Literal["create", "sprint", "link"]) -> _Verdict:
     """The Lower tool exits table for a write call that did not return a result."""
     if reply.status == "missing_tool":
         return _Verdict("failed", "tool_missing", _tool_missing())
@@ -756,7 +784,7 @@ def _verdict(reply: _Reply, *, action: Literal["create", "sprint"]) -> _Verdict:
     if reply.status == "broken" or err is None or code in (1, *_SIGNAL_EXITS):
         return _Verdict("unknown", "unknown", _unknown_error(), _attempt_id(err))
     attempt = _attempt_id(err)
-    what = "create" if action == "create" else "sprint add"
+    what = {"create": "create", "sprint": "sprint add", "link": "link add"}[action]
     retry = "; run it again with the same key" if action == "create" else ""
     if code == 11:
         details: dict[str, Any] = {"lower_error": _lower_error(err)}
@@ -823,10 +851,27 @@ def _verdict(reply: _Reply, *, action: Literal["create", "sprint"]) -> _Verdict:
             "sprint_closed",
             CliError("refused", "the sprint is closed", reason="sprint_closed"),
         )
-    if code == 20 and err.code == "stale_ticket" and action == "sprint":
+    if code == 20 and err.code == "stale_ticket" and action in ("sprint", "link"):
         return _Verdict("failed", "stale_ticket", _lower_failed(what, err), attempt_id=attempt)
     if code == 21:
         return _Verdict("failed", "ambiguous", _ambiguous(err))
+    if action == "link" and code in (22, 10):
+        # An unknown, ambiguous or self-referencing link (22) or a missing ticket or type (10):
+        # a definite refusal of the sent call, never a screen state.
+        kind: WriteKind = "link_invalid" if code == 22 else "not_found"
+        details = _lower_failed(what, err).details
+        if code == 22 and _candidates(err):
+            details = {**details, "candidates": _candidates(err)}
+        return _Verdict(
+            "failed",
+            kind,
+            CliError(
+                "lower_failed",
+                f"ticketctl {what} refused the link{_text_code(err)}",
+                details=details,
+            ),
+            attempt,
+        )
     if code in (22, 10):
         blocked = _blocked(err)
         return _Verdict("failed", "blocked", blocked.as_error(), blocked=blocked)
@@ -897,12 +942,19 @@ class Client:
     # -- plumbing
 
     def _call(
-        self, args: Sequence[str], required: Sequence[str] = (), *, write: bool = False
+        self,
+        args: Sequence[str],
+        required: Sequence[str] = (),
+        *,
+        write: bool = False,
+        timeout: float | None = None,
     ) -> _Reply:
         result = gateway.run(
             [self._program, *args],
             env=self._env,
-            timeout=self._write_timeout if write else self._timeout,
+            timeout=timeout
+            if timeout is not None
+            else (self._write_timeout if write else self._timeout),
             max_output=self._max_output,
         )
         return _read_reply(result, required)
@@ -916,9 +968,15 @@ class Client:
         return out
 
     def _read(
-        self, args: Sequence[str], what: str, required: Sequence[str], *, none_on_10: bool = False
+        self,
+        args: Sequence[str],
+        what: str,
+        required: Sequence[str],
+        *,
+        none_on_10: bool = False,
+        timeout: float | None = None,
     ) -> Mapping[str, Any] | None:
-        reply = self._call(args, required)
+        reply = self._call(args, required, timeout=timeout)
         if reply.status == "ok" and reply.data is not None:
             return reply.data
         if none_on_10 and reply.status in ("error", "broken") and reply.exit == 10:
@@ -950,13 +1008,23 @@ class Client:
             raise _lower_failed("sites resolve", None)
         return site
 
-    def get(self, key: str, *, site: str | None, fields: Sequence[str] = _FIELDS) -> Ticket | None:
-        """One ticket (``get KEY --fields ...``); ``None`` when ticketctl says it does not exist."""
+    def get(
+        self,
+        key: str,
+        *,
+        site: str | None,
+        fields: Sequence[str] = _FIELDS,
+        timeout: float | None = None,
+    ) -> Ticket | None:
+        """One ticket (``get KEY --fields ...``); ``None`` when ticketctl says it does not exist.
+
+        ``timeout`` shortens this call's budget (a caller that shares one budget over several
+        reads passes what is left)."""
         _key(key)
         if not fields or any(f not in _FIELDS for f in fields):
             raise _internal("the field list")
         args = ["get", key, "--json", *self._scope(site), _flag("fields", ",".join(fields))]
-        data = self._read(args, "get", ["tickets"], none_on_10=True)
+        data = self._read(args, "get", ["tickets"], none_on_10=True, timeout=timeout)
         if data is None:
             return None
         try:
@@ -1223,6 +1291,109 @@ class Client:
             error=v.error,
             exit_code=reply.exit,
         )
+
+    # -- link add
+
+    def _link_args(
+        self,
+        mode: str,
+        key: str,
+        link_type: str,
+        direction: str,
+        other: str,
+        site: str | None,
+        actor: str,
+    ) -> list[str]:
+        """``link add KEY --type=T --direction=D --other=KEY2``: every model-derived value in the
+        attached form after its grammar check; none begins with a dash."""
+        if not slot.valid_type_name(link_type):
+            raise _internal("the link type")
+        if direction not in slot.LINK_DIRECTIONS:
+            raise _internal("the link direction")
+        return [
+            "link",
+            "add",
+            _key(key),
+            mode,
+            "--json",
+            *self._scope(site),
+            _flag("type", link_type),
+            _flag("direction", direction),
+            _flag("other", _full(slot.PARENT_PATTERN, other, "the other ticket key")),
+            _flag("actor", _actor(actor)),
+        ]
+
+    def link_add_plan(
+        self,
+        key: str,
+        *,
+        link_type: str,
+        direction: str,
+        other: str,
+        site: str | None,
+        actor: str,
+    ) -> LinkPlan:
+        """``link add KEY ... --dry-run``; an empty ``steps`` means the link exists (unchanged).
+
+        An unknown or ambiguous type or a link to the ticket itself is exit 22 (a ``CliError``
+        that carries the known type names as ``candidates``); every other failure is the usual
+        read failure. The caller checks the plan against the draft before anything is sent.
+        """
+        args = self._link_args("--dry-run", key, link_type, direction, other, site, actor)
+        reply = self._call(args, ["action", "steps", "changes", "warnings", "plan_sha256"])
+        if reply.status == "error" and reply.exit == 22 and reply.err is not None:
+            err = _lower_failed("link add --dry-run", reply.err)
+            candidates = _candidates(reply.err)
+            if candidates:
+                err.details = {**err.details, "candidates": candidates}
+            raise err
+        if reply.status != "ok" or reply.data is None:
+            raise _read_failure(reply, "link add --dry-run")
+        try:
+            plan = _plan(reply.data, need_description=False, action="link_add")
+        except _Bad:
+            raise _lower_failed("link add --dry-run", None) from None
+        phrase: str | None = None
+        for change in plan.changes:
+            if change.name == "links" and isinstance(change.to, str):
+                phrase = _clean(change.to, 512)
+        return LinkPlan(plan, phrase)
+
+    def link_add_write(
+        self,
+        key: str,
+        *,
+        link_type: str,
+        direction: str,
+        other: str,
+        site: str | None,
+        actor: str,
+        expect_plan: str,
+        decision_ids: Sequence[str] = (),
+        override_escalation: bool = False,
+    ) -> LinkWrite:
+        """``link add KEY ... --yes --expect-plan HASH``: the mapped answer. ``--yes`` is added
+        here only: no caller passes it through, and the human's answer to the screen is what the
+        call stands on. Never ``link remove``: no method of this client builds it."""
+        args = self._link_args("--yes", key, link_type, direction, other, site, actor)
+        args.append(_flag("expect-plan", _plan_hash(expect_plan)))
+        args.extend(_decision_ids(decision_ids))
+        if override_escalation:
+            args.append(_flag("override-escalation", "ticketctl"))
+        reply = self._call(args, ["result"], write=True)
+        if reply.status == "ok" and reply.data is not None:
+            if reply.data["result"] in ("ok", "unchanged"):
+                return LinkWrite("done", "created")
+            return LinkWrite("unknown", "unknown", error=_unknown_error())
+        v = _verdict(reply, action="link")
+        step: Literal["failed", "stale", "escalated", "unknown"] = "failed"
+        if v.outcome == "unknown":
+            step = "unknown"
+        elif v.kind == "stale_ticket":
+            step = "stale"
+        elif v.kind == "escalated":
+            step = "escalated"
+        return LinkWrite(step, v.kind, v.attempt_id, v.escalation, v.error)
 
     # -- sprint add
 

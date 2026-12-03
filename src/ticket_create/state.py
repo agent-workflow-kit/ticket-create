@@ -56,7 +56,23 @@ _EXCERPT_CHARS = 12
 # Each migration is a tuple of statements; migration N (1-based) takes the
 # database from version N-1 to N. Only additive changes: new tables, new
 # nullable or defaulted columns, new indexes. Never edit a released entry.
-Migration = tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Rebuild:
+    """A migration that rebuilds a table (migration 4, D-38).
+
+    The runner switches ``PRAGMA foreign_keys`` off before ``BEGIN IMMEDIATE`` (the pragma does
+    nothing inside a transaction, and dropping a parent table with enforcement on would
+    cascade-delete its children), runs ``statements`` and ``PRAGMA foreign_key_check`` inside the
+    one transaction, commits only when the check finds no row, and switches enforcement back on
+    in a ``finally``, after a commit and after a rollback alike.
+    """
+
+    statements: tuple[str, ...]
+
+
+Migration = tuple[str, ...] | Rebuild
 
 _V1: Migration = (
     """
@@ -211,13 +227,96 @@ _V3: Migration = (
     """,
 )
 
-MIGRATIONS: tuple[Migration, ...] = (_V1, _V2, _V3)
+_DRAFT_COLUMNS_V3 = (
+    "draft_id, status, origin, created_at, updated_at, site, project, repo, type, title, "
+    "body_md, parent, assignee, ticket_labels, fields, notes, overrides, seed, warnings, "
+    "agent_id, run_token, artifact_sha256, artifact_size, failure, generation, created_key, "
+    "created_url, sprint"
+)
+
+# Migration 4 (the links release, D-38): the status check gains ``links_failed`` and the table
+# gains ``links``. SQLite cannot widen a CHECK, so ``drafts`` is rebuilt: create ``drafts_new``,
+# copy every row, drop ``drafts``, rename, recreate the three ``drafts`` triggers. Renaming with
+# the attempts triggers in place needs ``legacy_alter_table`` (the schema check of a rename
+# refuses a trigger that names the dropped table); the foreign key of ``attempts`` names
+# ``drafts`` and so stays valid by name.
+_V4 = Rebuild(
+    (
+        """
+        CREATE TABLE drafts_new (
+            draft_id TEXT PRIMARY KEY CHECK (length(draft_id) > 0),
+            status TEXT NOT NULL CHECK (status IN (
+                'drafting', 'ready', 'failed', 'abandoned',
+                'created', 'sprint_failed', 'links_failed', 'unknown')),
+            origin TEXT NOT NULL CHECK (origin IN ('interactive', 'headless')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            site TEXT NOT NULL,
+            project TEXT NOT NULL,
+            repo TEXT,
+            type TEXT,
+            title TEXT,
+            body_md TEXT,
+            parent TEXT,
+            assignee TEXT,
+            ticket_labels TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(ticket_labels)),
+            fields TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(fields)),
+            notes TEXT,
+            overrides TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(overrides)),
+            seed TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(seed)),
+            warnings TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(warnings)),
+            agent_id TEXT,
+            run_token TEXT,
+            artifact_sha256 TEXT,
+            artifact_size INTEGER,
+            failure TEXT,
+            generation INTEGER NOT NULL DEFAULT 0 CHECK (generation >= 0),
+            created_key TEXT,
+            created_url TEXT,
+            sprint TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(sprint)),
+            links TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(links))
+        ) STRICT
+        """,
+        f"INSERT INTO drafts_new ({_DRAFT_COLUMNS_V3}) SELECT {_DRAFT_COLUMNS_V3} FROM drafts",  # noqa: S608
+        "DROP TABLE drafts",
+        "PRAGMA legacy_alter_table = ON",
+        "ALTER TABLE drafts_new RENAME TO drafts",
+        "PRAGMA legacy_alter_table = OFF",
+        """
+        CREATE TRIGGER drafts_insert_never_replaces
+        BEFORE INSERT ON drafts
+        WHEN EXISTS (SELECT 1 FROM drafts WHERE draft_id = NEW.draft_id)
+        BEGIN
+            SELECT RAISE(ABORT, 'a draft is never replaced');
+        END
+        """,
+        """
+        CREATE TRIGGER drafts_seed_is_written_once
+        BEFORE UPDATE OF seed ON drafts
+        WHEN NEW.seed IS NOT OLD.seed
+        BEGIN
+            SELECT RAISE(ABORT, 'the seed is written once');
+        END
+        """,
+        """
+        CREATE TRIGGER drafts_id_is_fixed
+        BEFORE UPDATE OF draft_id ON drafts
+        WHEN NEW.draft_id IS NOT OLD.draft_id
+        BEGIN
+            SELECT RAISE(ABORT, 'the draft id never changes');
+        END
+        """,
+    )
+)
+
+MIGRATIONS: tuple[Migration, ...] = (_V1, _V2, _V3, _V4)
 
 # The tables a database at version N must hold (cumulative). One entry per
 # migration; a test keeps the two tuples the same length.
 _REQUIRED_TABLES: tuple[frozenset[str], ...] = (
     frozenset({"meta", "drafts", "attempts"}),
     frozenset({"meta", "drafts", "attempts"}),
+    frozenset({"meta", "drafts", "attempts", "lease"}),
     frozenset({"meta", "drafts", "attempts", "lease"}),
 )
 
@@ -644,7 +743,24 @@ def migrate(
         raise _newer(version, latest)
     if version == latest:
         return version
+    rebuild = any(isinstance(m, Rebuild) for m in migrations[version:latest])
     _budget(conn, deadline)
+    if rebuild:
+        # Outside the transaction: the pragma is a no-op inside one, and dropping `drafts` with
+        # enforcement on would cascade-delete every attempt.
+        conn.execute("PRAGMA foreign_keys = OFF")
+    try:
+        _run_pending(conn, migrations, latest)
+    finally:
+        if rebuild:
+            try:
+                conn.execute("PRAGMA legacy_alter_table = OFF")
+            finally:
+                conn.execute("PRAGMA foreign_keys = ON")
+    return latest
+
+
+def _run_pending(conn: sqlite3.Connection, migrations: Sequence[Migration], latest: int) -> None:
     conn.execute("BEGIN IMMEDIATE")
     try:
         conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
@@ -655,8 +771,14 @@ def migrate(
         if version > latest:
             raise _newer(version, latest)
         for number in range(version + 1, latest + 1):
-            for statement in migrations[number - 1]:
+            migration = migrations[number - 1]
+            statements = migration.statements if isinstance(migration, Rebuild) else migration
+            for statement in statements:
                 conn.execute(statement)
+            if isinstance(migration, Rebuild):
+                broken = conn.execute("PRAGMA foreign_key_check").fetchall()
+                if broken:  # commit only a clean rebuild: the rollback below undoes all of it
+                    raise _internal("state.db failed its foreign key check after the rebuild")
             conn.execute(
                 "INSERT INTO meta (key, value) VALUES (?, ?) "
                 "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
@@ -667,7 +789,6 @@ def migrate(
         if conn.in_transaction:
             conn.execute("ROLLBACK")
         raise
-    return latest
 
 
 def _connect(

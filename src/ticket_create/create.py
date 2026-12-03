@@ -48,6 +48,7 @@ from . import (
     drafts,
     gate,
     hooks,
+    links,
     log,
     overrides,
     prefetch,
@@ -104,6 +105,8 @@ class Planned:
     existing: tc.Ticket | None
     generation: int
     dedupe_key: str
+    others: tuple[links.Other | None, ...] = ()
+    """The other ticket of each of the draft's links as this round read it (provider text)."""
 
     @property
     def plan(self) -> tc.Plan | None:
@@ -215,6 +218,7 @@ def fact_values(planned: Planned) -> FactValues:
         plan=plan.plan_sha256 if plan is not None else "none",
         title=draft.title or "",
         earlier_attempts=earlier.fact if earlier is not None else None,
+        links=len(draft.links),
     )
 
 
@@ -234,6 +238,7 @@ def screen_items(planned: Planned) -> list[Item]:
         fields=[(name, _field_display(value)) for name, value in draft.fields.items()],
         labels=draft.ticket_labels,
         assignee=draft.assignee,
+        links=links.item_texts(draft.links, planned.others),
         suggestions=_suggestions(draft),
         sprint_name=draft.sprint.name,
         existing_ticket=existing_text,
@@ -255,7 +260,10 @@ def _warning_list(planned: Planned) -> list[dict[str, str]]:
         {"code": w.code, "message": f"the artifact changed the fixed field {w.field}"}
         for w in planned.draft.warnings
     ]
-    out += [{"code": w.code} for w in planned.screen.warnings]
+    out += [
+        {"code": w.code, **({"message": w.message} if w.message is not None else {})}
+        for w in planned.screen.warnings
+    ]
     if planned.draft.assignee not in (None, "me", "none"):
         out.append({"code": "assignee_account"})
     out += list(planned.duplicates)
@@ -274,8 +282,16 @@ def _sprint_doc(sprint: drafts.Sprint) -> dict[str, Any] | None:
     }
 
 
-def document(planned: Planned, *, dry_run: bool) -> dict[str, Any]:
-    """The ``schemas/cli/create.json`` document of a round (ticket and attempt are null)."""
+def document(
+    planned: Planned,
+    *,
+    dry_run: bool,
+    link_plans: Mapping[int, tuple[str, str | None]] | None = None,
+) -> dict[str, Any]:
+    """The ``schemas/cli/create.json`` document of a round (ticket and attempt are null).
+
+    ``link_plans`` are the plans a link step made (number -> hash and phrase): before the ticket
+    exists a link has neither."""
     draft, screen, plan = planned.draft, planned.screen, planned.plan
     shown = drafts.draft_json(draft)
     blocked: dict[str, Any] | None = None
@@ -284,6 +300,9 @@ def document(planned: Planned, *, dry_run: bool) -> dict[str, Any]:
         if screen.blocked.required_fields:
             blocked["required_fields"] = [dict(f) for f in screen.blocked.required_fields]
     existing = planned.existing
+    plan_links: dict[str, Any] = {}
+    if draft.links:
+        plan_links["links"] = links.plan_links(draft.links, planned.others, dict(link_plans or {}))
     return {
         "draft": {
             **{k: shown[k] for k in ("draft_id", "status", "origin", "site", "project", "type")},
@@ -293,6 +312,8 @@ def document(planned: Planned, *, dry_run: bool) -> dict[str, Any]:
         },
         "ticket": None,
         "sprint_step": draft.sprint.step,
+        "link_step": links.aggregate(draft.links),
+        "links": shown["links"],
         "sprint": _sprint_doc(draft.sprint),
         "attempt": None,
         "dry_run": dry_run,
@@ -320,6 +341,7 @@ def document(planned: Planned, *, dry_run: bool) -> dict[str, Any]:
                 else {"type": existing.type or "", "title": existing.title or ""}
             ),
             "blocked": blocked,
+            **plan_links,
         },
         "warnings": _warning_list(planned),
     }
@@ -373,7 +395,9 @@ class Review:
         env = tc.build_env(ctx.env, config.credential_env)
         self.client = tc.Client(env, config=config.ticketctl_config)
         self.make_client = prefetch.client_factory(env, config=config.ticketctl_config)
-        applied = overrides.apply(entered.row, flags, artifact_bytes=config.artifact_bytes)
+        applied = overrides.apply(
+            entered.row, flags, artifact_bytes=config.artifact_bytes, again=self.again
+        )
         try:
             check_freeze(
                 entered.row,
@@ -386,6 +410,16 @@ class Review:
             raise _state_error(exc, entered.row.draft_id) from None
         self.draft = applied.draft
         self.edits = dict(applied.edits)
+        self.link_plan: tuple[drafts.Link, ...] | None = applied.links
+        """The links the call's ``--link`` plans with (``None``: not given); under ``--again``
+        T10 or T21 sets them, never T9."""
+        self.others: tuple[links.Other | None, ...] = ()
+        if self.draft.links:
+            # Before the screen, also with --dry-run: nothing is written when ticketctl is too
+            # old for `link add`. A draft without a link never makes the check.
+            too_old = siblings.link_minimum_error(siblings.child_env(ctx.env))
+            if too_old is not None:
+                raise too_old
         self.saved = False
         self.workdir: Workdir | None = None
         self.tty: Tty | None = None  # set by the handler: the second question of a write needs it
@@ -401,7 +435,7 @@ class Review:
         if self.workdir is not None:
             self.workdir.delete()  # the previous round's directory goes first
             self.workdir = None
-        draft = self._with_sprint(self.draft)
+        draft = self._with_links(self._with_sprint(self.draft))
         with deferred_signals():  # no signal between the new directory and its owner
             workdir = Workdir.create(self.tmp_root, draft)
             self.workdir = workdir
@@ -420,6 +454,15 @@ class Review:
             dedupe_key=inputs.key,
         )
         answer, screen = plan_and_screen(self.client, request, draft, again=self.again)
+        self.others = ()
+        if draft.links and screen.state != "blocked":
+            # Every round reads each other ticket (a read; provider text, shown above the line).
+            # A missing one is the blocked state `link_not_found`; any other failure is exit 12
+            # before the screen, because the screen cannot show what would be written.
+            self.others = links.read_others(self.client, draft.links, site=draft.site)
+            if any(o is None for o in self.others):
+                answer = tc.CreatePlan("blocked", blocked=links.not_found_blocked())
+                screen = screen_state.derive_screen(answer, draft, generation=inputs.generation)
         return Planned(
             draft=draft,
             request=request,
@@ -430,7 +473,16 @@ class Review:
             existing=self._existing(screen, draft),
             generation=inputs.generation,
             dedupe_key=inputs.key,
+            others=self.others,
         )
+
+    def _with_links(self, draft: Draft) -> Draft:
+        """The draft as this call plans it: under ``--again`` the links are the call's (or the
+        stored ones) with every step ``none``; the new generation never inherits a ``done``."""
+        if not self.again:
+            return draft
+        chosen = self.link_plan if self.link_plan is not None else self.entered.row.links
+        return replace(draft, links=links.reset(chosen))
 
     def call_sprint(self) -> drafts.Sprint | None:
         """The sprint this call's flags ask for, or ``None`` (``--again`` plans with this one, T10
@@ -534,6 +586,11 @@ class Review:
             raise _state_error(exc, row.draft_id) from None
         assert applied.draft is not None
         self.draft = applied.draft
+        if self.again and self.link_plan is not None:
+            # T9 left the stored links alone (T10 or T21 sets them); this call plans the new
+            # generation with the links it gave, listed as overridden.
+            names = tuple(dict.fromkeys((*self.draft.overrides, "links")))
+            self.draft = replace(self.draft, overrides=names)
         sprint = edits.get("sprint")
         if isinstance(sprint, drafts.Sprint) and self.draft.sprint.step != "none":
             # `--again` only: T9 left the stored sprint of the old generation alone (T10 resets
@@ -571,6 +628,8 @@ class Review:
         offered = screen.offered(drawn_cut)
         if screen.state == "ready" and drawn_cut and accepted:
             return ("y", "yes", "v", "e")  # every cut item was shown: y is offered again
+        if screen.state == "already_created" and screen.links and drawn_cut and accepted:
+            return ("accept", "v", "e")  # accept writes the links: it follows the same rule
         return offered
 
     def _ask(self, tty: Tty, planned: Planned) -> Decision | None:
@@ -589,7 +648,7 @@ class Review:
             drawn_size = size
             accepted = not drawn.refused and may_accept(drawn.layout, self.seen)
             question = drawn.prompt
-            if screen.state == "ready" and drawn.cut and accepted:
+            if (screen.state == "ready" or screen.links) and drawn.cut and accepted:
                 question = prompt_line(screen, 0) + " "
             answer = read_answer(tty, question)
             if not size_guard(drawn_size, window_size(tty), self.seen):
@@ -791,13 +850,14 @@ def _result_doc(
     *,
     attempt_n: int | None = None,
     ticket: Mapping[str, Any] | None = None,
+    call_plans: Mapping[int, tuple[str, str | None]] | None = None,
 ) -> dict[str, Any] | None:
     """The result document of a write that got as far as T10 (the stored row, as it is now)."""
     try:
         row = drafts.get_draft(review.store.conn, planned.draft.draft_id)
         if row is None:
             return None
-        doc = document(replace(planned, draft=row), dry_run=False)
+        doc = document(replace(planned, draft=row), dry_run=False, link_plans=call_plans)
         if attempt_n is not None:
             shown = drafts.draft_json(row)["attempts"]
             doc["attempt"] = next((a for a in shown if a["n"] == attempt_n), None)
@@ -850,9 +910,11 @@ def _check_plan_still_holds(row: Draft, planned: Planned, again: bool, approved:
         != (wanted.title, wanted.body_md, wanted.type)
         or (stored.parent, stored.assignee) != (wanted.parent, wanted.assignee)
         or (stored.ticket_labels, stored.fields) != (wanted.ticket_labels, wanted.fields)
+        or (not again and stored.links != wanted.links)
     ):
         raise CliError("internal", "the draft changed after the plan was made; nothing was sent")
-    if row.status not in ("ready", "unknown", "created", "sprint_failed"):
+    links.check_stored(wanted.links)
+    if row.status not in ("ready", "unknown", "created", "sprint_failed", "links_failed"):
         raise CliError("internal", "the draft cannot be written in its status; nothing was sent")
     if not approved.plan_sha256:
         raise CliError("internal", "there is no plan hash to write against")
@@ -900,7 +962,7 @@ def _write_once(
         applied = transitions.apply(
             conn,
             draft_id,
-            "T10",
+            "T25" if row.status == "links_failed" else "T10",
             check_lease=entered.check_lease,
             expect_status=row.status,
             expect_generation=row.generation,
@@ -908,6 +970,7 @@ def _write_once(
             again=again,
             sprint_selector=selector.selector if again and selector is not None else None,
             attempt_id=record.attempt_id,
+            links=review.link_plan if again else None,
         )
     except Exception as exc:  # noqa: BLE001 - nothing was written: signals work again
         err = _state_error(exc, draft_id) if isinstance(exc, StateError) else internal_error(exc)
@@ -1051,10 +1114,11 @@ def _landed(
     )
     call.attempt_made(facts_of(written.kind, key))
     try:
+        stored = drafts.get_draft(review.store.conn, draft_id)
         applied = transitions.apply(
             review.store.conn,
             draft_id,
-            "T11",
+            "T20" if stored is not None and stored.links else "T11",
             check_lease=entered.check_lease,
             attempt_n=n,
             outcome=written.kind,
@@ -1077,11 +1141,16 @@ def _landed(
         ) from None
     assert applied.draft is not None
     _log_state(call, draft_id, "unknown", applied.draft.status, "created")
+    call.links_total, call.links_done = links.counts(applied.draft.links)
     ticket = {"key": key, "url": url, "reused": reused}
     failed = None
     if applied.draft.sprint.step == "pending":
         failed = sprint_after_create(call, review, key, url)
-    doc = _result_doc(review, approved.planned, attempt_n=n, ticket=ticket)
+    if failed is None and applied.draft.links:
+        failed = links_after_create(call, review, key, url, applied.draft.status)
+    doc = _result_doc(
+        review, approved.planned, attempt_n=n, ticket=ticket, call_plans=call.link_plans
+    )
     if failed is not None:
         failed.draft_id = draft_id
         if doc is not None:
@@ -1092,6 +1161,8 @@ def _landed(
         lines.append("an existing ticket matched the dedupe key")
     if call.sprint_step == "done":
         lines.append("sprint: done")
+    if call.link_step == "done":
+        lines.append("links: done")
     return Outcome(
         result=doc if doc is not None else {"ticket": ticket}, text="\n".join(lines) + "\n"
     )
@@ -1163,6 +1234,86 @@ def sprint_after_create(
     why = (err.reason or err.code) if err is not None else "failed"
     return _sprint_partial(
         key, why, err.details if err is not None else None, ended.stage, accepted=accepted
+    )
+
+
+def _link_partial(
+    key: str,
+    row_links: tuple[drafts.Link, ...],
+    why: str,
+    extra: Mapping[str, Any] | None,
+    stage: str,
+    accepted: bool = False,
+) -> CliError:
+    """Exit 12 ``partial``: the ticket exists and a link step failed. The message names the links
+    done and the links not done (the partial-failure report); ``stage`` is ``link_dry_run`` or
+    ``link_add``. The details are the closed keys only (never ``hook``: it is ticketctl's)."""
+    details: dict[str, Any] = {"key": key, "step": stage}
+    for name in ("lower_error", "hook_stderr", "candidates"):
+        if extra is not None and name in extra:
+            details[name] = extra[name]
+    done = [n for n, link in enumerate(row_links, 1) if link.step == "done"]
+    rest = [n for n, link in enumerate(row_links, 1) if link.step != "done"]
+    subject = (
+        f"the existing ticket {sanitize(key)} was recorded"
+        if accepted
+        else f"the ticket {sanitize(key)} was created"
+    )
+    report = (
+        f"links done: {', '.join(map(str, done)) or 'none'}; not done: {', '.join(map(str, rest))}"
+    )
+    return CliError(
+        "partial",
+        f"{subject} but adding a link failed ({why}); {report}; "
+        "run create again to retry the link step",
+        details=details,
+    )
+
+
+def links_after_create(
+    call: CreateCall, review: Review, key: str, url: str, before: str, accepted: bool = False
+) -> CliError | None:
+    """The link step after a create and after ``accept`` (and after the sprint step): ``None``
+    when every link is done, else the exit 12 ``partial`` error that carries the key.
+
+    A link failure never hides the created key and never turns the ticket's exit into a signal
+    exit or an internal error: whatever goes wrong here is a ``partial``.
+    """
+    draft_id = review.entered.row.draft_id
+    session = links.Session(
+        call=call,
+        client=review.client,
+        conn=review.store.conn,
+        check_lease=review.entered.check_lease,
+        lease=review.entered.lease,
+        tty=review.tty,
+        actor=review.actor,
+        draft_id=draft_id,
+        site=review.draft.site,
+        project=review.draft.project,
+        key=key,
+        url=url,
+    )
+
+    def now() -> tuple[drafts.Link, ...]:
+        row = drafts.get_draft(review.store.conn, draft_id)
+        return row.links if row is not None else ()
+
+    try:
+        ended = links.after_create(session, review.others, before=before)
+    except Exception:  # noqa: BLE001 - the ticket exists: never lose its key to a link bug
+        call.link_ran, call.link_step = True, "failed"
+        return _link_partial(key, now(), "unexpected error", None, "link_add", accepted)
+    if ended.step == "done":
+        if ended.recorded:
+            return None
+        return _link_partial(
+            key, now(), "the draft could not be updated", None, "link_add", accepted
+        )
+    err = ended.error
+    why = (err.reason or err.code) if err is not None else "failed"
+    return _link_partial(
+        key, now(), why, err.details if err is not None else None, ended.stage, accepted
     )
 
 
@@ -1309,7 +1460,11 @@ def _accept_check_row(row: Draft, planned: Planned, again: bool) -> None:
         row.generation + (1 if again else 0) != planned.generation
         or (row.site, row.project) != (wanted.site, wanted.project)
         or row.status
-        not in (("ready", "unknown", "created", "sprint_failed") if again else ("ready", "unknown"))
+        not in (
+            ("ready", "unknown", "created", "sprint_failed", "links_failed")
+            if again
+            else ("ready", "unknown")
+        )
     ):
         raise CliError("internal", "the draft changed after the screen was drawn; nothing recorded")
 
@@ -1402,10 +1557,11 @@ def accept_step(call: CreateCall, review: Review, chosen: AcceptChosen) -> Outco
     call.defer_signals()  # from here a signal waits until the transaction has been decided
     try:
         lease.check_fresh()
+        holds_links = bool(planned.draft.links)
         applied = transitions.apply(
             conn,
             draft_id,
-            "T15",
+            "T21" if holds_links else "T15",
             check_lease=entered.check_lease,
             expect_status=row.status,
             expect_generation=row.generation,
@@ -1415,6 +1571,7 @@ def accept_step(call: CreateCall, review: Review, chosen: AcceptChosen) -> Outco
             sprint_selector=selector.selector
             if again and isinstance(selector, drafts.Sprint)
             else None,
+            **({"links": review.link_plan if again else None} if holds_links else {}),
         )
     except Exception as exc:  # noqa: BLE001 - nothing was written: signals work again
         err = _state_error(exc, draft_id) if isinstance(exc, StateError) else internal_error(exc)
@@ -1435,13 +1592,18 @@ def accept_step(call: CreateCall, review: Review, chosen: AcceptChosen) -> Outco
     except Exception:  # noqa: BLE001 - the accept was applied; the sprint step still runs
         pass
     failed = None
+    call.links_total, call.links_done = links.counts(applied.draft.links)
     if applied.draft.sprint.step == "pending":
         # The sprint step (issue #39). It never raises for a failed step (a sprint bug is a
         # `partial` too); a failure here is exit 12 `partial` with the key, never a signal exit
         # (`CreateCall.final_exit`) and never lost to the fallback below.
         failed = sprint_after_create(call, review, ticket.key, ticket.url or "", accepted=True)
+    if failed is None and applied.draft.links:
+        failed = links_after_create(
+            call, review, ticket.key, ticket.url or "", applied.draft.status, accepted=True
+        )
     try:
-        doc = _result_doc(review, planned, ticket=shown)
+        doc = _result_doc(review, planned, ticket=shown, call_plans=call.link_plans)
     except Exception:  # noqa: BLE001 - the accept was applied
         doc = None
         if failed is None:
@@ -1458,9 +1620,56 @@ def accept_step(call: CreateCall, review: Review, chosen: AcceptChosen) -> Outco
         lines.append("an existing ticket was recorded; nothing was created")
         if call.sprint_step == "done":
             lines.append("sprint: done")
+        if call.link_step == "done":
+            lines.append("links: done")
         return Outcome(result=doc or {"ticket": shown}, text="\n".join(lines) + "\n")
     except Exception:  # noqa: BLE001 - the accept was applied
         return fallback
+
+
+def _links_only_run(
+    ctx: Context,
+    args: argparse.Namespace,
+    call: CreateCall,
+    res: _Resources,
+    actor: str,
+    config: Config,
+    flags: overrides.Flags,
+    row: Draft,
+) -> Outcome:
+    """The link-only run (Link step): only the links of an existing ticket (T23)."""
+    assert res.store is not None and res.entered is not None
+    links.check_flags(args, row)
+    too_old = siblings.link_minimum_error(siblings.child_env(ctx.env))
+    if too_old is not None:
+        raise too_old
+    env = tc.build_env(ctx.env, config.credential_env)
+    assert row.created_key is not None and row.created_url is not None
+    session = links.Session(
+        call=call,
+        client=tc.Client(env, config=config.ticketctl_config),
+        conn=res.store.conn,
+        check_lease=res.entered.check_lease,
+        lease=res.entered.lease,
+        tty=res.tty,
+        actor=actor,
+        draft_id=row.draft_id,
+        site=row.site,
+        project=row.project,
+        key=row.created_key,
+        url=row.created_url,
+    )
+
+    def declined(doc: dict[str, Any]) -> CliError:
+        return CliError(
+            "refused",
+            "declined: no link was added",
+            reason="declined",
+            draft_id=row.draft_id,
+            result=doc,
+        )
+
+    return links.only(session, row, given=flags.links, dry_run=args.dry_run, declined=declined)
 
 
 def _sprint_only_run(
@@ -1470,8 +1679,12 @@ def _sprint_only_run(
     res: _Resources,
     actor: str,
     config: Config,
+    flags: overrides.Flags,
 ) -> Outcome:
-    """The sprint-only run (Sprint step): only the sprint of an existing ticket."""
+    """The sprint-only run (Sprint step): only the sprint of an existing ticket.
+
+    When its step ends ``done`` and a link is ``pending`` or ``failed`` (or the call gave
+    ``--link``) the link-only run follows, with its own question."""
     assert res.store is not None and res.entered is not None
     row = res.entered.row
     sprint.check_flags(args, row)
@@ -1500,9 +1713,14 @@ def _sprint_only_run(
             result=doc,
         )
 
-    return sprint.only(
+    done = sprint.only(
         session, row, selector=selector, board=board, dry_run=args.dry_run, declined=declined
     )
+    latest = drafts.get_draft(res.store.conn, row.draft_id) or row
+    if flags.links is None and not any(link.step != "done" for link in latest.links):
+        return done
+    follow = _links_only_run(ctx, args, call, res, actor, config, flags, latest)
+    return Outcome(result=follow.result, text=done.text + follow.text)
 
 
 def _steps(
@@ -1536,7 +1754,9 @@ def _steps(
         logger=res.logger,
     )
     if entered.decision.plan in ("sprint_only", "sprint_only_stored"):
-        return _sprint_only_run(ctx, args, call, res, actor, repo_config)
+        return _sprint_only_run(ctx, args, call, res, actor, repo_config, flags)
+    if entered.decision.plan in ("links_only", "links_only_stored"):
+        return _links_only_run(ctx, args, call, res, actor, repo_config, flags, row)
     res.review = review = Review(
         ctx, args, store=res.store, entered=entered, flags=flags, actor=actor, config=repo_config
     )
@@ -1635,7 +1855,9 @@ def _enter(
 ) -> gate.Entered:
     """The gate (Create order, step 1): the draft, the live check, the lease, the Gate table."""
     spawn = gate.AgentSpawn(env=siblings.child_env(ctx.env))
-    request = gate.Request("create", again=args.again, sprint=args.sprint is not None)
+    request = gate.Request(
+        "create", again=args.again, sprint=args.sprint is not None, link=args.link is not None
+    )
     return gate.enter(
         store,
         args.draft_id,

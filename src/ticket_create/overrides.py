@@ -19,8 +19,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from . import artifact, slot, transitions
-from .drafts import Draft, Sprint
+from . import artifact, links, slot, transitions
+from .drafts import Draft, Link, Sprint
 from .errors import CliError, invalid_argument, usage_error
 
 
@@ -37,15 +37,23 @@ class Flags:
     sprint: str | None = None
     board: str | None = None
     site: str | None = None
+    links: tuple[Link, ...] | None = None
+    """The links of the repeated ``--link``: ``None`` not given, ``()`` for ``--link ''``."""
 
 
 @dataclass(frozen=True)
 class Overridden:
-    """The result of ``apply``: the draft to plan with, the T9 edits and the names they add."""
+    """The result of ``apply``: the draft to plan with, the T9 edits and the names they add.
+
+    ``links`` is the list of links the draft plans with when the call gave ``--link`` (``None``
+    otherwise). On a draft whose ticket exists it is not a T9 edit: a link-only run saves it
+    through T23 after its own yes; under ``--again`` T10 or T21 sets it.
+    """
 
     draft: Draft
     edits: Mapping[str, object]
     names: tuple[str, ...]
+    links: tuple[Link, ...] | None = None
 
 
 def flags_from_args(args: argparse.Namespace) -> Flags:
@@ -59,6 +67,7 @@ def flags_from_args(args: argparse.Namespace) -> Flags:
         sprint=args.sprint,
         board=args.board,
         site=args.site,
+        links=None if args.link is None else links.from_flags(args.link),
     )
 
 
@@ -145,8 +154,11 @@ def _labels(given: tuple[str, ...]) -> tuple[str, ...]:
     return labels
 
 
-def apply(stored: Draft, flags: Flags, *, artifact_bytes: int) -> Overridden:
-    """The draft with the flags applied (in memory), the T9 edits and the names they add."""
+def apply(stored: Draft, flags: Flags, *, artifact_bytes: int, again: bool = False) -> Overridden:
+    """The draft with the flags applied (in memory), the T9 edits and the names they add.
+
+    ``again`` plans a new generation: the links are reset (every step ``none``) and replaced by the
+    call's ``--link`` values when it gave any; nothing of them is a T9 edit then."""
     edits: dict[str, object] = {}
     for column, given, kept in (
         ("type", flags.type, stored.type),
@@ -168,10 +180,42 @@ def apply(stored: Draft, flags: Flags, *, artifact_bytes: int) -> Overridden:
     sprint = _sprint(stored, flags)
     if sprint is not None:
         edits["sprint"] = sprint
+    planned_links = _links(stored, flags, again)
+    if (
+        planned_links is not None
+        and not again
+        and stored.created_key is None
+        and planned_links != stored.links
+    ):
+        edits["links"] = planned_links
     names = tuple(transitions.EDIT_OVERRIDES[column] for column in edits)
+    if (
+        planned_links is not None
+        and "links" not in names
+        and _contents(planned_links) != _contents(stored.links)
+    ):
+        names = (*names, "links")
     merged = tuple(dict.fromkeys((*stored.overrides, *names)))
-    changed = replace(stored, overrides=merged, **{k: v for k, v in edits.items()})
-    return Overridden(changed, edits, names)
+    column_edits = {k: v for k, v in edits.items() if k != "links"}
+    changed = replace(stored, overrides=merged, **column_edits)
+    if again:
+        changed = replace(changed, links=links.reset(planned_links or stored.links))
+    elif planned_links is not None:
+        changed = replace(changed, links=planned_links)
+    return Overridden(changed, edits, names, planned_links)
+
+
+def _contents(items: tuple[Link, ...]) -> list[tuple[str, str, str]]:
+    return [(link.type.casefold(), link.direction, link.other) for link in items]
+
+
+def _links(stored: Draft, flags: Flags, again: bool) -> tuple[Link, ...] | None:
+    """The links the call plans with, or ``None`` when it gave none (``--link`` not given)."""
+    if flags.links is None:
+        return None
+    if again:
+        return links.reset(links.merge((), flags.links))
+    return links.merge(stored.links, flags.links)
 
 
 def _sprint(stored: Draft, flags: Flags) -> Sprint | None:

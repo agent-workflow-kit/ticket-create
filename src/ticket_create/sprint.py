@@ -30,7 +30,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Protocol
 
 from . import audit, drafts, transitions
 from . import ticketctl_client as tc
@@ -234,7 +234,23 @@ def _record(s: Session, t: Target, step: str, *, full: bool) -> bool:
     }
     try:
         before = drafts.get_draft(s.conn, s.draft_id)
-        if full and step == "failed":
+        if before is not None and before.status == "links_failed":
+            # a sprint-only run on a links_failed draft: T17's record, the status through
+            # rest_status as T23 does (the sprint is still under its freeze)
+            applied = transitions.apply(
+                s.conn,
+                s.draft_id,
+                "T23",
+                check_lease=s.check_lease,
+                sprint={
+                    "step": "done" if step == "done" else "failed",
+                    "sprint_id": inputs["sprint_id"],
+                    "sprint_name": inputs["sprint_name"],
+                    "board": inputs["board"],
+                    "selector": inputs["selector"],
+                },
+            )
+        elif full and step == "failed":
             applied = transitions.apply(
                 s.conn, s.draft_id, "T16", check_lease=s.check_lease, step="failed", **inputs
             )
@@ -315,7 +331,15 @@ def _restore(handlers: list[tuple[int, Any]]) -> None:
         _restore(rest)
 
 
-def _ask(s: Session, items: Sequence[Item], rows_of_facts: Sequence[str], prompt: str) -> bool:
+class _Asker(Protocol):
+    """What a write screen needs of its session: the call, the terminal and the lease."""
+
+    call: CreateCall
+    tty: Tty | None
+    lease: Lease | None
+
+
+def _ask(s: _Asker, items: Sequence[Item], rows_of_facts: Sequence[str], prompt: str) -> bool:
     """Draw the screen and read one answer; ``y`` or ``yes`` only for a screen that showed all.
 
     A size change since the draw drops the answer and draws again; a refused or cut layout offers
@@ -346,6 +370,12 @@ def _ask(s: Session, items: Sequence[Item], rows_of_facts: Sequence[str], prompt
             return False
         raise
     return answer in ("y", "yes") and not drawn.refused and drawn.cut == 0
+
+
+ask = _ask
+"""The one question of a write screen (the link step asks through it as well)."""
+decision_ids = _decision_ids
+"""The audit ids of an override record (the link step uses the same rule)."""
 
 
 def _ask_override(s: Session, t: Target, plan_sha256: str, escalation: tc.Escalation) -> bool:
@@ -569,6 +599,8 @@ def _result_doc(
         },
         "ticket": {"key": t.key, "url": t.url, "reused": False} if ticket else None,
         "sprint_step": row.sprint.step,
+        "link_step": drafts.link_aggregate(row.links),
+        "links": shown["links"],
         "sprint": {
             "selector": t.resolved.selector,
             "id": str(t.resolved.id),

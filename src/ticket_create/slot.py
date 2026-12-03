@@ -52,6 +52,7 @@ KEYS = frozenset(
         "assignee",
         "fields",
         "notes",
+        "links",
     }
 )
 REQUIRED = ("schema_version", "draft_id", "run_token", "type", "title", "body_md")
@@ -90,6 +91,9 @@ MAX_FIELDS = 20
 MAX_FIELD_TEXT = 8192
 MAX_FIELD_ITEMS = 50
 MAX_TYPE_CHARS = 64
+MAX_LINKS = 5
+LINK_KEYS = frozenset({"type", "direction", "other"})
+LINK_DIRECTIONS = ("inward", "outward")
 MAX_NUMBER_DIGITS = 400
 
 FieldValue = str | int | Decimal | tuple[str, ...]
@@ -107,6 +111,16 @@ class Slots:
     assignee: str | None
     fields: dict[str, FieldValue]
     notes: str
+    links: tuple[LinkSlot, ...] = ()
+
+
+@dataclass(frozen=True)
+class LinkSlot:
+    """One artifact link: ``direction`` is relative to the new ticket (no default)."""
+
+    type: str
+    direction: str
+    other: str
 
 
 def fullmatch(pattern: str, text: str) -> bool:
@@ -211,6 +225,47 @@ def check_field(name: object, value: object) -> Failure | None:
     return None
 
 
+def _link(message: str) -> Failure:
+    return Failure("artifact_invalid", "link", message)
+
+
+def project_of(key: str) -> str:
+    """The project part of a ticket key: the text before the last ``-``."""
+    return key.rsplit("-", 1)[0]
+
+
+def check_links(raw: object, project: str | None) -> tuple[LinkSlot, ...] | Failure:
+    """The artifact's ``links`` (Slot contract): at most 5, each exactly ``{type, direction,
+    other}`` of the closed grammars, the other key in the draft's project, none twice (the type
+    compared case-insensitively). A model proposes links inside the draft's project only: with no
+    ``project`` to compare against, any link fails (closed)."""
+    if not isinstance(raw, list):
+        return _link("links is not an array")
+    if len(raw) > MAX_LINKS:
+        return _link("links has more than 5 entries")
+    out: list[LinkSlot] = []
+    for item in raw:
+        if not isinstance(item, dict) or set(item) != LINK_KEYS:
+            return _link("a link is not exactly type, direction and other")
+        type_name, direction, other = item["type"], item["direction"], item["other"]
+        if not isinstance(type_name, str) or not valid_type_name(type_name):
+            return _link("a link type is not a valid link type name")
+        if not isinstance(direction, str) or direction not in LINK_DIRECTIONS:
+            return _link("a link direction is inward or outward")
+        if not isinstance(other, str) or not fullmatch(PARENT_PATTERN, other):
+            return _link("a link's other ticket is not a ticket key")
+        if project is None or project_of(other) != project:
+            return _link("a link's other ticket is not in the draft's project")
+        link = LinkSlot(type_name, direction, other)
+        if any(
+            (x.direction, x.other, x.type.casefold()) == (direction, other, type_name.casefold())
+            for x in out
+        ):
+            return _link("two links are the same")
+        out.append(link)
+    return tuple(out)
+
+
 def _dash_free(*values: str | None) -> bool:
     return all(v is None or not v.startswith("-") for v in values)
 
@@ -220,7 +275,9 @@ def bad_text(value: object, keep: str, limit: int) -> bool:
     return not isinstance(value, str) or len(value) > limit or _text_problem(value, keep)
 
 
-def _validate(value: object, draft_id: str, run_token: str, title_chars: int) -> Slots | Failure:
+def _validate(
+    value: object, draft_id: str, run_token: str, title_chars: int, project: str | None
+) -> Slots | Failure:
     if not isinstance(value, dict):
         return _schema("the artifact is not a JSON object")
     if not all(isinstance(key, str) for key in value):
@@ -295,9 +352,18 @@ def _validate(value: object, draft_id: str, run_token: str, title_chars: int) ->
         seen.add(key)
         fields[name] = tuple(item) if isinstance(item, list) else item
 
+    links: tuple[LinkSlot, ...] = ()
+    if "links" in value:
+        got = check_links(value["links"], project)
+        if isinstance(got, Failure):
+            return got
+        links = got
+
     if not _dash_free(type_name, parent, assignee, *labels, *fields):
         return _schema("a value begins with a dash")
-    return Slots(type_name, title, body, parent, labels, assignee, fields, notes)
+    if not _dash_free(*(x.type for x in links), *(x.other for x in links)):
+        return _link("a link value begins with a dash")
+    return Slots(type_name, title, body, parent, labels, assignee, fields, notes, links)
 
 
 def validate_artifact(
@@ -306,9 +372,13 @@ def validate_artifact(
     draft_id: str,
     run_token: str,
     title_chars: int = MAX_TITLE_CHARS,
+    project: str | None = None,
 ) -> Slots | Failure:
-    """Validate a parsed artifact against the slot contract; report the first failure."""
+    """Validate a parsed artifact against the slot contract; report the first failure.
+
+    ``project`` is the draft's project: a link's other ticket must be in it (a call without one
+    refuses every link)."""
     try:
-        return _validate(value, draft_id, run_token, title_chars)
+        return _validate(value, draft_id, run_token, title_chars, project)
     except Exception as exc:
         return _schema(f"the validator hit an internal error ({type(exc).__name__})")

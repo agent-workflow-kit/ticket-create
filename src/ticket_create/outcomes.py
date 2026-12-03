@@ -230,11 +230,18 @@ def _content(value: Mapping[str, Any], slots: slot.Slots, read: artifact.JsonFil
         assignee=slots.assignee,
         fields={name: _field_value(item) for name, item in slots.fields.items()},
         notes=slots.notes if "notes" in value else None,
+        links=tuple(drafts.Link(x.type, x.direction, x.other) for x in slots.links),
     )
 
 
 def read_content(
-    run: Run, *, draft_id: str, run_token: str, cap: int, title_chars: int
+    run: Run,
+    *,
+    draft_id: str,
+    run_token: str,
+    cap: int,
+    title_chars: int,
+    project: str | None = None,
 ) -> transitions.ArtifactContent | Outcome:
     """Read the run's frozen artifact through the one reader and validate it.
 
@@ -247,13 +254,13 @@ def read_content(
     failure it is given (T6 ``artifact_invalid``) permanently.
     """
     try:
-        return _read_content(run, draft_id, run_token, cap, title_chars)
+        return _read_content(run, draft_id, run_token, cap, title_chars, project)
     except Exception:
         return _artifact_failure("artifact_invalid", "frozen_file")
 
 
 def _read_content(
-    run: Run, draft_id: str, run_token: str, cap: int, title_chars: int
+    run: Run, draft_id: str, run_token: str, cap: int, title_chars: int, project: str | None
 ) -> transitions.ArtifactContent | Outcome:
     report = run.report
     if report is None or report.artifact is None:
@@ -270,7 +277,7 @@ def _read_content(
     if isinstance(read, artifact.Failure):
         return _artifact_failure(read.code, read.detail, read.message)
     slots = slot.validate_artifact(
-        read.value, draft_id=draft_id, run_token=run_token, title_chars=title_chars
+        read.value, draft_id=draft_id, run_token=run_token, title_chars=title_chars, project=project
     )
     if isinstance(slots, artifact.Failure):
         return _artifact_failure(slots.code, slots.detail, slots.message)
@@ -359,8 +366,14 @@ def settle(
     content: transitions.ArtifactContent | None = None
     if outcome.read_artifact:
         assert isinstance(result, Launched)
+        row = drafts.get_draft(conn, draft_id)
         got = read_content(
-            result.run, draft_id=draft_id, run_token=run_token, cap=cap, title_chars=title_chars
+            result.run,
+            draft_id=draft_id,
+            run_token=run_token,
+            cap=cap,
+            title_chars=title_chars,
+            project=row.project if row is not None else None,
         )
         if isinstance(got, Outcome):
             outcome = _with_agent(got, result.agent_id)

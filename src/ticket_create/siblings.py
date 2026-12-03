@@ -206,3 +206,29 @@ def first_error(checks: Sequence[SiblingCheck]) -> CliError | None:
                 details={"tool": c.tool},
             )
     return None
+
+
+# The link step needs ticketctl 0.37.0, the first release with `link add` (interface:
+# Dependencies). The table minimum stays 0.30.0 for every draft that holds no link.
+LINK_MINIMUM = "0.37.0"
+
+
+def link_minimum_error(env: Mapping[str, str], *, run: Runner = gateway.run) -> CliError | None:
+    """The exit-12 error when ticketctl is missing or older than ``LINK_MINIMUM``, else ``None``.
+
+    Called only for a draft that holds links (before the screen, also with ``--dry-run``), so a
+    draft with no link never makes the call. A version that cannot be read is refused (the link
+    step is a write to a second ticket and runs only on a tool known to offer it); ``0.0.0``,
+    which a tool that hard-codes its ``--version`` prints, is not compared.
+    """
+    spec = SIBLING_BY_TOOL["ticketctl"]
+    check = _check(
+        Sibling(spec.tool, LINK_MINIMUM, spec.install),
+        child_env(env),
+        True,
+        run,
+        VERSION_TIMEOUT,
+    )
+    if check.status in ("ok", "unverified"):
+        return None
+    return first_error([check])

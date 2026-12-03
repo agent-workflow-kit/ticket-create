@@ -128,6 +128,27 @@ def ticket_label(value: str) -> str:
     raise argparse.ArgumentTypeError("not a valid ticket label")
 
 
+def link_flag(value: str) -> tuple[str, str, str] | None:
+    """``TYPE:DIRECTION:KEY`` as its three parts, or ``None`` for ``''`` (drop the links not done).
+
+    The type rule holds no colon, so a value that does not split into exactly three parts at the
+    colons never matches; the key is an upper-case ticket key (no URL).
+    """
+    if value == "":
+        return None
+    parts = value.split(":")
+    if len(parts) != 3:
+        raise argparse.ArgumentTypeError("a link is TYPE:DIRECTION:KEY")
+    link_type, direction, other = parts
+    if not valid_type_name(link_type) or "\n" in link_type:
+        raise argparse.ArgumentTypeError("not a valid link type")
+    if direction not in ("inward", "outward"):
+        raise argparse.ArgumentTypeError("a link direction is inward or outward")
+    if not re.fullmatch(PARENT, other):
+        raise argparse.ArgumentTypeError("not a valid link ticket key")
+    return link_type, direction, other
+
+
 def draft_ref(value: str) -> str:
     """A draft id or a prefix of it: 6 to 32 lowercase hex characters.
 

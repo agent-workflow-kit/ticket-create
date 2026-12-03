@@ -27,7 +27,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Final, Literal, Protocol
 
-from . import drafts, transitions
+from . import drafts, links, transitions
 from . import ticketctl_client as tc
 from .drafts import Attempt, Draft
 from .sanitize import clip, sanitize
@@ -57,6 +57,7 @@ _HINTS: Final = {
     "empty_body": _BODY,
     "node_not_allowed": _BODY,
     "secret_in_body": _BODY,
+    "link_not_found": "pass --link with an existing ticket key, or --link '' to drop the links",
 }
 _TYPE_HINT: Final = "pass --type with one of the allowed types"
 
@@ -119,14 +120,20 @@ class ScreenState:
     earlier_attempts: EarlierAttempts | None
     prompt: str
     decline_exit: int
+    links: int = 0
+    """How many links the draft holds: ``accept`` writes them, so it follows the ``y`` rule."""
 
     def offered(self, cut: int = 0) -> tuple[str, ...]:
-        """The answers the screen accepts; ``cut`` is the number of cut items (``ready`` only)."""
+        """The answers the screen accepts; ``cut`` is the number of cut items (``ready``, and
+        ``already_created`` with a known key when the draft holds links)."""
         if self.state == "ready":
             _check_cut(cut)
             return ("v", "e") if cut else ("y", "yes", "e")
         if self.state == "already_created":
-            return ("accept",) if self.existing_key is not None else ("e",)
+            if self.existing_key is None:
+                return ("e",)
+            _check_cut(cut)
+            return ("v", "e") if cut and self.links else ("accept",)
         return ("e",)
 
 
@@ -136,9 +143,13 @@ def _check_cut(cut: int) -> None:
 
 
 def prompt_line(screen: ScreenState, cut: int = 0) -> str:
-    """The closed prompt line; only ``ready`` with cut items has a variant."""
+    """The closed prompt line; ``ready`` with cut items has a variant, and so has an
+    ``already_created`` screen with a known key whose draft holds links (``accept`` writes them)."""
     _check_cut(cut)
-    if screen.state == "ready" and cut:
+    if cut and (
+        screen.state == "ready"
+        or (screen.state == "already_created" and screen.existing_key is not None and screen.links)
+    ):
         return f"{cut} item(s) are cut. v shows them in full, e edits, anything else cancels:"
     return screen.prompt
 
@@ -295,15 +306,27 @@ def derive_screen(
     elif state == "ready":
         prompt, decline = _PROMPT_READY, 20
     elif existing_key is not None:
+        n_links = len(draft.links)
+        added = f"{n_links} link(s) are added to it. " if n_links else ""
         prompt = (
             f"A ticket for this draft already exists ({existing_key}). Edits to title, type, "
-            "body, parent, labels, assignee and fields are not applied to it. "
-            "Type accept to record it, anything else cancels:"
+            f"body, parent, labels, assignee and fields are not applied to it. {added}"
+            f"Type accept to record it{' and add them' if n_links else ''}, "
+            "anything else cancels:"
         )
         decline = 20
     else:
         prompt, decline = _PROMPT_UNKNOWN_KEY, 20
-    codes = [*plan_codes, *(w.code for w in draft.warnings), *(w.code for w in warnings)]
+    cross = [
+        ScreenWarning("link_cross_project", f"link {n}")
+        for n in links.cross_project(draft.links, draft.project)
+    ]
+    codes = [
+        *plan_codes,
+        *(w.code for w in draft.warnings),
+        *(w.code for w in warnings),
+        *(w.code for w in cross),
+    ]
     return ScreenState(
         state=state,
         existing_key=existing_key,
@@ -311,11 +334,12 @@ def derive_screen(
         reason_code=_reason_code(blocked.reason) if blocked is not None else None,
         hint=blocked_hint(blocked) if blocked is not None else None,
         provider_text=clip(sanitize(blocked.message), _PROVIDER_TEXT_MAX) if blocked else "",
-        warnings=tuple(warnings),
+        warnings=(*warnings, *cross),
         warning_counts=_counts(codes),
         earlier_attempts=_earlier(draft, history, gen),
         prompt=prompt,
         decline_exit=decline,
+        links=len(draft.links),
     )
 
 

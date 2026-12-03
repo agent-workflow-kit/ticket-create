@@ -133,6 +133,10 @@ def _previous_text(row: drafts.Draft) -> str:
         "labels": list(row.ticket_labels),
         "assignee": row.assignee,
         "fields": row.fields,
+        "links": [
+            {"type": link.type, "direction": link.direction, "other": link.other}
+            for link in row.links
+        ],
         "notes": row.notes,
     }
     return json.dumps(doc, ensure_ascii=True, indent=2, sort_keys=True)
@@ -550,7 +554,7 @@ def _adoptable(
         return False
     got = outcomes.read_content(
         last, draft_id=row.draft_id, run_token=row.run_token, cap=prep.config.artifact_bytes,
-        title_chars=prep.config.title_chars,
+        title_chars=prep.config.title_chars, project=row.project,
     )  # fmt: skip
     return not (
         isinstance(got, outcomes.Outcome)

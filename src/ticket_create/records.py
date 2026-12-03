@@ -80,6 +80,7 @@ DEF_PATTERNS: Mapping[str, str] = {
     "decision_id": "^[A-Za-z0-9._:@/-]{1,128}$",
     "code": "^[a-z][a-z0-9_]{0,63}$",
     "ticket_key": "^[A-Z][A-Z0-9_]*-[0-9]+$",
+    "link_other": "^[A-Z][A-Z0-9_]{0,31}-[0-9]{1,12}$",
     "agent_id": "^ag-[a-z2-7]{8}$",
     "attempt_id": "^[A-Za-z0-9_-]{22}$",
     "ticketctl_attempt_id": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
@@ -96,6 +97,7 @@ DEF_ENUMS: Mapping[str, tuple[str, ...]] = {
         "abandoned",
         "created",
         "sprint_failed",
+        "links_failed",
         "unknown",
     ),
     "command_name": (

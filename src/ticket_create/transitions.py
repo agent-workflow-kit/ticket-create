@@ -57,7 +57,7 @@ import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, cast
 
 from . import drafts
 from .drafts import (
@@ -66,6 +66,7 @@ from .drafts import (
     Draft,
     DraftWarning,
     Failure,
+    Link,
     Seed,
     Sprint,
 )
@@ -145,6 +146,7 @@ class ArtifactContent:
     assignee: str | None = None
     fields: Mapping[str, Any] = field(default_factory=dict)
     notes: str | None = None
+    links: tuple[Link, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -176,6 +178,7 @@ _EDIT_OVERRIDES: Final = {
     "ticket_labels": "labels",
     "fields": "fields",
     "sprint": "sprint",
+    "links": "links",
 }
 EDIT_OVERRIDES: Final = _EDIT_OVERRIDES
 """The draft column an edit of T9 changes and the name it adds to ``overrides``."""
@@ -267,6 +270,7 @@ def _check_content(content: object) -> ArtifactContent:
     fields = content.fields
     if not isinstance(fields, Mapping) or any(type(k) is not str for k in fields):
         raise ValueError("fields is an object with text names")
+    drafts._check_links(content.links)
     return content
 
 
@@ -341,14 +345,32 @@ def _resolve(ctx: _Ctx, n: int, outcome: str, **kw: Any) -> None:
         raise LostRace("the attempt was resolved while the transition ran")
 
 
-def _again_changes(row: Draft, sprint_selector: str | None) -> dict[str, object]:
-    """``--again``: a new generation, the old ticket forgotten, the sprint reset (T10, T15)."""
-    return {
+def _again_links(row: Draft, links: object) -> tuple[Link, ...]:
+    """``--again`` resets the links (T10, T15, T21, T25): every step ``none`` and the list
+    replaced by the call's ``--link`` values when it gives any (``links`` not ``None``). A link
+    that was ``done`` on the earlier ticket is never copied as done."""
+    if links is not None and (
+        not isinstance(links, tuple | list) or any(not isinstance(x, Link) for x in links)
+    ):
+        raise ValueError("links is a list of links or null")
+    chosen = row.links if links is None else tuple(links)  # pyright: ignore[reportUnknownArgumentType]
+    return tuple(replace(link, step="none") for link in chosen)
+
+
+def _again_changes(
+    row: Draft, sprint_selector: str | None, links: object = None
+) -> dict[str, object]:
+    """``--again``: a new generation, the old ticket forgotten, the sprint and links reset
+    (T10, T15, T21, T25)."""
+    changes: dict[str, object] = {
         "generation": row.generation + 1,
         "created_key": None,
         "created_url": None,
         "sprint": Sprint(selector=sprint_selector),
     }
+    if row.links or links:
+        changes["links"] = _again_links(row, links)
+    return changes
 
 
 def _check_again(row: Draft, again: bool, sprint_selector: str | None) -> None:
@@ -445,6 +467,7 @@ def _nothing(ctx: _Ctx) -> Applied:
 
 
 def _t8(ctx: _Ctx) -> Applied:
+    """T8, and T26 for ``links_failed`` (the same refusal)."""
     row = _row(ctx)
     reason = "draft_not_ready" if row.status == "unknown" else "already_created"
     raise Refused("refused", reason, "the draft cannot be continued")
@@ -501,6 +524,7 @@ def _t5(
         "fields": dict(art.fields),
         "notes": art.notes,
         "overrides": [],
+        "links": tuple(replace(link, step="none") for link in art.links),
         "warnings": list(_warnings(seed, art)),
         "failure": None,
         "artifact": ArtifactRef(art.sha256, art.size),
@@ -565,6 +589,24 @@ def attempt_recorded(row: Draft) -> bool:
     )
 
 
+def _links_edit(row: Draft, edits: Mapping[str, object], again: bool) -> Mapping[str, object]:
+    """T9 and T24 save the links a ``--link`` gave to a draft whose ticket does not exist yet.
+
+    Under ``--again`` the stored links are left alone (T10 or T25 sets them, so a declined
+    ``--again`` changes nothing); once a ticket exists a ``--link`` is a link-only run, which
+    saves through T23 after its own yes, never through T9.
+    """
+    rest = {column: value for column, value in edits.items() if column != "links"}
+    if again:
+        return rest
+    if row.created_key is not None:
+        raise UndefinedTransition("a --link on a draft with a ticket is saved by T23 only")
+    given = tuple(drafts._check_links(edits["links"]))
+    if any(link.step != "none" for link in given):
+        raise ValueError("a link edit holds links with step none")
+    return {**rest, "links": given}
+
+
 def _t9(ctx: _Ctx, *, edits: Mapping[str, object], again: bool = False) -> Applied:
     _flag(again, "again")
     row = _row(ctx)
@@ -589,6 +631,8 @@ def _t9(ctx: _Ctx, *, edits: Mapping[str, object], again: bool = False) -> Appli
             edited = edits["sprint"]
             if isinstance(edited, Sprint) and edited.board is None and row.sprint.board is not None:
                 edits = {**edits, "sprint": replace(edited, board=row.sprint.board)}
+    if "links" in edits:
+        edits = _links_edit(row, edits, again)
     if not edits:
         return Applied(ctx.tid, row.status, row, False)
     # `--again` lifts the freeze: the new generation gets its own site and project.
@@ -617,16 +661,20 @@ def _t10(
     sprint_selector: str | None = None,
     attempt_id: str | None = None,
     ticketctl_attempt_id: str | None = None,
+    links: object = None,
 ) -> Applied:
+    """T10, and T25 for ``links_failed`` (the links reset is the same under ``--again``)."""
     row = _row(ctx)
     _check_again(row, again, sprint_selector)
     if not row.body_md:
         raise UndefinedTransition("a draft with no body cannot be created")
-    if row.status in ("created", "sprint_failed") and not again:
+    if row.status in ("created", "sprint_failed", "links_failed") and not again:
         raise Refused("refused", "already_created", "a ticket exists; create --again makes another")
+    if links is not None and not again:
+        raise ValueError("a links list is given with --again only (T9 saves a plain one)")
     changes: dict[str, object] = {"status": "unknown"}
     if again:
-        changes.update(_again_changes(row, sprint_selector))
+        changes.update(_again_changes(row, sprint_selector, links))
     # The row first: insert_attempt reads generation, site and project from it.
     _write(ctx, changes)
     attempt = drafts.insert_attempt(
@@ -650,6 +698,41 @@ def _t11(
     ticketctl_attempt_id: str | None = None,
 ) -> Applied:
     row = _row(ctx)
+    if row.links:
+        raise UndefinedTransition("a draft that holds links is moved by T20, not T11")
+    return _landed(ctx, attempt_n, outcome, ticket_key, ticket_url, ticketctl_attempt_id)
+
+
+def _t20(
+    ctx: _Ctx,
+    *,
+    attempt_n: int,
+    outcome: str,
+    ticket_key: str,
+    ticket_url: str | None = None,
+    ticketctl_attempt_id: str | None = None,
+) -> Applied:
+    """T11 for a draft that holds links: every link step is set ``pending`` in the same
+    transaction and the status is ``rest_status`` (``sprint_failed`` while a requested sprint
+    step is not done, else ``links_failed``)."""
+    if not _row(ctx).links:
+        raise UndefinedTransition("T20 is defined for a draft that holds links")
+    return _landed(ctx, attempt_n, outcome, ticket_key, ticket_url, ticketctl_attempt_id)
+
+
+def _pending(links: tuple[Link, ...]) -> tuple[Link, ...]:
+    return tuple(replace(link, step="pending") for link in links)
+
+
+def _landed(
+    ctx: _Ctx,
+    attempt_n: int,
+    outcome: str,
+    ticket_key: str,
+    ticket_url: str | None,
+    ticketctl_attempt_id: str | None,
+) -> Applied:
+    row = _row(ctx)
     attempt = _unresolved(row, attempt_n)
     if outcome not in ("created", "reused"):
         raise ValueError("ticketctl exit 0 gives created or reused")
@@ -667,15 +750,17 @@ def _t11(
     sprint = row.sprint
     if _requested(sprint):
         sprint = replace(sprint, step="pending")
-    _write(
-        ctx,
-        {
-            "created_key": ticket_key,
-            "created_url": ticket_url,
-            "sprint": sprint,
-            "status": "sprint_failed" if sprint.step in _SPRINT_DONE_STEPS else "created",
-        },
-    )
+    changes: dict[str, object] = {
+        "created_key": ticket_key,
+        "created_url": ticket_url,
+        "sprint": sprint,
+        "status": "sprint_failed" if sprint.step in _SPRINT_DONE_STEPS else "created",
+    }
+    if row.links:
+        changes["links"] = _pending(row.links)
+    _write(ctx, changes)
+    if row.links:
+        _settle_status(ctx)
     return _done(ctx)
 
 
@@ -702,18 +787,55 @@ def _t15(
     again: bool = False,
     sprint_selector: str | None = None,
 ) -> Applied:
+    if _row(ctx).links:
+        raise UndefinedTransition("a draft that holds links is moved by T21, not T15")
+    return _accepted(ctx, ticket_key, ticket_url, again, sprint_selector, None)
+
+
+def _t21(
+    ctx: _Ctx,
+    *,
+    ticket_key: str,
+    ticket_url: str | None = None,
+    again: bool = False,
+    sprint_selector: str | None = None,
+    links: object = None,
+) -> Applied:
+    """T15 for a draft that holds links: every link step is set ``pending`` in the same
+    transaction; under ``--again`` the call's ``--link`` values replace the list (as T25 does)."""
+    row = _row(ctx)
+    _flag(again, "again")
+    if not row.links and not (again and links):
+        raise UndefinedTransition("T21 is defined for a draft that holds links")
+    return _accepted(ctx, ticket_key, ticket_url, again, sprint_selector, links)
+
+
+def _accepted(
+    ctx: _Ctx,
+    ticket_key: str,
+    ticket_url: str | None,
+    again: bool,
+    sprint_selector: str | None,
+    links: object,
+) -> Applied:
     row = _row(ctx)
     _check_again(row, again, sprint_selector)
-    if row.status in ("created", "sprint_failed") and not again:
+    if links is not None and not again:
+        raise ValueError("a links list is given with --again only (T9 saves a plain one)")
+    if row.status in ("created", "sprint_failed", "links_failed") and not again:
         raise UndefinedTransition(f"T15 is defined for status {row.status} under --again only")
     sprint = row.sprint
     changes: dict[str, object] = {}
+    held = row.links
     if again:
-        changes = _again_changes(row, sprint_selector)
+        changes = _again_changes(row, sprint_selector, links)
         sprint = Sprint(selector=sprint_selector)
+        held = cast("tuple[Link, ...]", changes.get("links", row.links))
     if _requested(sprint):
         sprint = replace(sprint, step="pending")
     changes.update({"created_key": ticket_key, "created_url": ticket_url, "sprint": sprint})
+    if held:
+        changes["links"] = _pending(held)
     _write(ctx, changes)
     # `accept` resolves the attempts of the generation the row had before `--again` bumped it.
     resolved = drafts.resolve_unknown_attempts(ctx.conn, ctx.draft_id, row.generation, ticket_key)
@@ -751,6 +873,8 @@ def _sprint_step(
         ctx,
         {"sprint": sprint, "status": "sprint_failed" if step in _SPRINT_DONE_STEPS else "created"},
     )
+    if row.links:  # T16 and T17 end in rest_status for a draft that holds links
+        _settle_status(ctx)
     return _done(ctx)
 
 
@@ -781,6 +905,79 @@ def _t17(
     return _sprint_step(
         ctx, "done" if succeeded else "failed", sprint_id, sprint_name, board, selector
     )
+
+
+# --- T22 to T26 (the link step, D-38) -------------------------------------------------------
+
+
+def _check_link_n(row: Draft, n: object) -> int:
+    if type(n) is not int or not 1 <= n <= len(row.links):
+        raise ValueError("a link number names one of the draft's links")
+    return n
+
+
+def _t22(ctx: _Ctx, *, n: int, step: str) -> Applied:
+    """A link of a full create's link step ends: ``done`` or ``failed``; a link not started
+    stays ``pending``; the status is ``rest_status``."""
+    row = _row(ctx)
+    number = _check_link_n(row, n)
+    if step not in ("done", "failed"):
+        raise ValueError("a link step ends done or failed")
+    if row.created_key is None:
+        raise UndefinedTransition("a link step needs a created ticket")
+    links = list(row.links)
+    links[number - 1] = replace(links[number - 1], step=step)
+    _write(ctx, {"links": tuple(links)})
+    _settle_status(ctx)
+    return _done(ctx)
+
+
+def _t23(
+    ctx: _Ctx,
+    *,
+    links: object = None,
+    n: int | None = None,
+    step: str | None = None,
+    sprint: Mapping[str, Any] | None = None,
+) -> Applied:
+    """A link-only run: the ``links`` edit after the human's yes (once), then each link's result
+    (once per link); no attempt. The edit replaces the links that are not ``done`` and sets the
+    new ones ``pending``. ``sprint`` records the sprint step of a sprint-only run on a
+    ``links_failed`` draft as T17 does (the status moves through ``rest_status``)."""
+    row = _row(ctx)
+    if row.created_key is None:
+        raise UndefinedTransition("a link-only run needs a created ticket")
+    if sprint is not None:
+        if links is not None or n is not None or step is not None:
+            raise ValueError("the sprint step is recorded on its own")
+        return _sprint_step(ctx, **sprint)
+    if (links is None) == (n is None):
+        raise ValueError("a link-only transition records the edit or one link's result")
+    if links is not None:
+        drafts._check_links(links)
+        kept = tuple(link for link in row.links if link.step == "done")
+        fresh = tuple(
+            replace(link, step="pending")
+            for link in links  # pyright: ignore[reportGeneralTypeIssues, reportUnknownVariableType]
+            if not any(drafts.same_link(link, done) for done in kept)  # pyright: ignore[reportUnknownArgumentType]
+        )
+        merged = (*kept, *fresh)
+        if len(merged) > drafts.LINKS_MAX:
+            raise ValueError("a draft holds at most 5 links")
+        _write(ctx, {"links": merged, "overrides": _with_name(row.overrides, "links")})
+    else:
+        number = _check_link_n(row, n)
+        if step not in ("done", "failed"):
+            raise ValueError("a link step ends done or failed")
+        links_now = list(row.links)
+        links_now[number - 1] = replace(links_now[number - 1], step=step)
+        _write(ctx, {"links": tuple(links_now)})
+    _settle_status(ctx)
+    return _done(ctx)
+
+
+def _with_name(names: tuple[str, ...], name: str) -> list[str]:
+    return list(dict.fromkeys((*names, name)))
 
 
 # --- T18, T19 ---------------------------------------------------------------------------
@@ -913,6 +1110,37 @@ TABLE: Final[dict[str, Spec]] = {
         ),
         _spec("T18", _ALL, {"deleted"}, "delete", _SAME, _t18),
         _spec("T19", _ALL, {"deleted"}, "delete", _SAME, _t19),
+        _spec(
+            "T20",
+            {"unknown"},
+            {"rest_status"},
+            "resolve_one",
+            _SAME,
+            _t20,
+            {"created", "reused"},
+            True,
+        ),
+        _spec(
+            "T21",
+            {"ready", "unknown", "created", "sprint_failed", "links_failed"},
+            {"rest_status"},
+            "resolve_all",
+            _AGAIN,
+            _t21,
+            {"reused"},
+        ),
+        _spec("T22", {"sprint_failed", "links_failed"}, {"rest_status"}, "none", _SAME, _t22),
+        _spec(
+            "T23",
+            {"created", "sprint_failed", "links_failed"},
+            {"rest_status"},
+            "none",
+            _SAME,
+            _t23,
+        ),
+        _spec("T24", {"links_failed"}, {"unchanged"}, "none", _SAME, _t9),
+        _spec("T25", {"links_failed"}, {"unknown"}, "insert", _AGAIN, _t10, {"unknown"}),
+        _spec("T26", {"links_failed"}, {"unchanged"}, "none", _SAME, _t8),
     )
 }
 

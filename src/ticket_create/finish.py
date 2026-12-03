@@ -66,7 +66,7 @@ class OpenRecord:
     """One audit ``attempted`` record this call opened, until ``finish`` closes it."""
 
     attempt_id: str
-    action: str  # create | sprint_add
+    action: str  # create | sprint_add | link_add
     target: str
     inputs: dict[str, Any]
     decision_ids: tuple[str, ...] | None = None  # None: the call's own (an override adds more)
@@ -140,6 +140,13 @@ class CreateCall:
     last_create_attempt: AttemptFacts | None = None
     sprint_ran: bool = False
     sprint_step: str | None = None
+    link_ran: bool = False
+    link_step: str | None = None
+    links_total: int = 0
+    """The links the ticket was given (set once the ticket exists); counts only reach a hook."""
+    links_done: int = 0
+    link_plans: dict[int, tuple[str, str | None]] = field(default_factory=lambda: {})
+    """Link number -> (plan hash, provider phrase) of the plans a link step made (result doc)."""
     accepted: bool = False
     pending_signal: int | None = None
     exit: Final | None = None
@@ -299,14 +306,16 @@ class CreateCall:
     def post_create_result(self) -> str:
         last = self.last_create_attempt
         sprint_failed = self.sprint_ran and self.sprint_step == "failed"
-        if last is None:  # a sprint-only run, an accept, or a record that never made an attempt
+        links_failed = self.link_ran and self.link_step == "failed"
+        sprint_failed = sprint_failed or links_failed  # the result is "partial" for either
+        if last is None:  # a sprint- or link-only run, an accept, or a record with no attempt
             if sprint_failed:
                 return "partial"
             if self.accepted:
                 return "reused"
             if any(r.action == "create" and r.may_have_landed for r in self.records):
                 return "unknown"  # the call was sent and no attempt was read back
-            return "created" if self.sprint_ran else "failed"
+            return "created" if self.sprint_ran or self.link_ran else "failed"
         if last.outcome in ("created", "reused"):
             return "partial" if sprint_failed else last.outcome
         return last.outcome
@@ -319,6 +328,7 @@ class CreateCall:
         ):
             key = None  # provider text that is no ticket key never reaches a hook
         step = self.sprint_step if self.sprint_step in ("done", "failed") else "none"
+        link_step = self._link_step_word()
         n = None if last is None else last.valid_n()
         sha = None if last is None else last.valid_plan_sha256()
         return {
@@ -327,9 +337,20 @@ class CreateCall:
             "project": self.project,
             "key": key,
             "sprint_step": step,
+            "link_step": link_step,
+            "link_counts": {"total": self.links_total, "done": self.links_done},
             "attempt": {"n": n, "plan_sha256": sha} if n is not None and sha is not None else None,
             "dedupe_key": None if last is None else last.valid_dedupe_key(),
         }
+
+    def _link_step_word(self) -> str:
+        """``none`` (no links were given to a ticket), ``done`` or ``failed`` (any link failed or
+        was not run, a sprint step that failed first included)."""
+        if self.links_total == 0:
+            return "none"
+        if self.link_step in ("done", "failed"):
+            return self.link_step
+        return "done" if self.links_done == self.links_total else "failed"
 
     # -- finish
 
@@ -338,7 +359,9 @@ class CreateCall:
         self.defer_signals()
         self._part("delete_workdir", parts.delete_workdir)
         self._part("close_records", self._close_records)
-        if (self.records or self.sprint_ran or self.accepted) and parts.post is not None:
+        if (
+            self.records or self.sprint_ran or self.link_ran or self.accepted
+        ) and parts.post is not None:
             post = parts.post
             self._part("post_create", lambda: self._post_create(post, parts.hold))
         self._part("release_lease", parts.release_lease)

@@ -43,11 +43,23 @@ GENERATION_MAX: Final = 1000000
 SHA256_RE: Final = r"[0-9a-f]{64}"
 
 STATUSES: Final = frozenset(
-    {"drafting", "ready", "failed", "abandoned", "created", "sprint_failed", "unknown"}
+    {
+        "drafting",
+        "ready",
+        "failed",
+        "abandoned",
+        "created",
+        "sprint_failed",
+        "links_failed",
+        "unknown",
+    }
 )
 ORIGINS: Final = frozenset({"interactive", "headless"})
 DEFINITE_OUTCOMES: Final = frozenset({"created", "reused", "failed"})
 SPRINT_STEPS: Final = frozenset({"none", "pending", "done", "failed"})
+LINK_STEPS: Final = frozenset({"none", "pending", "done", "failed"})
+LINK_DIRECTIONS: Final = frozenset({"inward", "outward"})
+LINKS_MAX: Final = 5
 WARNING_CODES: Final = frozenset({"fixed_field_changed"})
 WARNING_FIELDS: Final = frozenset({"type", "parent", "ticket_labels"})
 FAILURE_CODES: Final = frozenset(
@@ -62,7 +74,7 @@ FAILURE_CODES: Final = frozenset(
     }
 )
 FAILURE_DETAILS: Final = frozenset(
-    {"frozen_file", "json", "schema", "draft_id", "run_token", "field"}
+    {"frozen_file", "json", "schema", "draft_id", "run_token", "field", "link"}
 )
 SESSION_OUTCOMES: Final = frozenset(
     {
@@ -91,6 +103,7 @@ OVERRIDE_NAMES: Final = frozenset(
         "labels",
         "sprint",
         "fields",
+        "links",
     }
 )
 
@@ -103,6 +116,7 @@ TICKETCTL_ATTEMPT_ID_RE: Final = r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"
 LABEL_RE: Final = r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}"
 SPRINT_SELECTOR_RE: Final = r"(?:open|next|[0-9]{1,18})"
 SPRINT_ID_RE: Final = r"[0-9]{1,18}"
+LINK_OTHER_RE: Final = PARENT_KEY_RE
 PROJECT_RE: Final = r"[A-Z][A-Z0-9_]*"
 SITE_RE: Final = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
 REPO_RE: Final = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:[.][a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?(?:/(?![.][.]?(?:/|$))[A-Za-z0-9._-]+)+"  # noqa: E501
@@ -122,7 +136,7 @@ TICKET_KEY_MAX: Final = 160
 PROJECT_MAX: Final = 128
 TITLE_MAX: Final = 255
 LABELS_MAX: Final = 20
-OVERRIDES_MAX: Final = 10
+OVERRIDES_MAX: Final = 11
 WARNINGS_MAX: Final = 20
 WARNING_VALUE_MAX: Final = 1400
 FIELDS_MAX: Final = 20
@@ -152,7 +166,9 @@ _TEXT_COLUMNS: Final = frozenset(
     }
 )
 _NOT_NULL_TEXT: Final = frozenset({"status", "origin", "site", "project"})
-_JSON_COLUMNS: Final = frozenset({"ticket_labels", "fields", "overrides", "warnings", "sprint"})
+_JSON_COLUMNS: Final = frozenset(
+    {"ticket_labels", "fields", "overrides", "warnings", "sprint", "links"}
+)
 _WRITABLE: Final = _TEXT_COLUMNS | _JSON_COLUMNS | {"generation", "artifact", "failure"}
 # Columns a caller can test in ``expect``.
 _CONDITIONAL: Final = _TEXT_COLUMNS | {"generation"}
@@ -169,7 +185,7 @@ _DRAFT_COLUMNS: Final = (
     "draft_id, status, origin, created_at, updated_at, site, project, repo, type, title, "
     "body_md, parent, assignee, ticket_labels, fields, notes, overrides, seed, warnings, "
     "agent_id, run_token, artifact_sha256, artifact_size, failure, generation, created_key, "
-    "created_url, sprint"
+    "created_url, sprint, links"
 )
 
 
@@ -200,6 +216,37 @@ class Sprint:
     name: str | None = None
     board: str | None = None
     step: str = "none"
+
+
+@dataclass(frozen=True)
+class Link:
+    """One link of a draft: ``direction`` is relative to the new ticket; ``step`` as a sprint's."""
+
+    type: str
+    direction: str
+    other: str
+    step: str = "none"
+
+
+def same_link(a: Link, b: Link) -> bool:
+    """Two links are the same when direction and other key are equal and the types are equal
+    compared case-insensitively (the step is not part of the content)."""
+    return (
+        a.direction == b.direction and a.other == b.other and a.type.casefold() == b.type.casefold()
+    )
+
+
+def link_aggregate(links: Sequence[Link]) -> str:
+    """The draft's ``link_step`` word: ``none``, ``pending``, ``failed`` or ``done`` (as the
+    sprint's step, over all links: any ``failed`` wins, then any ``pending``)."""
+    steps = {link.step for link in links}
+    if not steps or steps == {"none"}:
+        return "none"
+    if "failed" in steps:
+        return "failed"
+    if "pending" in steps:
+        return "pending"
+    return "done" if steps == {"done"} else "pending"
 
 
 @dataclass(frozen=True)
@@ -263,6 +310,7 @@ class Draft:
     created_url: str | None
     sprint: Sprint
     attempts: tuple[Attempt, ...]
+    links: tuple[Link, ...] = ()
 
 
 def utc_now() -> str:
@@ -463,6 +511,34 @@ def _sprint_to_json(sprint: Sprint) -> dict[str, Any]:
     }
 
 
+def _check_links(value: object) -> list[Link]:
+    """The links of a draft: at most 5, each of the closed grammars, none twice."""
+    if not isinstance(value, (list, tuple)):
+        raise ValueError("links is a list")
+    if len(value) > LINKS_MAX:
+        raise ValueError(f"a draft holds at most {LINKS_MAX} links")
+    out: list[Link] = []
+    for item in value:
+        link = _as(Link, item)
+        _check_pattern(link.type, TYPE_NAME_RE, "link.type", nullable=False, max_len=64)
+        if not _in_set(link.direction, LINK_DIRECTIONS):
+            raise ValueError("a link direction is inward or outward")
+        _check_pattern(link.other, LINK_OTHER_RE, "link.other", nullable=False)
+        if not _in_set(link.step, LINK_STEPS):
+            raise ValueError("unknown link step")
+        if any(same_link(link, seen) for seen in out):
+            raise ValueError("a draft holds no link twice")
+        out.append(link)
+    return out
+
+
+def _links_to_json(links: object) -> list[dict[str, Any]]:
+    return [
+        {"type": link.type, "direction": link.direction, "other": link.other, "step": link.step}
+        for link in _check_links(links)
+    ]
+
+
 def _failure_to_json(failure: Failure) -> dict[str, Any]:
     if not _in_set(failure.code, FAILURE_CODES):
         raise ValueError("unknown failure code")
@@ -511,6 +587,7 @@ def _object(text: object, what: str, allowed: frozenset[str]) -> dict[str, Any]:
 _SEED_KEYS: Final = frozenset({"type", "parent", "ticket_labels", "has_seed", "seed_bytes"})
 _SPRINT_KEYS: Final = frozenset({"selector", "id", "name", "board", "step"})
 _WARNING_KEYS: Final = frozenset({"code", "field", "value"})
+_LINK_KEYS: Final = frozenset({"type", "direction", "other", "step"})
 _FAILURE_KEYS: Final = frozenset({"code", "outcome", "detail"})
 
 
@@ -542,6 +619,24 @@ def _parse_sprint(text: object) -> Sprint:
         board=_str_or_none(raw.get("board"), "sprint"),
         step=step,
     )
+
+
+def _parse_links(text: object) -> tuple[Link, ...]:
+    raw = _loads(text, "links")
+    if not isinstance(raw, list):
+        raise _unreadable("links")
+    out: list[Link] = []
+    for item in raw:
+        if not isinstance(item, dict) or set(item) != _LINK_KEYS:
+            raise _unreadable("links")
+        if not all(isinstance(item[k], str) for k in _LINK_KEYS):
+            raise _unreadable("links")
+        out.append(Link(item["type"], item["direction"], item["other"], item["step"]))
+    try:
+        _check_links(out)
+    except ValueError:
+        raise _unreadable("links") from None
+    return tuple(out)
 
 
 def _parse_warnings(text: object) -> tuple[DraftWarning, ...]:
@@ -655,6 +750,7 @@ def get_draft(conn: sqlite3.Connection, draft_id: str) -> Draft | None:
         created_key,
         created_url,
         sprint,
+        links,
     ) = row
     return Draft(
         draft_id=did,
@@ -685,6 +781,7 @@ def get_draft(conn: sqlite3.Connection, draft_id: str) -> Draft | None:
         created_url=created_url,
         sprint=_parse_sprint(sprint),
         attempts=tuple(_attempt_from_row(a) for a in attempts),
+        links=_parse_links(links),
     )
 
 
@@ -838,6 +935,8 @@ def _column_value(column: str, value: object) -> object:
         return _json_text([_warning_to_json(_as(DraftWarning, w)) for w in value], column)
     if column == "sprint":
         return _json_text(_sprint_to_json(_as(Sprint, value)), column)
+    if column == "links":
+        return _json_text(_links_to_json(value), column)
     raise AssertionError(column)  # pragma: no cover
 
 
@@ -1029,6 +1128,8 @@ def rest_status(draft: Draft) -> str:
         return "unknown"
     if draft.created_key and draft.sprint.step in ("failed", "pending"):
         return "sprint_failed"
+    if draft.created_key and any(link.step in ("failed", "pending") for link in draft.links):
+        return "links_failed"
     if draft.created_key:
         return "created"
     return "ready"
@@ -1102,6 +1203,7 @@ def draft_json(draft: Draft, *, include_body: bool = False) -> dict[str, Any]:
             "created_key": draft.created_key,
             "created_url": draft.created_url,
             "sprint": _sprint_to_json(draft.sprint),
+            "links": _links_to_json(draft.links),
             "attempts": [_attempt_json(a) for a in draft.attempts],
         }
     )
