@@ -1051,7 +1051,7 @@ def test_a_failed_sprint_step_in_a_sprint_only_run_leaves_the_links_untouched(
     assert e.row().status == "sprint_failed"
 
 
-# --- show, list, the previous block, the skill, the lease -------------------------------------------
+# --- show, list, the previous block, the skill, the lease ---------------------------------
 
 
 def test_show_prints_one_line_per_link_sanitized_and_the_count(world: Any) -> None:
