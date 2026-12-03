@@ -96,7 +96,7 @@ This plan implements [interface.md](interface.md) and [design.md](design.md). Ea
 **Goal**: `ticket-create browse`, the terminal picker of [interface.md](interface.md#browse-picker), designed in D-41.
 **Success Criteria**: the interface, `schemas/cli/browse.json` and D-41 come first; with no Textual or no terminal `browse` exits 2 before anything is written; the list is `list`'s own data with the statuses taken from it; every action is the CLI command of the same name run as a child with a validated draft id, and `create` still shows its own review screen and asks its own yes; the screen is suspended and the terminal restored around every child; `--focus`, `--result-file` (intent `create`, `continue` or `back`) and the signal exits behave as the interface says; every shown string passes the sanitizer.
 **Tests**: the model, the argument vectors, the intent document and the child runners without Textual (a missing-Textual run is simulated); the Textual screen with Textual's headless test driver (keys, filters, focus, refresh, the empty and error states, hostile titles); pseudo-terminal runs of the real command (a start and a quit, no terminal, SIGTERM and SIGHUP restoring the terminal, a suspended `create` whose review screen is the CLI's); the schema and a golden for the intent.
-**Status**: In progress.
+**Status**: Done (issue #53). Not verified live: the picker has run only on pseudo-terminals and Textual's headless driver, so a real terminal emulator, tmux and macOS are untested.
 
 ## Version roadmap
 
