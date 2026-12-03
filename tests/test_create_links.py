@@ -12,6 +12,7 @@ import copy
 import json
 import os
 import re
+import signal
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -810,25 +811,21 @@ def test_accept_with_links_runs_the_link_step_after_recording_the_ticket(
 
 
 def signal_in_first_link_write(monkeypatch: pytest.MonkeyPatch, signum: int) -> None:
-    import signal as sig
-
     from ticket_create import ticketctl_client as tc
 
     real = tc.Client.link_add_write
 
     def write(self: tc.Client, *args: Any, **kw: Any) -> tc.LinkWrite:
-        sig.raise_signal(signum)  # remembered, not raised: the signals are deferred
+        signal.raise_signal(signum)  # remembered, not raised: the signals are deferred
         return real(self, *args, **kw)
 
     monkeypatch.setattr(tc.Client, "link_add_write", write)
 
 
-@pytest.mark.parametrize("name", ["SIGINT", "SIGHUP", "SIGTERM"])
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGHUP, signal.SIGTERM])
 def test_a_signal_in_a_link_write_starts_no_further_write_and_never_changes_the_exit(
-    env: Env, monkeypatch: pytest.MonkeyPatch, name: str
+    env: Env, monkeypatch: pytest.MonkeyPatch, signum: int
 ) -> None:
-    import signal as sig
-
     answer_ok(env)
     for other, kind, direction in (
         ("PROJ-1", "Blocks", "outward"),
@@ -836,7 +833,7 @@ def test_a_signal_in_a_link_write_starts_no_further_write_and_never_changes_the_
     ):
         script_plan(env, other, kind=kind, direction=direction)
         script_write_ok(env, other)
-    signal_in_first_link_write(monkeypatch, int(getattr(sig, name)))
+    signal_in_first_link_write(monkeypatch, signum)
     code, out, _ = go(env, "--json")
     assert code == 12, out  # the partial of the writes sent, never 130, 129 or 143
     assert json.loads(out)["error"]["code"] == "partial"
@@ -907,3 +904,148 @@ def test_a_declined_again_leaves_the_stored_links_alone(
     after = e.row()
     assert after.links == before and after.generation == 0 and after.status == "links_failed"
     assert "links" not in after.overrides  # nothing of them is saved: T25 sets them, not T24
+
+
+# --- the escalation question of `pre-link` ---------------------------------------------------
+
+
+def escalating_write(e: Env, other: str, then_ok: bool = True) -> None:
+    e.scenario.add(
+        "ticketctl",
+        match=["link", "add", "--yes", f"--other={other}"],
+        forbid=["--override-escalation"],
+        stdout_json=envelope(
+            "escalated",
+            details={
+                "escalated_hooks": ["pre-link"],
+                "hook_stderr": "needs a person",
+                "decision_ids": ["dec-1"],
+            },
+        ),
+        schema=ERR_SCHEMA,
+        exit=13,
+    )
+    if then_ok:
+        e.scenario.add(
+            "ticketctl",
+            match=["link", "add", "--yes", f"--other={other}", "--override-escalation"],
+            stdout_json=load_sample("ticketctl", "link-add-ok"),
+            schema=LINK_SCHEMA,
+        )
+
+
+def test_an_escalated_link_asks_one_question_naming_the_link_and_overrides_on_yes(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[tuple[list[str], str]] = []
+
+    def ask(s: Any, items: Any, facts: Any, prompt: str) -> bool:
+        asked.append(([f"{i.label}: {i.text}" for i in items], prompt))
+        return True
+
+    monkeypatch.setattr("ticket_create.sprint.ask", ask)
+    answer_ok(env)
+    script_plan(env, "PROJ-1")
+    escalating_write(env, "PROJ-1")
+    script_plan(env, "PROJ-2", kind="Relates", direction="inward")
+    script_write_ok(env, "PROJ-2")
+    code, out, _ = go(env, "--json")
+    assert code == 0, out
+    [(items, prompt)] = asked
+    assert prompt == "A hook asked for review. Override and create? [y/N]"
+    assert "link: 1 of 2 PROJ-1" in items and any(i.startswith("hooks:") for i in items)
+    first, second = [
+        a for a in link_writes(env) if a[-1] != "--other=PROJ-2" and "PROJ-1" in " ".join(a)
+    ]
+    assert "--override-escalation=ticketctl" not in first
+    assert "--override-escalation=ticketctl" in second and "--decision-id=dec-1" in second
+    attempted = [
+        r for r in audit_records(env) if r["action"] == "link_add" and r["phase"] == "attempted"
+    ]
+    assert [r["inputs"]["override_escalation"] for r in attempted] == [None, "ticketctl", None]
+    assert attempted[1]["decision_id"] == ["dec-1"]
+
+
+def test_a_declined_link_escalation_is_a_failed_link_and_asks_once(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[str] = []
+    monkeypatch.setattr(
+        "ticket_create.sprint.ask", lambda s, items, facts, prompt: asked.append(prompt) and False
+    )
+    answer_ok(env)
+    script_plan(env, "PROJ-1")
+    escalating_write(env, "PROJ-1", then_ok=False)
+    code, out, _ = go(env, "--json")
+    assert code == 12 and json.loads(out)["error"]["code"] == "partial"
+    assert len(asked) == 1 and len(link_writes(env)) == 1
+    assert steps(env) == ["failed", "pending"]
+
+
+# --- the sprint-only run goes on to the link-only run ----------------------------------------
+
+
+def test_a_sprint_failed_draft_runs_the_sprint_then_the_links_with_their_own_question(
+    tmp_path: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from .test_create_sprint import add_ok, add_plan, open_sprint
+
+    pending = (replace_step(BLOCKS, "pending"), replace_step(RELATES, "pending"))
+    e = make_env(
+        tmp_path,
+        pty_tty,
+        monkeypatch,
+        held=pending,
+        status="sprint_failed",
+        created_key=KEY,
+        created_url="https://tracker.example.test/browse/DEMO-4",
+        sprint=drafts.Sprint(selector="open", step="failed"),
+    )
+    open_sprint(e)
+    add_plan(e)
+    add_ok(e)
+    for other, kind, direction in (
+        ("PROJ-1", "Blocks", "outward"),
+        ("PROJ-2", "Relates", "inward"),
+    ):
+        script_plan(e, other, kind=kind, direction=direction)
+        script_write_ok(e, other)
+    questions: list[str] = []
+
+    def answer(tty: Any, prompt: str) -> str:
+        questions.append(prompt)
+        return "y"
+
+    monkeypatch.setattr("ticket_create.sprint.read_answer", answer)
+    code, out, _ = go(e, "--json")
+    assert code == 0, out
+    assert len(questions) == 2 and "sprint" in questions[0] and "link(s)" in questions[1]
+    row = e.row()
+    assert row.status == "created" and row.sprint.step == "done" and steps(e) == ["done", "done"]
+    assert json.loads(out)["link_step"] == "done"
+
+
+def test_a_failed_sprint_step_in_a_sprint_only_run_leaves_the_links_untouched(
+    tmp_path: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from .test_create_sprint import add_fail, add_plan, open_sprint
+
+    pending = (replace_step(BLOCKS, "pending"),)
+    e = make_env(
+        tmp_path,
+        pty_tty,
+        monkeypatch,
+        held=pending,
+        status="sprint_failed",
+        created_key=KEY,
+        created_url="https://tracker.example.test/browse/DEMO-4",
+        sprint=drafts.Sprint(selector="open", step="failed"),
+    )
+    open_sprint(e)
+    add_plan(e)
+    add_fail(e, 12, "rejected")
+    yes(monkeypatch)
+    code, _, _ = go(e, "--json")
+    assert code != 0
+    assert link_calls(e) == [] and steps(e) == ["pending"]
+    assert e.row().status == "sprint_failed"

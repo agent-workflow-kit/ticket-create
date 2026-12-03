@@ -13,7 +13,7 @@ L2 (composite). Works fully standalone; it does not need the `awkit` harness.
 ## What it does
 
 - `ticket-create draft` runs a Claude session of kind `draft-ticket` in your terminal, interviews you about the ticket and stores the result as a draft with an id.
-- `ticket-create create <draft_id>` shows the draft on a review screen, lets you edit it, and after one explicit `yes` creates the ticket through ticketctl, optionally adding it to a sprint.
+- `ticket-create create <draft_id>` shows the draft on a review screen, lets you edit it, and after one explicit `yes` creates the ticket through ticketctl, optionally adding it to a sprint and linking it to other tickets (`--link TYPE:DIRECTION:KEY`, needs ticketctl 0.37.0; each link and the other ticket's title are on the screen before the one yes, and ticket-create never removes a link).
 - Creating a ticket needs a human at a terminal and always asks. There is no option to skip the question.
 - The draft skill and the template are configurable: your organization's ticket format lives in your own config or skill, not in this repository.
 
