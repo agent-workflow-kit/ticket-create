@@ -682,10 +682,13 @@ def link_partial(
     )
 
 
-def _signal_partial(s: Session) -> CliError:
+def _signal_partial(s: Session, unsaved: Sequence[Link] | None = None) -> CliError:
+    """The partial of a signal. ``unsaved`` is a link-only run's merged list while its ``--link``
+    edit is not saved: the stored list would name the links of the old list."""
     row = drafts.get_draft(s.conn, s.draft_id)
+    stored = row.links if row is not None else ()
     return link_partial(
-        s.key, row.links if row is not None else (), "a signal arrived", None, "link_add"
+        s.key, stored if unsaved is None else unsaved, "a signal arrived", None, "link_add"
     )
 
 
@@ -964,7 +967,7 @@ def only(
                 break
             continue
         if call.pending_signal is not None:
-            ended = Ended("failed", _signal_partial(s), n=x.n)
+            ended = Ended("failed", _signal_partial(s, None if edit_saved else links), n=x.n)
             break
         ended = _write_loop(
             s,

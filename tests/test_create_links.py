@@ -570,6 +570,56 @@ def test_a_link_flag_on_a_created_draft_is_a_link_only_run_that_saves_after_the_
     assert "links" in e.row().overrides
 
 
+def test_a_signal_before_the_first_link_only_write_names_the_unsaved_edit_links(
+    tmp_path: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    e = make_env(
+        tmp_path,
+        pty_tty,
+        monkeypatch,
+        held=(),
+        status="created",
+        created_key=KEY,
+        created_url="https://tracker.example.test/browse/DEMO-4",
+    )
+    script_get(e, "PROJ-5")
+    script_plan(e, "PROJ-5")
+    script_write_ok(e, "PROJ-5")
+
+    yes(monkeypatch)
+    real = links.read_others
+    real_session = links.Session
+    sessions: list[Any] = []
+    reads: list[int] = []
+
+    def session(*args: Any, **kw: Any) -> Any:
+        sessions.append(real_session(*args, **kw))
+        return sessions[-1]
+
+    def read_others(*args: Any, **kw: Any) -> Any:
+        reads.append(1)
+        got = real(*args, **kw)
+        if len(reads) == 2:  # the re-read right after the yes: a signal is remembered there
+            sessions[0].call.pending_signal = signal.SIGINT
+        return got
+
+    monkeypatch.setattr(links, "Session", session)
+
+    monkeypatch.setattr(links, "read_others", read_others)
+    ended: list[Any] = []
+    real_finished = links._finished  # pyright: ignore[reportPrivateUsage]
+
+    def finished(s: Any, row: Any, end: Any, warnings: Any) -> Any:
+        ended.append(end)
+        return real_finished(s, row, end, warnings)
+
+    monkeypatch.setattr(links, "_finished", finished)
+    go(e, "--json", "--link", "Blocks:outward:PROJ-5")  # the exit is the signal's (130)
+    assert len(ended) == 1 and ended[0].error is not None
+    assert "not done: 1" in ended[0].error.message  # the edit's link, not the stored (empty) list
+    assert link_writes(e) == [] and e.row().links == ()  # the edit was not saved
+
+
 def test_the_link_only_run_takes_no_other_flag(
     tmp_path: Path, pty_tty: Tty, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1098,7 +1148,8 @@ def test_show_never_prints_a_hostile_stored_link_type(world: Any) -> None:
     world.store.conn.commit()
     code, out, err = world.run("show", d)
     assert "\u202e" not in out + err
-    assert code != 0 or "link 1: Blocks " in out
+    assert code == 1 and out == ""
+    assert "unreadable links" in err
 
 
 def test_list_selects_a_links_failed_draft_by_status(world: Any) -> None:
