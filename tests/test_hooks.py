@@ -161,6 +161,8 @@ def test_a_post_create_payload_validates_and_carries_an_event_id() -> None:
         "project": "PROJ",
         "key": "PROJ-12",
         "sprint_step": "none",
+        "link_step": "none",
+        "link_counts": {"total": 0, "done": 0},
         "attempt": {"n": 1, "plan_sha256": "b" * 64},
         "dedupe_key": f"ticket-create:{DRAFT}",
     }
@@ -448,6 +450,8 @@ def test_post_create_hooks_use_their_own_list(out: Path, writer: log.LogWriter) 
         "project": "PROJ",
         "key": None,
         "sprint_step": "none",
+        "link_step": "none",
+        "link_counts": {"total": 0, "done": 0},
         "attempt": {"n": 2, "plan_sha256": "c" * 64},
         "dedupe_key": f"ticket-create:{DRAFT}",
     }

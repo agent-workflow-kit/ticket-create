@@ -377,6 +377,8 @@ HOOKS: dict[tuple[str, str], dict[str, Any]] = {
         "project": "PROJ",
         "key": "PROJ-12",
         "sprint_step": "none",
+        "link_step": "none",
+        "link_counts": {"total": 0, "done": 0},
         "attempt": {"n": 1, "plan_sha256": SHA_B},
         "event_id": "ev-abcdefghijklmnop",
         "dedupe_key": "ticket-create:" + DRAFT_ID,
@@ -393,6 +395,8 @@ HOOKS: dict[tuple[str, str], dict[str, Any]] = {
         "project": "PROJ",
         "key": "PROJ-12",
         "sprint_step": "done",
+        "link_step": "none",
+        "link_counts": {"total": 0, "done": 0},
         "attempt": {"n": 2, "plan_sha256": SHA_B},
         "event_id": "ev-abcdefghijklmnop",
         "dedupe_key": "ticket-create:" + DRAFT_ID,
@@ -409,6 +413,8 @@ HOOKS: dict[tuple[str, str], dict[str, Any]] = {
         "project": "PROJ",
         "key": None,
         "sprint_step": "none",
+        "link_step": "none",
+        "link_counts": {"total": 0, "done": 0},
         "attempt": {"n": 2, "plan_sha256": SHA_B},
         "event_id": "ev-abcdefghijklmnop",
         "dedupe_key": "ticket-create:" + DRAFT_ID,
@@ -425,6 +431,8 @@ HOOKS: dict[tuple[str, str], dict[str, Any]] = {
         "project": "PROJ",
         "key": None,
         "sprint_step": "none",
+        "link_step": "none",
+        "link_counts": {"total": 0, "done": 0},
         "attempt": {"n": 2, "plan_sha256": SHA_B},
         "event_id": "ev-abcdefghijklmnop",
         "dedupe_key": "ticket-create:" + DRAFT_ID,
@@ -441,9 +449,47 @@ HOOKS: dict[tuple[str, str], dict[str, Any]] = {
         "project": "PROJ",
         "key": "PROJ-12",
         "sprint_step": "failed",
+        "link_step": "none",
+        "link_counts": {"total": 0, "done": 0},
         "attempt": None,
         "event_id": "ev-abcdefghijklmnop",
         "dedupe_key": None,
+        "reads_third_party": False,
+        "tainted": False,
+    },
+    ("post-create", "links-done"): {
+        "tool": "ticket-create",
+        "hook": "post-create",
+        "object_type": "draft",
+        "object_id": DRAFT_ID,
+        "result": "created",
+        "site": "site-a",
+        "project": "DEMO",
+        "key": "DEMO-4",
+        "sprint_step": "none",
+        "link_step": "done",
+        "link_counts": {"total": 2, "done": 2},
+        "attempt": {"n": 1, "plan_sha256": SHA_B},
+        "event_id": "ev-abcdefghijklmnop",
+        "dedupe_key": "ticket-create:" + DRAFT_ID,
+        "reads_third_party": False,
+        "tainted": False,
+    },
+    ("post-create", "links-partial"): {
+        "tool": "ticket-create",
+        "hook": "post-create",
+        "object_type": "draft",
+        "object_id": DRAFT_ID,
+        "result": "partial",
+        "site": "site-a",
+        "project": "DEMO",
+        "key": "DEMO-4",
+        "sprint_step": "none",
+        "link_step": "failed",
+        "link_counts": {"total": 3, "done": 1},
+        "attempt": {"n": 1, "plan_sha256": SHA_B},
+        "event_id": "ev-abcdefghijklmnop",
+        "dedupe_key": "ticket-create:" + DRAFT_ID,
         "reads_third_party": False,
         "tainted": False,
     },
@@ -469,6 +515,13 @@ def test_hook_payload_goldens(hook: str, case: str) -> None:
 # --- records: rendered by the real writers (issue #13) -----------------------------------------
 # The cases are written in this order to one file each, so ``seq`` runs 1, 2, 3, ... as in the
 # goldens; the golden is the record the writer put on disk, read back.
+
+LINK_INPUTS = {
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "plan_sha256": "2" * 64,
+    "override_escalation": None,
+    "link": {"n": 1, "direction": "outward", "other": "DEMO-1", "type_sha256": "c" * 64},
+}
 
 AUDIT: dict[str, AuditEntry] = {
     "attempted-create": AuditEntry(
@@ -614,6 +667,64 @@ AUDIT: dict[str, AuditEntry] = {
         inputs={"draft_id": "0123456789abcdef0123456789abcdef", "origin": "headless"},
         result={"outcome": "abandoned"},
     ),
+    "attempted-link-add": AuditEntry(
+        phase="attempted",
+        attempt_id="FFFFFFFFFFFFFFFFFFFFFF",
+        actor="human:tester",
+        decision_ids=("decision-1",),
+        action="link_add",
+        target="site-a/DEMO",
+        inputs=LINK_INPUTS,
+        result={"outcome": "attempted"},
+    ),
+    "outcome-link-add-done": AuditEntry(
+        phase="outcome",
+        attempt_id="FFFFFFFFFFFFFFFFFFFFFF",
+        actor="human:tester",
+        decision_ids=("decision-1",),
+        action="link_add",
+        target="site-a/DEMO",
+        inputs=LINK_INPUTS,
+        result={
+            "key": "DEMO-4",
+            "reused": False,
+            "ticketctl_attempt_id": "tc-4",
+            "outcome": "done",
+            "code": None,
+        },
+    ),
+    "outcome-link-add-failed": AuditEntry(
+        phase="outcome",
+        attempt_id="FFFFFFFFFFFFFFFFFFFFFF",
+        actor="human:tester",
+        decision_ids=("decision-1",),
+        action="link_add",
+        target="site-a/DEMO",
+        inputs=LINK_INPUTS,
+        result={
+            "key": "DEMO-4",
+            "reused": False,
+            "ticketctl_attempt_id": "tc-4",
+            "outcome": "failed",
+            "code": "link_invalid",
+        },
+    ),
+    "outcome-link-add-unknown": AuditEntry(
+        phase="outcome",
+        attempt_id="FFFFFFFFFFFFFFFFFFFFFF",
+        actor="human:tester",
+        decision_ids=("decision-1",),
+        action="link_add",
+        target="site-a/DEMO",
+        inputs=LINK_INPUTS,
+        result={
+            "key": "DEMO-4",
+            "reused": False,
+            "ticketctl_attempt_id": None,
+            "outcome": "unknown",
+            "code": None,
+        },
+    ),
 }
 
 LOG: dict[str, tuple[str, str, dict[str, Any]]] = {
@@ -728,6 +839,8 @@ def test_the_goldens_are_what_the_file_holds(tmp_path: Path) -> None:
 
 # rendered by tests/test_create_sprint.py (the sprint step and the sprint-only run)
 SPRINT_GOLDENS = ("write-created-sprint", "write-sprint-partial", "sprint-only-done")
+# rendered by tests/test_create_links.py (the link step and the link-only run)
+LINK_GOLDENS = ("dry-run-links", "write-created-links", "write-links-partial", "links-only-done")
 
 
 def expected_goldens() -> set[str]:
@@ -742,6 +855,7 @@ def expected_goldens() -> set[str]:
         | {f"hooks/{hook}/{case}.json" for hook, case in HOOKS}
         | {"cli/export/audit.json", "cli/export/log.json"}
         | {f"cli/create/{case}.json" for case in SPRINT_GOLDENS}
+        | {f"cli/create/{case}.json" for case in LINK_GOLDENS}
         | {f"cli/{c}/{case}.json" for c, cases in GOLDEN_CASES.items() for case in cases}
         | {f"records/audit/{case}.json" for case in AUDIT}
         | {f"records/log/{case}.json" for case in LOG}

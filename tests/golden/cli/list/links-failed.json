@@ -1,0 +1,19 @@
+{
+  "drafts": [
+    {
+      "draft_id": "01010101010101010101010101010101",
+      "status": "links_failed",
+      "origin": "interactive",
+      "site": "main",
+      "project": "PROJ",
+      "type": "Task",
+      "title": "A title",
+      "failure": null,
+      "created_key": "PROJ-1",
+      "agent_id": null,
+      "agent": "none",
+      "created_at": "2026-01-01T03:04:05.000000Z",
+      "updated_at": "2026-01-01T03:04:05.000000Z"
+    }
+  ]
+}

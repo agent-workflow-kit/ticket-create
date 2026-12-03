@@ -123,6 +123,7 @@ def test_the_facts_are_one_row_each_in_the_documented_order() -> None:
             overridden=("title", "type"),
             warnings=(("body_differs", 1), ("previous_attempt_unknown", 2)),
             earlier_attempts="earlier attempts: 1 (PRJ-1)",
+            links=2,
         ),
         80,
     )
@@ -135,6 +136,7 @@ def test_the_facts_are_one_row_each_in_the_documented_order() -> None:
         "assignee",
         "labels",
         "fields",
+        "links",
         "sprint",
         "origin",
         "overridden",
@@ -143,7 +145,7 @@ def test_the_facts_are_one_row_each_in_the_documented_order() -> None:
         "title",
         "earlier attempts",
     ]
-    assert len(rows) == MAX_FACTS == 15
+    assert len(rows) == MAX_FACTS == 16  # the links row is the sixteenth
     assert 'sprint: id 7 board "B\\"1"' in rows
     assert "warnings: body_differs 1, previous_attempt_unknown 2" in rows
     assert "overridden: title, type" in rows
@@ -153,7 +155,7 @@ def test_the_facts_are_one_row_each_in_the_documented_order() -> None:
 def test_absent_optional_facts_are_left_out() -> None:
     rows = build_facts(values(), 80)
     assert len(rows) == 10
-    assert not any(r.startswith(("parent", "sprint", "warnings", "earlier")) for r in rows)
+    assert not any(r.startswith(("parent", "sprint", "warnings", "earlier", "links")) for r in rows)
 
 
 def test_the_origin_row_is_always_shown() -> None:

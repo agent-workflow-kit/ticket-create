@@ -1,0 +1,75 @@
+{
+  "draft": {
+    "draft_id": "01010101010101010101010101010101",
+    "status": "links_failed",
+    "origin": "interactive",
+    "created_at": "2026-01-01T03:04:05.000000Z",
+    "updated_at": "2026-01-01T03:04:05.000000Z",
+    "site": "main",
+    "project": "PROJ",
+    "repo": null,
+    "type": "Task",
+    "title": "A title",
+    "sizes": {
+      "title": 7,
+      "body": 11
+    },
+    "body_sha256": "7b1d654faf6262fada4995ccd68f3a11b8ec3e39f7ad16770e5371c1997f35fa",
+    "parent": null,
+    "assignee": null,
+    "ticket_labels": [],
+    "fields": {},
+    "notes": null,
+    "overrides": [],
+    "seed": {
+      "type": null,
+      "parent": null,
+      "ticket_labels": null,
+      "has_seed": false,
+      "seed_bytes": 0,
+      "placement": "here",
+      "term_placement": null
+    },
+    "warnings": [],
+    "agent_id": null,
+    "artifact": {
+      "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "size": 11
+    },
+    "failure": null,
+    "generation": 0,
+    "created_key": "PROJ-1",
+    "created_url": "https://example.test/PROJ-1",
+    "sprint": {
+      "selector": null,
+      "id": null,
+      "name": null,
+      "board": null,
+      "step": "none"
+    },
+    "links": [
+      {
+        "type": "Blocks",
+        "direction": "outward",
+        "other": "PROJ-2",
+        "step": "pending"
+      }
+    ],
+    "attempts": [
+      {
+        "n": 1,
+        "generation": 0,
+        "key": "ticket-create:01010101010101010101010101010101",
+        "site": "main",
+        "project": "PROJ",
+        "plan_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "body_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "started_at": "2026-01-02T03:04:05.123456Z",
+        "outcome": "created",
+        "attempt_id": "AAAAAAAAAAAAAAAAAAAAAA",
+        "ticketctl_attempt_id": null,
+        "ticket_key": "PROJ-1"
+      }
+    ]
+  }
+}

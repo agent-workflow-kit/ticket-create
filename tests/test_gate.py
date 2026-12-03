@@ -25,7 +25,6 @@ from ticket_create.errors import CliError
 from ticket_create.lease import LeaseLost
 from ticket_create.state import Store, open_store
 
-from . import links_design
 from .support import Scenario, load_sample
 from .test_lease import HOLDER_A, FakeClock, FakeProcesses
 from .test_transitions import D0, D1, TOK_OTHER, build
@@ -36,7 +35,16 @@ INTERFACE = (ROOT / "docs" / "interface.md").read_text(encoding="utf-8")
 D2 = "0123456789abcdef0123456789abcdee"  # shares a long prefix with D0
 AGENT = "ag-abcdefgh"
 OTHER_AGENT = "ag-bcdefghi"
-STATUSES = ("drafting", "ready", "failed", "abandoned", "unknown", "created", "sprint_failed")
+STATUSES = (
+    "drafting",
+    "ready",
+    "failed",
+    "abandoned",
+    "unknown",
+    "created",
+    "sprint_failed",
+    "links_failed",
+)
 LIVE_AGENT_STATUSES = ("launching", "live", "tearing_down")
 SPAWN_TIMEOUT = 20.0
 
@@ -69,6 +77,7 @@ _ROWS: dict[str, tuple[Cell, Cell, Cell, Cell, Cell]] = {
     "unknown": (allow("full_create_same_key"), NEWGEN, FULL_SPRINT, NR, allow("discard_unknown")),
     "created": (CR, NEWGEN, SPRINT_ONLY, CR, DISC),
     "sprint_failed": (allow("sprint_only_stored"), NEWGEN, SPRINT_ONLY, CR, DISC),
+    "links_failed": (allow("links_only_stored"), NEWGEN, SPRINT_ONLY, CR, DISC),
 }
 CELLS: dict[tuple[str, str], Cell] = {}
 for _status, _row in _ROWS.items():
@@ -132,6 +141,7 @@ _ANY_COLUMN_PLANS: dict[str, str] = {
     "new generation, full create": "new_generation",
     "sprint-only run": "sprint_only",
     "sprint-only run (the stored sprint)": "sprint_only_stored",
+    "link-only run (the stored links)": "links_only_stored",
 }
 _COLUMN_PLANS: dict[tuple[str, str], str] = {
     ("allowed", "continue"): "continue",
@@ -184,12 +194,9 @@ _LIVE_CELL_PHRASES: dict[tuple[str, str], str] = {
 
 def test_the_code_agrees_with_the_interface_table() -> None:
     rows = _doc_rows()
-    assert not links_design.PENDING_STATUSES & set(STATUSES)  # pending can only shrink
-    assert set(rows) - links_design.PENDING_STATUSES == set(STATUSES)
+    assert set(rows) == set(STATUSES)
     exit_of = {"refused": "20", "usage": "2"}
     for status, cells in rows.items():
-        if status in links_design.PENDING_STATUSES:  # designed (D-38), not implemented yet
-            continue
         assert len(cells) == 5
         resolved: list[str] = []
         for cell in cells:
@@ -933,3 +940,37 @@ def test_other_drafts_lease_rows_stay(world: World) -> None:
     _stale_lease(world.store, D1)
     transitions.apply(world.store.conn, D0, "T18", check_lease=transitions.NO_LEASE, live=False)
     assert [r[0] for r in world.lease_rows()] == [D1]
+
+
+# --- `create --link L` (D-38) -------------------------------------------------------------------
+
+LINK_PLANS = {
+    "ready": "full_create_with_sprint",  # an override of the full create (the --sprint cell)
+    "unknown": "full_create_with_sprint",
+    "created": "links_only",
+    "sprint_failed": "sprint_only_stored",  # the sprint-only run first; it goes on to the links
+    "links_failed": "links_only",
+}
+
+
+@pytest.mark.parametrize(("status", "plan"), sorted(LINK_PLANS.items()))
+def test_a_link_flag_takes_the_sprint_cell_but_is_a_link_only_run_once_a_ticket_exists(
+    status: str, plan: str
+) -> None:
+    decision = gate.gate(status, gate.Request("create", link=True))
+    assert (decision.allowed, decision.plan) == (True, plan)
+
+
+@pytest.mark.parametrize("status", ["drafting", "failed", "abandoned"])
+def test_a_link_flag_on_a_draft_without_an_artifact_is_not_ready(status: str) -> None:
+    decision = gate.gate(status, gate.Request("create", link=True))
+    assert not decision.allowed and decision.reason == "draft_not_ready"
+
+
+def test_again_and_sprint_win_over_a_link_flag() -> None:
+    again = gate.gate("links_failed", gate.Request("create", again=True, link=True))
+    assert again.plan == "new_generation"
+    sprint = gate.gate("links_failed", gate.Request("create", sprint=True, link=True))
+    assert sprint.plan == "sprint_only"
+    with pytest.raises(ValueError):
+        gate.Request("continue", link=True)

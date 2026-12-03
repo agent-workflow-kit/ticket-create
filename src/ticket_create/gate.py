@@ -84,12 +84,13 @@ class Request:
     command: Command
     again: bool = False
     sprint: bool = False
+    link: bool = False
 
     def __post_init__(self) -> None:
         if self.command not in COMMANDS:
             raise ValueError("the command is create, continue, discard or prune")
-        if (self.again or self.sprint) and self.command != "create":
-            raise ValueError("--again and --sprint belong to create")
+        if (self.again or self.sprint or self.link) and self.command != "create":
+            raise ValueError("--again, --sprint and --link belong to create")
 
 
 @dataclass(frozen=True)
@@ -164,6 +165,22 @@ _TABLE: Final[dict[str, tuple[Decision, ...]]] = {
         _CREATED,
         _allow("discard"),
     ),
+    "links_failed": (
+        _allow("links_only_stored"),
+        _allow("new_generation"),
+        _allow("sprint_only"),
+        _CREATED,
+        _allow("discard"),
+    ),
+}
+
+# `create --link L` without `--sprint` or `--again` takes the `--sprint` cell for every status
+# except these, where it is a link-only run (the sprint-only run runs first when the sprint step
+# is not done, and goes on to the link-only run).
+_LINK_CELLS: Final = {
+    "created": _allow("links_only"),
+    "sprint_failed": _allow("sprint_only_stored"),
+    "links_failed": _allow("links_only"),
 }
 
 
@@ -179,7 +196,11 @@ def gate(status: str, request: Request) -> Decision:
         return _allow("prune")
     cells = _TABLE[status]
     if request.command == "create":
-        return cells[1] if request.again else cells[2] if request.sprint else cells[0]
+        if request.again:
+            return cells[1]
+        if request.link and not request.sprint:
+            return _LINK_CELLS.get(status, cells[2])
+        return cells[2] if request.sprint else cells[0]
     return cells[3] if request.command == "continue" else cells[4]
 
 

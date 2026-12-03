@@ -442,7 +442,7 @@
         "$ref": "#/$defs/link_state"
       },
       "maxItems": 5,
-      "description": "The draft's links in order; the position is the link number n (from 1). Absent means none."
+      "description": "The draft's links in order; the position is the link number n (from 1). An empty list for none."
     },
     "link_counts": {
       "type": "object",
@@ -1174,6 +1174,7 @@
         "created_key",
         "created_url",
         "sprint",
+        "links",
         "attempts"
       ],
       "additionalProperties": false,

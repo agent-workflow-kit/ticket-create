@@ -16,7 +16,7 @@ from ticket_create import prune
 from ticket_create.errors import CliError
 
 OPEN = ("drafting", "ready", "failed", "abandoned")
-DONE = ("created", "sprint_failed", "unknown")
+DONE = ("created", "sprint_failed", "links_failed", "unknown")
 
 
 def ago(days: float) -> str:

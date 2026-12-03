@@ -8,6 +8,11 @@
   "project": "PROJ",
   "key": "PROJ-12",
   "sprint_step": "failed",
+  "link_step": "none",
+  "link_counts": {
+    "total": 0,
+    "done": 0
+  },
   "attempt": null,
   "event_id": "ev-abcdefghijklmnop",
   "dedupe_key": null,

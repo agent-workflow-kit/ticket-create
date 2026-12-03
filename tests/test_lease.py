@@ -173,11 +173,12 @@ def test_frozen_v3_fixture_has_the_same_schema_as_the_migrations_and_opens(
     conn.close()
     fixture_schema = normalized_schema(paths.db)
     fresh_env = env_for(tmp_path / "fresh")
-    with open_store(fresh_env) as fresh:
+    with open_store(fresh_env, migrations=MIGRATIONS[:3]) as fresh:  # the schema of version 3
         fresh_schema = normalized_schema(fresh.paths.db)
     assert fixture_schema == fresh_schema
     assert "table:lease" in fresh_schema
-    with open_store(env) as store:
+    with open_store(env) as store:  # and a version 3 database opens, migrating to the latest
+        assert store.version == len(MIGRATIONS) == 4
         rows = store.conn.execute("SELECT draft_id, pid FROM lease").fetchall()
         assert rows == [("old-1", 4242)]
 
@@ -210,7 +211,7 @@ def test_a_v2_database_with_rows_gains_the_lease_table_in_migration_3(tmp_path: 
         insert_draft(old.conn, "kept")
         assert not old.conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'lease'").fetchone()
     with open_store(env) as store:
-        assert store.version == 3 == len(MIGRATIONS)
+        assert store.version == 4 == len(MIGRATIONS)
         assert store.conn.execute("SELECT draft_id FROM drafts").fetchall() == [("kept",)]
         assert store.conn.execute("SELECT count(*) FROM lease").fetchone()[0] == 0
         paths = store.paths

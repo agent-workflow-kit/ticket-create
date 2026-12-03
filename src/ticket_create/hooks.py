@@ -84,7 +84,8 @@ _FIELDS: Mapping[str, tuple[str, ...]] = {
         "artifact_sha256", "event_id",
     ),
     "post-create": (
-        "result", "site", "project", "key", "sprint_step", "attempt", "event_id", "dedupe_key",
+        "result", "site", "project", "key", "sprint_step", "link_step", "link_counts", "attempt",
+        "event_id", "dedupe_key",
     ),
 }  # fmt: skip
 # ``event_id`` is the hook runner's own, never a caller's field.

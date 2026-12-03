@@ -40,6 +40,7 @@ LIST_STATUSES = (
     "abandoned",
     "created",
     "sprint_failed",
+    "links_failed",
     "unknown",
     "orphan",
 )
@@ -196,6 +197,13 @@ def _add_create(p: argparse.ArgumentParser) -> None:
         action="append",
         type=grammars.field_assignment,
         help="set a field; NAME= removes it",
+    )
+    p.add_argument(
+        "--link",
+        metavar="TYPE:DIRECTION:KEY",
+        action="append",
+        type=grammars.link_flag,
+        help="add a link to an existing ticket (repeatable; '' drops the links not done)",
     )
     p.add_argument("--sprint", metavar="open|next|ID", type=grammars.sprint)
     p.add_argument("--board", metavar="B", type=grammars.board)

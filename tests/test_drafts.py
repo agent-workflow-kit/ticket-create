@@ -956,6 +956,7 @@ def test_migration_2_only_adds_it_never_edits_migration_1() -> None:
     from ticket_create import state
 
     assert state.MIGRATIONS[0] == state._V1
+    assert isinstance(MIGRATIONS[1], tuple)
     for statement in MIGRATIONS[1]:
         assert (
             statement.lstrip()

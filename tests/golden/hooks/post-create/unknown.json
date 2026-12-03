@@ -8,6 +8,11 @@
   "project": "PROJ",
   "key": null,
   "sprint_step": "none",
+  "link_step": "none",
+  "link_counts": {
+    "total": 0,
+    "done": 0
+  },
   "attempt": {
     "n": 2,
     "plan_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"

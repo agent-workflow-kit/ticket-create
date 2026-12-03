@@ -39,6 +39,7 @@ TICKETCTL_COMMAND_FLAGS: dict[str, frozenset[str]] = {
     "sprints list": frozenset({"--project", "--state", "--board", "--limit"}),
     "sprints show": frozenset(),
     "sprint add": frozenset({"--sprint", "--board"}),
+    "link add": frozenset({"--type", "--direction", "--other"}),
     "sites resolve": frozenset(),
     "validate": frozenset({"--probe"}),
 }

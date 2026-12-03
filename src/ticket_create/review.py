@@ -306,7 +306,7 @@ def allocate_rows(
 
 # --- the screen (issue #32) --------------------------------------------------------------
 
-MAX_FACTS = 15
+MAX_FACTS = 16
 REFUSED_PROMPT = "e edits, anything else cancels:"
 """The closed line of a refused screen (too narrow or too small): only ``e`` and cancel."""
 
@@ -348,6 +348,29 @@ def suggested_value(field: str, stored: object, fixed_labels: Sequence[str] = ()
     raise ValueError(f"no suggestion rule for {field!r}")
 
 
+LINK_GLOSSARY = "outward: the new ticket is the source; inward: the new ticket is the target"
+"""The fixed last row of the first ``link`` item (interface: Review screen, rules)."""
+_DIRECTION_WORDS = {
+    "outward": "(the new ticket is the source)",
+    "inward": "(the new ticket is the target)",
+}
+
+
+def link_item_text(
+    link_type: str, direction: str, other: str, second: str | None, *, first: bool
+) -> str:
+    """The text of a ``link N`` item: ``TYPE DIRECTION KEY`` with the closed direction words,
+    then the other ticket's ``OTHERTYPE: OTHERTITLE`` (provider text) or the plan's phrase, and,
+    for the first link, the fixed glossary row. The parenthesis is closed text from the direction,
+    never provider text."""
+    rows = [f"{link_type} {direction} {other} {_DIRECTION_WORDS.get(direction, '')}".rstrip()]
+    if second:
+        rows.append(second)
+    if first:
+        rows.append(LINK_GLOSSARY)
+    return "\n".join(rows)
+
+
 def build_items(
     *,
     title: str,
@@ -356,6 +379,7 @@ def build_items(
     fields: Sequence[tuple[str, str]] = (),
     labels: Sequence[str] = (),
     assignee: str | None = None,
+    links: Sequence[str] = (),
     suggestions: Sequence[tuple[str, str]] = (),
     sprint_name: str | None = None,
     existing_ticket: str | None = None,
@@ -373,6 +397,7 @@ def build_items(
         items.append(Item("labels", ", ".join(labels)))
     if assignee not in (None, "me", "none"):
         items.append(Item("assignee", str(assignee)))
+    items += [Item(f"link {n}", text) for n, text in enumerate(links, 1)]
     items += [Item("suggested " + name, text) for name, text in suggestions]
     if sprint_name:
         items.append(Item("sprint", sprint_name))
@@ -411,6 +436,8 @@ class FactValues:
     title: str
     earlier_attempts: str | None
     """The whole ``earlier attempts: N (KEYS)`` row, or None when ``generation`` is 0."""
+    links: int = 0
+    """The number of links; the ``links: N`` row is shown only when it is above 0."""
 
 
 def _title_row(title: str, width: int) -> str:
@@ -445,6 +472,8 @@ def build_facts(v: FactValues, cols: int) -> list[str]:
         rows.append(f"parent: {v.parent}")
     rows.append(f"assignee: {v.assignee}")
     rows += [f"labels: {v.labels}", f"fields: {v.fields}"]
+    if v.links:
+        rows.append(f"links: {v.links}")
     if v.sprint_id is not None:
         board = f" board {_quoted(v.sprint_board)}" if v.sprint_board is not None else ""
         rows.append(f"sprint: id {v.sprint_id}{board}")
@@ -458,7 +487,9 @@ def build_facts(v: FactValues, cols: int) -> list[str]:
     rows.append(title)
     if v.earlier_attempts:
         rows.append(v.earlier_attempts)
-    return [clip(r, width) for r in rows[:MAX_FACTS]]
+    if len(rows) > MAX_FACTS:  # not an assert: it must hold under -O too
+        raise ValueError(f"a fact is never dropped silently: {len(rows)} rows, at most {MAX_FACTS}")
+    return [clip(r, width) for r in rows]
 
 
 @dataclass(frozen=True)

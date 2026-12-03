@@ -1,0 +1,86 @@
+{
+  "draft": {
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "status": "ready",
+    "origin": "interactive",
+    "site": "main",
+    "project": "PROJ",
+    "type": "Task",
+    "created_key": null,
+    "created_url": null,
+    "attempts": []
+  },
+  "ticket": null,
+  "sprint_step": "none",
+  "link_step": "none",
+  "links": [
+    {
+      "type": "Blocks",
+      "direction": "outward",
+      "other": "PROJ-1",
+      "step": "none"
+    },
+    {
+      "type": "Relates",
+      "direction": "inward",
+      "other": "OTHER-2",
+      "step": "none"
+    }
+  ],
+  "sprint": null,
+  "attempt": null,
+  "dry_run": true,
+  "plan": {
+    "state": "ready",
+    "plan_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "site": "main",
+    "project": "PROJ",
+    "repo": null,
+    "type": "Task",
+    "title": "Stored title",
+    "parent": null,
+    "assignee": null,
+    "ticket_labels": [],
+    "field_names": [],
+    "sprint": null,
+    "overridden": [],
+    "origin": "interactive",
+    "generation": 0,
+    "dedupe_key": "ticket-create:0123456789abcdef0123456789abcdef",
+    "existing_key": null,
+    "existing_ticket": null,
+    "blocked": null,
+    "links": [
+      {
+        "n": 1,
+        "type": "Blocks",
+        "direction": "outward",
+        "other": "PROJ-1",
+        "other_ticket": {
+          "type": "Story",
+          "title": "The other ticket"
+        },
+        "plan_sha256": null,
+        "phrase": null
+      },
+      {
+        "n": 2,
+        "type": "Relates",
+        "direction": "inward",
+        "other": "OTHER-2",
+        "other_ticket": {
+          "type": "Story",
+          "title": "The other ticket"
+        },
+        "plan_sha256": null,
+        "phrase": null
+      }
+    ]
+  },
+  "warnings": [
+    {
+      "code": "link_cross_project",
+      "message": "link 2"
+    }
+  ]
+}
