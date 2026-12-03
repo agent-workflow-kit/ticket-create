@@ -50,3 +50,11 @@ Not implemented yet; the words below are in `docs/interface.md` and `schemas/` a
 - Audit action `link_add` with the input `link` (`n`, `direction`, `other`, `type_sha256`); its `failed` codes are those of `sprint_add` without `sprint_closed`, plus `link_invalid` and `not_found`. Log `lower_call` value `link_add`, `draft_state` reasons `links_done` and `links_failed`, log warning `link_step_not_recorded`.
 - Hook `post-create` payload gains `link_step` and `link_counts`.
 - Dependency: ticketctl 0.37.0 for a draft that holds links (the table minimum stays 0.30.0). State database migration 4.
+
+## Browse picker (1.x, D-41, stage 8)
+
+Words in `docs/interface.md` and `schemas/`; they join the registry row when the picker ships.
+
+- Command: `browse [--focus DRAFT_ID] [--result-file PATH]`, the optional TUI (Textual, the `tui` extra, `textual>=8,<9`; every action is an existing command run as a child; `create` keeps its own review screen and its own yes). Keys: `q`, `?`, `r`, `/`, `f`, `a`, `enter`, `b`, `c`, `o`, `x`, `p`, `P`.
+- Schema `cli/browse.json`: `{"intent": "create" | "continue" | "back", "selected": [DRAFT_ID]}`, written only with `--result-file` and never for an error or a signal exit.
+- Exit 2 reasons `tui_missing` (no Textual) and `no_terminal` (no terminal), both before anything is written.

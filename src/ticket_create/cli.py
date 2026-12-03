@@ -210,7 +210,7 @@ def _prescan(argv: Sequence[str], parser: argparse.ArgumentParser) -> tuple[bool
         elif not arg.startswith("-") and command is None:
             command = arg
         i += 1
-    takes_it = any(c.name == command and c.result_file for c in COMMANDS)
+    takes_it = any(c.name == command and c.result_file and c.result_on_error for c in COMMANDS)
     try:
         usable = takes_it and result_file is not None and grammars.path_arg(result_file)
     except argparse.ArgumentTypeError:
@@ -322,6 +322,7 @@ def main(
     parser = build_parser()
     ctx: Context | None = None
     wants_json, result_file = _prescan(args_list, parser)
+    error_file = result_file  # what an error writes: the prescan's, then the command's own
     try:
         args = parser.parse_args(args_list)
         if args.command is None:
@@ -330,6 +331,7 @@ def main(
             raise usage_error("missing_option", "a command is required")
         command = _command(args.command)
         result_file = args.result_file if command.result_file else None
+        error_file = result_file if command.result_on_error else None
         ctx = _merge_globals(args)
         if env is not None:
             ctx.env = env
@@ -362,13 +364,13 @@ def main(
             return code
         return _report_success(after, ctx, None)
     except CliError as err:
-        return _report_error(err, ctx, ctx.json if ctx else wants_json, result_file)
+        return _report_error(err, ctx, ctx.json if ctx else wants_json, error_file)
     except SignalExit as sig:  # Ctrl-C at a prompt, SIGHUP, SIGTERM: nothing is printed
         return sig.code  # 130, 129 or 143 after the command's own cleanup
     except KeyboardInterrupt:
         return EXIT_SIGINT  # a Ctrl-C where no command handler was installed yet
     except Exception as exc:
-        return _report_error(internal_error(exc), ctx, ctx.json if ctx else wants_json, result_file)
+        return _report_error(internal_error(exc), ctx, ctx.json if ctx else wants_json, error_file)
     finally:
         if ctx is not None:
             ctx.finalize()  # create: the signal deferral ends only after the output is written

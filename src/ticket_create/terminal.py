@@ -78,6 +78,22 @@ def put_back(previous: dict[int, Any]) -> None:
         signal.signal(sig, old)
 
 
+def _raise_signal_exit(signum: int, _frame: FrameType | None) -> None:
+    raise SignalExit(_SIGNAL_CODES[signal.Signals(signum)], signum)
+
+
+def reinstall_raise_on_signals() -> None:
+    """Install the :func:`raise_on_signals` handlers again, for code that reset them inside the
+    block (an event loop gives SIGINT, SIGHUP and SIGTERM back to the defaults when it closes).
+
+    The enclosing :func:`raise_on_signals` still restores the handlers it saved. Main thread only.
+    """
+    if threading.current_thread() is not threading.main_thread():
+        return
+    for sig in _SIGNAL_CODES:
+        signal.signal(sig, _raise_signal_exit)
+
+
 @contextmanager
 def raise_on_signals() -> Iterator[None]:
     """Install handlers that raise :class:`SignalExit` for SIGINT, SIGHUP and SIGTERM.
@@ -89,10 +105,7 @@ def raise_on_signals() -> Iterator[None]:
         yield
         return
 
-    def handler(signum: int, _frame: FrameType | None) -> None:
-        raise SignalExit(_SIGNAL_CODES[signal.Signals(signum)], signum)
-
-    previous = {sig: signal.signal(sig, handler) for sig in _SIGNAL_CODES}
+    previous = {sig: signal.signal(sig, _raise_signal_exit) for sig in _SIGNAL_CODES}
     try:
         yield
     finally:

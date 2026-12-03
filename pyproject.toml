@@ -9,6 +9,12 @@ dependencies = [
     "pyyaml>=6.0.3",
 ]
 
+[project.optional-dependencies]
+# The `browse` picker (design D-41). Without it `browse` exits 2 with an install hint.
+tui = [
+    "textual>=8,<9",
+]
+
 [project.scripts]
 ticket-create = "ticket_create.cli:main"
 
@@ -30,6 +36,7 @@ dev = [
     "pymarkdownlnt>=0.9.41",
     "jsonschema>=4.26.0",
     "referencing>=0.30",
+    "textual>=8,<9",
 ]
 
 [tool.ruff]

@@ -56,6 +56,7 @@ REASONS: Mapping[str, frozenset[str]] = {
             "invalid_argument",
             "missing_option",
             "no_terminal",
+            "tui_missing",
         }
     ),
     "invalid_config": frozenset({"invalid_config"}),
