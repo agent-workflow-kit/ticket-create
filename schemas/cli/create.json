@@ -75,6 +75,8 @@
     "draft",
     "ticket",
     "sprint_step",
+    "link_step",
+    "links",
     "sprint",
     "attempt",
     "dry_run",

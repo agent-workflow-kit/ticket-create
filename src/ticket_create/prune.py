@@ -1,8 +1,8 @@
 """``prune [--dry-run]``: drafts past their retention, then old entries of the state directory.
 
 Retention is per class and measured from ``updated_at``: ``retention.open`` for ``drafting``,
-``ready``, ``failed`` and ``abandoned``, ``retention.done`` for ``created``, ``sprint_failed`` and
-``unknown``. A draft within its retention is never read further and never printed. For an
+``ready``, ``failed`` and ``abandoned``, ``retention.done`` for ``created``, ``sprint_failed``,
+``links_failed`` and ``unknown``. A draft within its retention is never read further and never printed. For an
 expired one the call is bulk, so nothing fails it: a draft whose lease is held or whose agent is
 live (``live``, ``locked``), whose agent lookup failed (``agent_unknown``) or whose agent could
 not be torn down (``teardown_failed``) is a ``skipped`` result and its row stays. Every deletion

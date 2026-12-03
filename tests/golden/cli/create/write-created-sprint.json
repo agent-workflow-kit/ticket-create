@@ -31,6 +31,8 @@
     "reused": false
   },
   "sprint_step": "done",
+  "link_step": "none",
+  "links": [],
   "sprint": {
     "selector": "open",
     "id": "2",

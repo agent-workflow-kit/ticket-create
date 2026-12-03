@@ -208,8 +208,8 @@ Run = Callable[..., tuple[int, Any, str]]
 # The golden files of the four commands: ``cli/<command>/<case>.json`` (the drift test of
 # ``test_golden_cases`` reads this table, ``test_manage_goldens`` renders the cases).
 GOLDEN_CASES: dict[str, tuple[str, ...]] = {
-    "list": ("empty", "rows"),
-    "show": ("ready", "with-body", "failed"),
+    "list": ("empty", "rows", "links-failed"),
+    "show": ("ready", "with-body", "failed", "links-failed"),
     "discard": ("discarded", "refused", "teardown-failed"),
     "prune": ("deleted", "dry-run", "skipped"),
 }

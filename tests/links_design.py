@@ -1,11 +1,9 @@
-"""What the link design (D-38, issue #50) adds and the code has not implemented yet.
+"""Facts of the link design (D-38, issue #50) that the tests read.
 
-The design change writes the interface, the schemas and these pins; it adds no runtime code. The
-tests that compare the code with the interface or with a schema (the transition table, the gate
-table, the enums that ``drafts`` mirrors) therefore allow exactly the words and rows below. The
-code change that implements stage 7 deletes the matching entries from this module as it implements
-them, and the pin tests in ``test_links_design.py`` then fail until it does, so the list can only
-shrink. Nothing here is imported by ``src/``.
+The design change wrote the interface, the schemas and the pins; the code change (stage 7) removed
+the pending sets this module held (words, transition rows, the Gate row) because the code now
+implements them. What stays is data about ticketctl's published link interface and the map of the
+fixtures that became goldens. Nothing here is imported by ``src/``.
 """
 
 from __future__ import annotations
@@ -15,70 +13,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "links"
 
-# Owner of every pending entry in this module: the #50 code PR (stage 7 of docs/plan.md). It deletes
-# an entry in the commit that implements it; the tests that allow the entry assert that the code
-# does not hold the word yet, so a set can only shrink.
-#
-# Words of the schemas' closed enums that the code's mirrors lack (``drafts.STATUSES`` etc.).
-PENDING_STATUSES = frozenset({"links_failed"})
-PENDING_OVERRIDES = frozenset({"links"})
-PENDING_FAILURE_DETAILS = frozenset({"link"})
-PENDING_AUDIT_ACTIONS = frozenset({"link_add"})
-PENDING_STEPS = frozenset({"link_dry_run", "link_add"})
-PENDING_WARNING_CODES = frozenset({"link_cross_project"})
-# the same by the name of the def (``records.DEF_ENUMS`` mirrors these)
-PENDING_WORDS: dict[str, frozenset[str]] = {
-    "status": PENDING_STATUSES,
-    "list_status": PENDING_STATUSES,
-    "overrides": PENDING_OVERRIDES,
-    "failure_detail": PENDING_FAILURE_DETAILS,
-    "step": PENDING_STEPS,
-}
-
-# The rows T20 to T26 of the Transitions table: id -> (sources, targets). ``rest_status`` and
-# ``unchanged`` are the words of the To column as the code's data table spells them. Owner: the
-# #50 code PR, which adds the rows to ``transitions.TABLE`` and deletes them here.
-_ALL_BUT_LINKS = frozenset({"ready", "unknown", "created", "sprint_failed"})
-PENDING_TRANSITIONS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
-    "T20": (frozenset({"unknown"}), frozenset({"rest_status"})),
-    "T21": (_ALL_BUT_LINKS | {"links_failed"}, frozenset({"rest_status"})),
-    "T22": (frozenset({"sprint_failed", "links_failed"}), frozenset({"rest_status"})),
-    "T23": (frozenset({"created", "sprint_failed", "links_failed"}), frozenset({"rest_status"})),
-    "T24": (frozenset({"links_failed"}), frozenset({"unchanged"})),
-    "T25": (frozenset({"links_failed"}), frozenset({"unknown"})),
-    "T26": (frozenset({"links_failed"}), frozenset({"unchanged"})),
-}
-
-# The Gate table row of ``links_failed`` (owner: the #50 code PR): create, create --again,
-# create --sprint S, draft --continue, discard (the cells as the interface writes them).
-PENDING_GATE_ROW: dict[str, tuple[str, str, str, str, str]] = {
-    "links_failed": (
-        "link-only run (the stored links)",
-        "new generation, full create",
-        "sprint-only run",
-        "exit 20 `already_created`",
-        "allowed",
-    ),
-}
-
-# The documented ``code`` set of a ``failed`` outcome record of a ``link_add`` (interface.md, Link
-# step, Failures). ``not_sent`` is the only code of a call that was never started; every other code
-# answers a ``link add --yes`` call that was sent. Owner: the #50 code PR (``audit.FAILED_CODES``).
-LINK_ADD_FAILED_CODES = frozenset(
-    {
-        "vetoed",
-        "lower_failed",
-        "escalated",
-        "ambiguous",
-        "blocked",
-        "internal",
-        "tool_missing",
-        "stale_ticket",
-        "link_invalid",
-        "not_found",
-        "not_sent",
-    }
-)
+# Everything the design added is implemented: the words of the closed enums live in the code
+# (``drafts``, ``audit``, ``records``), the transition rows T20 to T26 in ``transitions.TABLE``, the
+# Gate row in ``gate._TABLE`` and the failed codes in ``audit.LINK_ADD_FAILED_CODES``, and the
+# tests compare each with the interface and the schemas. Nothing is pending any more.
 LINK_ADD_NEVER_SENT_CODES = frozenset({"not_sent"})
 
 # Ticketctl's published link interface (docs/interface.md `link add|remove KEY` and the plan

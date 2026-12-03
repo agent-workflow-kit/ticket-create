@@ -114,6 +114,8 @@
     "project",
     "key",
     "sprint_step",
+    "link_step",
+    "link_counts",
     "attempt",
     "event_id",
     "dedupe_key",

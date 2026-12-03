@@ -23,6 +23,11 @@ def render(w: World, command: str, case: str) -> dict[str, Any]:
     w.listing([])
     if (command, case) == ("list", "empty"):
         return run("list", schema=schema)[1]
+    if (command, case) == ("list", "links-failed"):
+        w.draft(
+            1, "links_failed", created=STAMP.format(1), updated=STAMP.format(1), title="A title"
+        )
+        return run("list", "--all", schema=schema)[1]
     if (command, case) == ("list", "rows"):
         w.draft(1, "ready", created=STAMP.format(1), updated=STAMP.format(1), title="Ready one")
         w.draft(2, "drafting", created=STAMP.format(2), updated=STAMP.format(2))
@@ -33,10 +38,13 @@ def render(w: World, command: str, case: str) -> dict[str, Any]:
         w.draft(5, "created", created=STAMP.format(5), updated=STAMP.format(5), title="Done")
         return run("list", "--all", schema=schema)[1]
     if command == "show":
-        status = "failed" if case == "failed" else "ready"
+        status = {"failed": "failed", "links-failed": "links_failed"}.get(case, "ready")
         d = w.draft(1, status, created=STAMP.format(1), updated=STAMP.format(1), title="A title")
         extra = ("--body",) if case == "with-body" else ()
-        return run("show", d, *extra, schema=schema)[1]
+        doc = run("show", d, *extra, schema=schema)[1]
+        for attempt in doc["draft"]["attempts"]:  # a random id: fixed for the golden file
+            attempt["attempt_id"] = "A" * 22
+        return doc
     if command == "discard":
         if case == "discarded":
             d = w.draft(1, "failed", agent_id=AGENT)

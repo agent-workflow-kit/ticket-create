@@ -236,6 +236,14 @@ def _show_text(doc: dict[str, Any], hint: bool) -> str:
             f"  {a['n']}: generation {a['generation']} {a['outcome']} "
             f"{_field_text(a['ticket_key'])} {a['started_at']}"
         )
+    if doc["links"]:
+        for n, link in enumerate(doc["links"], 1):
+            lines.append(
+                f"link {n}: {one_line(link['type'])} {link['direction']} {link['other']} "
+                f"{link['step']}"
+            )
+        done = sum(1 for link in doc["links"] if link["step"] == "done")
+        lines.append(f"links: {done} done of {len(doc['links'])}")
     if hint:
         lines.append(f"agent-spawn show {doc['agent_id']} shows the session's last report")
     if "body_md" in doc:

@@ -50,6 +50,8 @@ from .terminal import Tty
 LINKS_MAX = drafts.LINKS_MAX
 READ_BUDGET = 60.0
 """Seconds one round of reads (at most 5 tickets) may take altogether."""
+STAGES = frozenset({"link_dry_run", "link_add"})
+"""The ``details.step`` of a failed link: the plan call or the write."""
 MAX_WRITES = 3
 """One link writes at most three times: the plan, one re-plan after ``stale_ticket`` and one
 override of an escalation."""

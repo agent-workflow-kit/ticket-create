@@ -20,12 +20,12 @@ from typing import Any
 
 import pytest
 
-from tests import links_design
 from ticket_create import drafts, transitions
 from ticket_create.drafts import (
     ArtifactRef,
     Draft,
     Failure,
+    Link,
     Seed,
     Sprint,
     get_draft,
@@ -52,6 +52,7 @@ from ticket_create.transitions import (
 ROOT = Path(__file__).parent.parent
 INTERFACE = (ROOT / "docs" / "interface.md").read_text(encoding="utf-8")
 
+LINK_ROWS = {f"T{n}" for n in range(20, 27)}
 D0 = "0123456789abcdef0123456789abcdef"
 D1 = "fedcba9876543210fedcba9876543210"
 NOW = "2026-01-02T03:04:05.123456Z"
@@ -209,7 +210,7 @@ def parse_table(text: str = INTERFACE) -> dict[str, DocRow]:
         src, event, dst, notes = cells
         assert event, line
         tid = match.group(1)
-        if tid in links_design.PENDING_TRANSITIONS:  # designed (D-38), not implemented yet
+        if tid in LINK_ROWS:  # T20 to T26: compared with the table by the link pins
             continue
         attempts, outcomes = _doc_attempts(notes, dst, tid)
         rows[tid] = DocRow(
@@ -245,14 +246,14 @@ DOC = parse_table()
 
 def test_the_interface_table_has_the_rows_t1_to_t19_in_order() -> None:
     assert list(DOC) == [f"T{n}" for n in range(1, 20)]
-    assert not set(links_design.PENDING_TRANSITIONS) & set(TABLE)  # pending can only shrink
+    assert set(TABLE) - set(DOC) == LINK_ROWS  # T20 to T26 are the link step's (D-38)
     for row in DOC.values():
         assert row.targets, row.id
         assert row.sources is None or row.sources, row.id
 
 
 def test_the_data_table_matches_the_interface_table() -> None:
-    check_drift(DOC, TABLE)
+    check_drift(DOC, {tid: TABLE[tid] for tid in DOC})
 
 
 def _mutated(old: str, new: str) -> str:
@@ -356,7 +357,7 @@ def build(
     if status == "unknown":
         insert_attempt(conn, draft_id, plan_sha256=SHA, body_sha256="b" * 64, now=NOW)
         update_draft(conn, draft_id, {"status": "unknown"})
-    elif status in ("created", "sprint_failed"):
+    elif status in ("created", "sprint_failed", "links_failed"):
         insert_attempt(conn, draft_id, plan_sha256=SHA, body_sha256="b" * 64, now=NOW)
         resolve_attempt(conn, draft_id, 1, "created", ticket_key="PROJ-1")
         changes: dict[str, object] = {
@@ -366,6 +367,8 @@ def build(
         }
         if status == "sprint_failed":
             changes["sprint"] = Sprint(selector="open", step="pending")
+        if status == "links_failed":
+            changes["links"] = (Link("Blocks", "outward", "PROJ-2", "pending"),)
         update_draft(conn, draft_id, changes)
     return _get(store, draft_id)
 
@@ -406,6 +409,13 @@ def _inputs(tid: str, status: str | None) -> dict[str, Any]:
         "T17": {"succeeded": True},
         "T18": {"live": False},
         "T19": {"live": False, "locked": False, "cutoff": FAR},
+        "T20": {"attempt_n": 1, "outcome": "created", "ticket_key": "PROJ-7"},
+        "T21": {"ticket_key": "PROJ-7", "again": True},
+        "T22": {"n": 1, "step": "done"},
+        "T23": {"links": ()},
+        "T24": {"edits": {"title": "Edited title"}},
+        "T25": {"plan_sha256": SHA, "again": True},
+        "T26": {},
     }
     return table[tid]
 
@@ -601,7 +611,7 @@ def test_t1_on_an_existing_row_is_undefined_and_changes_nothing(store: Store) ->
 
 def test_an_unknown_transition_name_is_an_internal_error(store: Store) -> None:
     before = build(store, "ready")
-    for name in ("T0", "T20", "t5", "", "T5 ", "T5\n", "T5;DROP", None, 5):
+    for name in ("T0", "T27", "t5", "", "T5 ", "T5\n", "T5;DROP", None, 5):
         with pytest.raises(UndefinedTransition):
             apply(store.conn, D0, name)  # type: ignore[arg-type]
     unchanged(store, before)

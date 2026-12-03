@@ -1,0 +1,39 @@
+{
+  "draft": {
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "status": "created",
+    "origin": "interactive",
+    "site": "main",
+    "project": "PROJ",
+    "type": "Task",
+    "created_key": "DEMO-4",
+    "created_url": "https://tracker.example.test/browse/DEMO-4",
+    "attempts": []
+  },
+  "ticket": {
+    "key": "DEMO-4",
+    "url": "https://tracker.example.test/browse/DEMO-4",
+    "reused": false
+  },
+  "sprint_step": "none",
+  "link_step": "done",
+  "links": [
+    {
+      "type": "Blocks",
+      "direction": "outward",
+      "other": "PROJ-1",
+      "step": "done"
+    },
+    {
+      "type": "Relates",
+      "direction": "inward",
+      "other": "PROJ-2",
+      "step": "done"
+    }
+  ],
+  "sprint": null,
+  "attempt": null,
+  "dry_run": false,
+  "plan": null,
+  "warnings": []
+}

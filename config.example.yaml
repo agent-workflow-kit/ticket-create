@@ -56,7 +56,7 @@ editor: null                    # the edit command (split with shlex, never a sh
 # How long drafts are kept, counted from their last update; `prune` deletes the older ones.
 retention:
   open: 30d                     # lifetime of drafts that have not produced a ticket (drafting, ready, failed, abandoned)
-  done: 90d                     # lifetime of drafts that have a ticket or may have one (created, sprint_failed, unknown)
+  done: 90d                     # lifetime of drafts that have a ticket or may have one (created, sprint_failed, links_failed, unknown)
 
 # Size caps for what the draft session writes.
 limits:
