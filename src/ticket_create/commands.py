@@ -26,7 +26,7 @@ import argparse
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
-from . import create, draft, export, grammars, manage, prune, validate
+from . import browse, create, draft, export, grammars, manage, prune, validate
 from .errors import CliError, usage_error
 from .runtime import Context, Outcome
 
@@ -57,8 +57,11 @@ class Command:
     check: Check | None = None
     # Config keys (config.FLAG_KEYS) this command's flags may override, read from the parsed args.
     config_flags: Callable[[argparse.Namespace], Mapping[str, object]] | None = None
-    # True when the command takes --result-file (draft and create only).
+    # True when the command takes --result-file (draft, create and browse).
     result_file: bool = False
+    # False for a result file that holds something other than the command's result or its error
+    # envelope (browse's intent): an error, a usage error included, never writes it.
+    result_on_error: bool = True
     # Turns the exit-2 error of a config that does not load into the error that carries the
     # command's own result document (validate prints its document whatever the exit code).
     on_config_error: Callable[[argparse.Namespace, CliError], CliError] | None = None
@@ -279,6 +282,21 @@ def _check_export(ctx: Context, args: argparse.Namespace) -> None:
         raise usage_error("missing_option", "export needs exactly one of --audit and --log")
 
 
+# --- browse --------------------------------------------------------------------------------
+
+
+def _add_browse(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--focus", metavar="DRAFT_ID", type=grammars.draft_ref, help="open on this draft"
+    )
+    p.add_argument(
+        "--result-file",
+        metavar="PATH",
+        type=grammars.path_arg,
+        help="write the chosen intent here (create, continue or back) instead of running it",
+    )
+
+
 # Each issue swaps its ``run`` and keeps the rest of its row.
 COMMANDS: tuple[Command, ...] = (
     Command(
@@ -322,5 +340,14 @@ COMMANDS: tuple[Command, ...] = (
         _add_export,
         run=export.run,
         check=_check_export,
+    ),
+    Command(
+        "browse",
+        "pick a draft in a terminal screen (needs the tui extra)",
+        _add_browse,
+        run=browse.run,
+        check=browse.check,
+        result_file=True,
+        result_on_error=False,
     ),
 )

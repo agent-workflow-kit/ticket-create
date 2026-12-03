@@ -212,4 +212,5 @@ GOLDEN_CASES: dict[str, tuple[str, ...]] = {
     "show": ("ready", "with-body", "failed"),
     "discard": ("discarded", "refused", "teardown-failed"),
     "prune": ("deleted", "dry-run", "skipped"),
+    "browse": ("create", "continue", "back"),
 }

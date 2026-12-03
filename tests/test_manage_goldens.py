@@ -1,4 +1,4 @@
-"""Goldens of ``list``, ``show``, ``discard`` and ``prune``: the documents the commands print."""
+"""Goldens of ``list``, ``show``, ``discard``, ``prune`` and the ``browse`` intent."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import pytest
 
 from tests import golden
 from tests.manage_support import AGENT, GOLDEN_CASES, World, did
+from ticket_create import browse
 
 STAMP = "2026-01-0{}T03:04:05.000000Z"
 
@@ -20,6 +21,8 @@ def old() -> str:
 def render(w: World, command: str, case: str) -> dict[str, Any]:
     schema = f"cli/{command}.json"
     run = w.run
+    if command == "browse":  # the intent file the picker writes (the document its code builds)
+        return browse.intent_document(case, [] if case == "back" else [did(1)])
     w.listing([])
     if (command, case) == ("list", "empty"):
         return run("list", schema=schema)[1]
