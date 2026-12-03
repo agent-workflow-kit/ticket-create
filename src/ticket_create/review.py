@@ -487,7 +487,8 @@ def build_facts(v: FactValues, cols: int) -> list[str]:
     rows.append(title)
     if v.earlier_attempts:
         rows.append(v.earlier_attempts)
-    assert len(rows) <= MAX_FACTS, "a fact is never dropped silently"
+    if len(rows) > MAX_FACTS:  # not an assert: it must hold under -O too
+        raise ValueError(f"a fact is never dropped silently: {len(rows)} rows, at most {MAX_FACTS}")
     return [clip(r, width) for r in rows]
 
 

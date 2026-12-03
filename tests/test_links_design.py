@@ -217,7 +217,8 @@ def test_the_links_release_adds_words_only_and_the_code_mirrors_every_one() -> N
     assert set(drafts.STATUSES) == set(DEFS["status"]["enum"])
     assert set(drafts.OVERRIDE_NAMES) == set(DEFS["overrides"]["items"]["enum"])
     assert set(drafts.FAILURE_DETAILS) == set(DEFS["failure_detail"]["enum"])
-    assert set(links.STAGES) <= set(DEFS["step"]["enum"])
+    link_words = {w for w in DEFS["step"]["enum"] if w.startswith("link_")}
+    assert set(links.STAGES) == link_words
     schema = json.loads((ROOT / "schemas" / "audit.json").read_text())
     assert list(audit.ACTIONS) == schema["properties"]["action"]["enum"]
     assert schema["properties"]["action"]["enum"][:3] == ["create", "sprint_add", "link_add"]

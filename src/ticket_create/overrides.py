@@ -199,7 +199,9 @@ def apply(stored: Draft, flags: Flags, *, artifact_bytes: int, again: bool = Fal
     column_edits = {k: v for k, v in edits.items() if k != "links"}
     changed = replace(stored, overrides=merged, **column_edits)
     if again:
-        changed = replace(changed, links=links.reset(planned_links or stored.links))
+        changed = replace(
+            changed, links=links.reset(planned_links if planned_links is not None else stored.links)
+        )
     elif planned_links is not None:
         changed = replace(changed, links=planned_links)
     return Overridden(changed, edits, names, planned_links)

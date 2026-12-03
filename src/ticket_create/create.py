@@ -575,7 +575,7 @@ class Review:
             applied = transitions.apply(
                 self.store.conn,
                 row.draft_id,
-                "T9",
+                "T24" if row.status == "links_failed" else "T9",
                 check_lease=self.entered.check_lease,
                 expect_status=row.status,
                 expect_generation=row.generation,
@@ -628,7 +628,13 @@ class Review:
         offered = screen.offered(drawn_cut)
         if screen.state == "ready" and drawn_cut and accepted:
             return ("y", "yes", "v", "e")  # every cut item was shown: y is offered again
-        if screen.state == "already_created" and screen.links and drawn_cut and accepted:
+        if (
+            screen.state == "already_created"
+            and screen.existing_key is not None
+            and screen.links
+            and drawn_cut
+            and accepted
+        ):
             return ("accept", "v", "e")  # accept writes the links: it follows the same rule
         return offered
 
@@ -1237,39 +1243,6 @@ def sprint_after_create(
     )
 
 
-def _link_partial(
-    key: str,
-    row_links: tuple[drafts.Link, ...],
-    why: str,
-    extra: Mapping[str, Any] | None,
-    stage: str,
-    accepted: bool = False,
-) -> CliError:
-    """Exit 12 ``partial``: the ticket exists and a link step failed. The message names the links
-    done and the links not done (the partial-failure report); ``stage`` is ``link_dry_run`` or
-    ``link_add``. The details are the closed keys only (never ``hook``: it is ticketctl's)."""
-    details: dict[str, Any] = {"key": key, "step": stage}
-    for name in ("lower_error", "hook_stderr", "candidates"):
-        if extra is not None and name in extra:
-            details[name] = extra[name]
-    done = [n for n, link in enumerate(row_links, 1) if link.step == "done"]
-    rest = [n for n, link in enumerate(row_links, 1) if link.step != "done"]
-    subject = (
-        f"the existing ticket {sanitize(key)} was recorded"
-        if accepted
-        else f"the ticket {sanitize(key)} was created"
-    )
-    report = (
-        f"links done: {', '.join(map(str, done)) or 'none'}; not done: {', '.join(map(str, rest))}"
-    )
-    return CliError(
-        "partial",
-        f"{subject} but adding a link failed ({why}); {report}; "
-        "run create again to retry the link step",
-        details=details,
-    )
-
-
 def links_after_create(
     call: CreateCall, review: Review, key: str, url: str, before: str, accepted: bool = False
 ) -> CliError | None:
@@ -1303,16 +1276,16 @@ def links_after_create(
         ended = links.after_create(session, review.others, before=before)
     except Exception:  # noqa: BLE001 - the ticket exists: never lose its key to a link bug
         call.link_ran, call.link_step = True, "failed"
-        return _link_partial(key, now(), "unexpected error", None, "link_add", accepted)
+        return links.link_partial(key, now(), "unexpected error", None, "link_add", accepted)
     if ended.step == "done":
         if ended.recorded:
             return None
-        return _link_partial(
+        return links.link_partial(
             key, now(), "the draft could not be updated", None, "link_add", accepted
         )
     err = ended.error
     why = (err.reason or err.code) if err is not None else "failed"
-    return _link_partial(
+    return links.link_partial(
         key, now(), why, err.details if err is not None else None, ended.stage, accepted
     )
 
@@ -1557,7 +1530,7 @@ def accept_step(call: CreateCall, review: Review, chosen: AcceptChosen) -> Outco
     call.defer_signals()  # from here a signal waits until the transaction has been decided
     try:
         lease.check_fresh()
-        holds_links = bool(planned.draft.links)
+        holds_links = bool(planned.draft.links) or bool(row.links)
         applied = transitions.apply(
             conn,
             draft_id,
@@ -1640,9 +1613,11 @@ def _links_only_run(
     """The link-only run (Link step): only the links of an existing ticket (T23)."""
     assert res.store is not None and res.entered is not None
     links.check_flags(args, row)
-    too_old = siblings.link_minimum_error(siblings.child_env(ctx.env))
-    if too_old is not None:
-        raise too_old
+    planned = row.links if flags.links is None else links.merge(row.links, flags.links)
+    if any(link.step != "done" for link in planned):  # a drop-only edit writes nothing
+        too_old = siblings.link_minimum_error(siblings.child_env(ctx.env))
+        if too_old is not None:
+            raise too_old
     env = tc.build_env(ctx.env, config.credential_env)
     assert row.created_key is not None and row.created_url is not None
     session = links.Session(

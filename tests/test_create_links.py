@@ -12,20 +12,29 @@ import copy
 import json
 import os
 import re
+import shlex
 import signal
+import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from tests.test_hooks import PROBE
 from ticket_create import drafts, links
 from ticket_create.drafts import Link
 from ticket_create.terminal import Tty
 
 from .create_support import Env
 from .support import load_sample
-from .test_create_finish import audit_records, guarded_signals, lease_count, log_events  # noqa: F401
+from .test_create_finish import (  # noqa: F401
+    audit_records,
+    guarded_signals,
+    hook_payloads,
+    lease_count,
+    log_events,
+)
 from .test_create_write import answer_ok, approve, go
 from .test_siblings import install_fakes
 from .test_ticketctl_client import envelope
@@ -131,9 +140,15 @@ def make_env(
     ticketctl_version: str = "ticketctl 0.42.2\n",
     gets: bool = True,
     plan: dict[str, Any] | None = None,
+    out: Path | None = None,
+    extra_config: dict[str, object] | None = None,
     **seed: Any,
 ) -> Env:
-    e = Env(tmp_path)
+    extra: dict[str, object] = dict(extra_config or {})
+    if out is not None:  # a post-create hook that records its payload under ``out``
+        post = {"cmd": shlex.join([sys.executable, str(PROBE), str(out)])}
+        extra["hooks"] = {**dict(extra.get("hooks") or {}), "post-create": [post]}  # type: ignore[call-overload]
+    e = Env(tmp_path, extra_config=extra)
     e.env["PATH"] = str(install_fakes(tmp_path, e.scenario, ("ticketctl",)))
     e.seed(status=status, links=held, **seed)
     e.plan(plan, times=None)
@@ -580,8 +595,11 @@ def test_a_stale_ticket_in_a_link_only_run_fails_the_link_without_a_new_plan(
     script_plan(e, "PROJ-2", kind="Relates", direction="inward", times=None)
     script_write_fail(e, "PROJ-2", 20, "stale_ticket", reason="stale_ticket")
     yes(monkeypatch)
-    code, _, _ = go(e, "--json")
-    assert code != 0
+    code, out, _ = go(e, "--json")
+    assert code == 12  # the write was sent: a partial, as in a full create
+    err = json.loads(out)["error"]
+    assert err["code"] == "partial"
+    assert err["details"]["key"] == KEY and err["details"]["step"] == "link_add"
     assert len(link_writes(e)) == 1
     assert len([a for a in link_calls(e) if "--dry-run" in a]) == 1  # no re-plan after the screen
     assert steps(e)[1] == "failed"
@@ -1045,8 +1063,8 @@ def test_a_failed_sprint_step_in_a_sprint_only_run_leaves_the_links_untouched(
     add_plan(e)
     add_fail(e, 12, "rejected")
     yes(monkeypatch)
-    code, _, _ = go(e, "--json")
-    assert code != 0
+    code, out, _ = go(e, "--json")
+    assert code == 12 and json.loads(out)["error"]["code"] == "lower_failed"
     assert link_calls(e) == [] and steps(e) == ["pending"]
     assert e.row().status == "sprint_failed"
 
@@ -1061,14 +1079,7 @@ def test_show_prints_one_line_per_link_sanitized_and_the_count(world: Any) -> No
     drafts.update_draft(
         world.store.conn,
         d,
-        {
-            "links": (
-                Link("Blo‮cks", "outward", "PROJ-1", "done"),
-                Link("Relates", "inward", "PROJ-2", "failed"),
-            )
-        }
-        if False
-        else {"links": (replace_step(BLOCKS, "done"), replace_step(RELATES, "failed"))},
+        {"links": (replace_step(BLOCKS, "done"), replace_step(RELATES, "failed"))},
     )
     code, out, _ = world.run("show", d)
     assert code == 0
@@ -1076,6 +1087,18 @@ def test_show_prints_one_line_per_link_sanitized_and_the_count(world: Any) -> No
     assert "link 2: Relates inward PROJ-2 failed" in out
     assert "links: 1 done of 2" in out
     assert did(1) == d
+
+
+def test_show_never_prints_a_hostile_stored_link_type(world: Any) -> None:
+    """The writer refuses a type with a right-to-left override, so the row is made by hand: the
+    reader refuses it too (an unreadable row), and nothing hostile is printed."""
+    d = world.draft(1, "links_failed", title="A title")
+    hostile = [{"type": "Blo\u202ecks", "direction": "outward", "other": "PROJ-1", "step": "done"}]
+    world.store.conn.execute("UPDATE drafts SET links = ?", (json.dumps(hostile),))
+    world.store.conn.commit()
+    code, out, err = world.run("show", d)
+    assert "\u202e" not in out + err
+    assert code != 0 or "link 1: Blocks " in out
 
 
 def test_list_selects_a_links_failed_draft_by_status(world: Any) -> None:

@@ -778,7 +778,12 @@ def _run_pending(conn: sqlite3.Connection, migrations: Sequence[Migration], late
             if isinstance(migration, Rebuild):
                 broken = conn.execute("PRAGMA foreign_key_check").fetchall()
                 if broken:  # commit only a clean rebuild: the rollback below undoes all of it
-                    raise _internal("state.db failed its foreign key check after the rebuild")
+                    raise _internal(
+                        "the foreign key check of state.db failed after the migration rebuild; "
+                        "nothing was changed. Restore a backup of state.db, or remove the rows "
+                        "that PRAGMA foreign_key_check lists with the sqlite3 tool, then run "
+                        "the command again"
+                    )
             conn.execute(
                 "INSERT INTO meta (key, value) VALUES (?, ?) "
                 "ON CONFLICT (key) DO UPDATE SET value = excluded.value",

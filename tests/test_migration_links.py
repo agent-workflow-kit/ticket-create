@@ -219,3 +219,19 @@ def test_a_version_4_database_is_newer_for_version_3_code(tmp_path: Path) -> Non
     with pytest.raises(StateError) as exc:
         open_store(env, migrations=MIGRATIONS[:3])
     assert exc.value.code == "schema_newer"
+
+
+def test_the_foreign_key_failure_names_state_db_and_the_manual_recovery(tmp_path: Path) -> None:
+    env = env_for(tmp_path)
+    with v3_store(env) as old:
+        old.conn.execute("PRAGMA foreign_keys = OFF")
+        old.conn.execute(
+            "INSERT INTO attempts (draft_id, n, generation, site, project, attempt_id, key, "
+            "started_at) VALUES ('orphan', 1, 0, 's', 'P', 'orph', 'k', 't')"
+        )
+    with pytest.raises(StateError) as exc:
+        open_store(env).close()
+    assert exc.value.code == "internal"  # still fail-closed
+    message = exc.value.message
+    assert "foreign key" in message and "state.db" in message
+    assert "nothing was changed" in message and "foreign_key_check" in message

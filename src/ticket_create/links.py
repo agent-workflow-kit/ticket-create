@@ -29,7 +29,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from typing import Any
@@ -60,6 +60,8 @@ _RECORD_ERRORS = (StateError, ValueError, TypeError, sqlite3.Error, OSError)
 _OTHER_FIELDS = ("key", "type", "title")
 _TYPE_MAX = 64
 _TITLE_MAX = 255
+_clock: Callable[[], float] = time.monotonic
+"""The clock the shared budget of a step's re-reads runs on (a test replaces it)."""
 
 
 # --- the flag, the stored list ---------------------------------------------------------------
@@ -446,8 +448,27 @@ def _fail(
     return Ended("failed", error, stage=stage, recorded=recorded, n=n)
 
 
+def _fail_sent(s: Session, n: int, error: CliError, *, stage: str, full: bool) -> Ended:
+    """A failure after the write was sent. In a link-only run it is exit 12 ``partial`` (as a
+    full create's is): the lower exit does not pass through, the details carry the key and the
+    step."""
+    ended = _fail(s, n, error, stage=stage, full=full)
+    if full or error.code == "partial":
+        return ended
+    row = drafts.get_draft(s.conn, s.draft_id)
+    why = error.reason or error.code
+    partial = link_partial(s.key, row.links if row is not None else (), why, error.details, stage)
+    return replace(ended, error=partial)
+
+
 def _prepare(
-    s: Session, n: int, link: Link, shown: Other | None, *, reread: bool
+    s: Session,
+    n: int,
+    link: Link,
+    shown: Other | None,
+    *,
+    reread: bool,
+    budget: float = READ_BUDGET,
 ) -> tc.LinkPlan | CliError:
     """The re-read of the other ticket and the dry-run, both before anything is sent.
 
@@ -455,7 +476,7 @@ def _prepare(
     are a failed link at ``link_dry_run`` with nothing sent (no ``attempted`` record)."""
     if reread:
         try:
-            now = read_others(s.client, [link], site=s.site)[0]
+            now = read_others(s.client, [link], site=s.site, budget=budget, clock=_clock)[0]
         except CliError as exc:
             return exc
         if now is None or shown is None or now != shown:
@@ -496,13 +517,16 @@ def _write_loop(
     *,
     full: bool,
     before_write: Callable[[], CliError | None] | None = None,
+    edit_saved: Callable[[], bool] = lambda: True,
 ) -> Ended:
     """One link's write: the ``attempted`` record, the lease check, ``link add --yes``, the answer.
 
     ``full`` is a full create's step (one stale re-plan is allowed, T22) or a link-only run (the
     plan the human saw is the only one: a stale answer ends the link, T23). ``before_write`` runs
     after the first ``attempted`` record and before the write call (the T23 edit of a link-only
-    run); an error it returns ends the link with nothing sent.
+    run); an error it returns ends the link with nothing sent. ``edit_saved`` says whether that
+    edit is in the row: until it is, a refusal records nothing (the link's number is the
+    edited list's, not the stored one's).
     """
     call = s.call
     stale_used = False
@@ -512,7 +536,7 @@ def _write_loop(
     for _ in range(MAX_WRITES):
         opened = _open(s, n, link, plan, escalation)
         if isinstance(opened, CliError):
-            return _fail(s, n, opened, stage="link_add", full=full)
+            return _fail(s, n, opened, stage="link_add", full=full, record=edit_saved())
         record = opened
         try:
             refusal = _before_send(s, hook)
@@ -521,7 +545,7 @@ def _write_loop(
             raise
         hook = None
         if refusal is not None:  # nothing was sent: signals work again
-            ended = _fail(s, n, refusal, stage="link_add", full=full)
+            ended = _fail(s, n, refusal, stage="link_add", full=full, record=edit_saved())
             call.end_write(record)
             return ended
         call.mark_sent(record)
@@ -558,13 +582,19 @@ def _write_loop(
         if written.step == "stale" and full and not stale_used:
             stale_used = True
             call.end_write(record)  # a definite answer: nothing was written
+            if overridden is not None:  # the human never saw a new plan: no re-plan, no override
+                return _fail_sent(
+                    s,
+                    n,
+                    written.error or CliError("lower_failed", "the ticket changed"),
+                    stage="link_add",
+                    full=full,
+                )
             replanned = _prepare(s, n, link, None, reread=False)
             if isinstance(replanned, CliError):
                 return _fail(s, n, replanned, stage="link_dry_run", full=full)
             if replanned.empty:  # the link exists by now
                 return Ended("done", recorded=_record(s, n, "done", full=full), n=n)
-            if overridden is not None:  # the human never saw this plan: no override against it
-                return _fail(s, n, overridden, stage="link_add", full=full)
             plan = replanned
             continue
         if (
@@ -586,9 +616,9 @@ def _write_loop(
                 overridden = written.error
                 continue
             error = written.error or CliError("escalated", "a hook asked for review")
-            return _fail(s, n, error, stage="link_add", full=full)
+            return _fail_sent(s, n, error, stage="link_add", full=full)
         error = written.error or CliError("lower_failed", "ticketctl did not add the link")
-        ended = _fail(s, n, error, stage="link_add", full=full)
+        ended = _fail_sent(s, n, error, stage="link_add", full=full)
         call.end_write(record)  # a signal remembered meanwhile is raised here: nothing landed
         return ended
     return _fail(  # pragma: no cover - the loop returns before this
@@ -619,6 +649,46 @@ def _before_send(s: Session, hook: Callable[[], CliError | None] | None) -> CliE
     return None
 
 
+def link_partial(
+    key: str,
+    row_links: Sequence[Link],
+    why: str,
+    extra: Mapping[str, Any] | None,
+    stage: str,
+    accepted: bool = False,
+) -> CliError:
+    """Exit 12 ``partial``: the ticket exists and a link step failed. The message names the links
+    done and the links not done (the partial-failure report); ``stage`` is ``link_dry_run`` or
+    ``link_add``. The details are the closed keys only (never ``hook``: it is ticketctl's)."""
+    details: dict[str, Any] = {"key": key, "step": stage}
+    for name in ("lower_error", "hook_stderr", "candidates"):
+        if extra is not None and name in extra:
+            details[name] = extra[name]
+    done = [n for n, link in enumerate(row_links, 1) if link.step == "done"]
+    rest = [n for n, link in enumerate(row_links, 1) if link.step != "done"]
+    subject = (
+        f"the existing ticket {sanitize(key)} was recorded"
+        if accepted
+        else f"the ticket {sanitize(key)} was created"
+    )
+    report = (
+        f"links done: {', '.join(map(str, done)) or 'none'}; not done: {', '.join(map(str, rest))}"
+    )
+    return CliError(
+        "partial",
+        f"{subject} but adding a link failed ({why}); {report}; "
+        "run create again to retry the link step",
+        details=details,
+    )
+
+
+def _signal_partial(s: Session) -> CliError:
+    row = drafts.get_draft(s.conn, s.draft_id)
+    return link_partial(
+        s.key, row.links if row is not None else (), "a signal arrived", None, "link_add"
+    )
+
+
 def unknown_error(key: str, error: CliError | None) -> CliError:
     """An answer that is not known is exit 12 ``partial`` (the retry reads the ticket first)."""
     details: dict[str, Any] = {"key": key, "step": "link_add"}
@@ -634,17 +704,18 @@ def unknown_error(key: str, error: CliError | None) -> CliError:
 
 def _step(s: Session, links: Sequence[Link], shown: Sequence[Other | None]) -> Ended:
     call = s.call
+    started = _clock()
     for n, link in enumerate(links, 1):
         if link.step != "pending":
             continue
         if call.pending_signal is not None:
             # A signal remembered meanwhile starts no further link write: the rest stay pending.
-            return Ended(
-                "failed",
-                CliError("partial", "a signal arrived; the remaining links were not written"),
-                n=n,
-            )
-        prepared = _prepare(s, n, link, shown[n - 1] if n - 1 < len(shown) else None, reread=True)
+            return Ended("failed", _signal_partial(s), n=n)
+        # The re-reads of one step share one total budget.
+        left = READ_BUDGET - (_clock() - started)
+        prepared = _prepare(
+            s, n, link, shown[n - 1] if n - 1 < len(shown) else None, reread=True, budget=left
+        )
         if isinstance(prepared, CliError):
             return _fail(s, n, prepared, stage="link_dry_run", full=True)
         call.link_plans[n] = (prepared.plan.plan_sha256, prepared.phrase)
@@ -813,6 +884,8 @@ def only(
     call.ticket_key = row.created_key
     links = row.links if given is None else merge(row.links, given)
     edited = tuple(links) != tuple(row.links)
+    # What post-create reports when the run ends before the yes: the links it was to write.
+    call.links_total, call.links_done = counts(links)
     todo = [(n, link) for n, link in enumerate(links, 1) if link.step != "done"]
     if not todo:  # nothing to write: a drop-only edit is local, so it needs no question and no hook
         if edited and not dry_run:
@@ -840,12 +913,12 @@ def only(
         )
         return Outcome(result=doc, text=_facts_text(row.created_key, row, screened, sha, warns))
     if not writes:  # every plan is unchanged: no prompt, no attempted record, post-create runs
-        call.link_ran = True
         if edited:
             _save_edit(s, links)
         for x in screened:
             if not _record(s, x.n, "done", full=False):
                 raise _not_recorded(s, row)
+        call.link_ran = True  # only once the edit and every record are saved
         call.link_step = "done"
         return _finished(s, row, Ended("done"), warns)
     items = _screen_items(row.created_url, screened, warns)
@@ -891,13 +964,18 @@ def only(
                 break
             continue
         if call.pending_signal is not None:
-            ended = Ended(
-                "failed",
-                CliError("partial", "a signal arrived; the remaining links were not written"),
-                n=x.n,
-            )
+            ended = Ended("failed", _signal_partial(s), n=x.n)
             break
-        ended = _write_loop(s, x.n, len(writes), x.link, x.plan, full=False, before_write=save_edit)
+        ended = _write_loop(
+            s,
+            x.n,
+            len(writes),
+            x.link,
+            x.plan,
+            full=False,
+            before_write=save_edit,
+            edit_saved=lambda: edit_saved,
+        )
         if ended.step != "done" or not ended.recorded:
             break
     _refresh_counts(s)
