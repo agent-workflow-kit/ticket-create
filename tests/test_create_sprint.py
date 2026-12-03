@@ -765,7 +765,7 @@ def test_a_lost_record_of_the_step_still_reports_the_sprint_and_the_key(
 def test_the_sprint_name_and_the_hook_reason_never_reach_the_audit_or_the_log(
     env: Env, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    hostile = "Sprint\x1b]0;pwned\x07 ‮ rtl"
+    hostile = "Sprint\x1b]0;pwned!\x07 ‮ rtl probe!"
     listing(env, [sprint_row(2, hostile, "active")], state="active")
     answer_ok(env)
     add_plan(env, warnings=("sprint_moved",))
@@ -773,8 +773,8 @@ def test_the_sprint_name_and_the_hook_reason_never_reach_the_audit_or_the_log(
         env,
         11,
         "vetoed",
-        message="hook said \x1b[31m pwned",
-        details={"hook": "pre-sprint", "hook_stderr": "pwned stderr"},
+        message="hook said \x1b[31m pwned!",
+        details={"hook": "pre-sprint", "hook_stderr": "pwned! stderr"},
     )
     code, out, err = go(env, "--json")
     assert code == 12
@@ -782,7 +782,8 @@ def test_the_sprint_name_and_the_hook_reason_never_reach_the_audit_or_the_log(
     state = env.state_home / "ticket-create"
     for name in ("audit.jsonl", "log.jsonl"):
         raw = (state / name).read_bytes()
-        assert b"pwned" not in raw and b"\x1b" not in raw and b"rtl" not in raw, name
+        # the probes hold "!" and a space, which no random id, hash or base64url value can contain
+        assert b"pwned!" not in raw and b"\x1b" not in raw and b"rtl probe!" not in raw, name
 
 
 def test_the_hostile_sprint_name_is_stored_sanitized(env: Env) -> None:

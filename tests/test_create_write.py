@@ -726,24 +726,33 @@ def assert_no_control_text(text: str) -> None:
 
 @pytest.mark.parametrize("flags", [(), ("--json",)], ids=["text", "json"])
 def test_provider_text_is_sanitized_everywhere_it_goes(env: Env, flags: tuple[str, ...]) -> None:
-    hostile = "ok\x1b]0;pwned\x07\x1b[31m red \u202e rtl"
+    hostile = "ok\x1b]0;pwned!\x07\x1b[31m red \u202e rtl probe!"
     answer_fail(env, 12, "rejected", message=hostile)
     code, out, err = go(env, *flags)
     assert code == 12
     for text in (out, err):
         assert_no_control_text(text)
-    shown = "ok<U+001B>]0;pwned<U+0007><U+001B>[31m red <U+202E> rtl"
+    shown = "ok<U+001B>]0;pwned!<U+0007><U+001B>[31m red <U+202E> rtl probe!"
     if flags:  # the object carries the provider's message, with the control characters named
         assert json.loads(out)["error"]["details"]["lower_error"]["message"] == shown
     else:  # the plain text names the code only
         assert "ticketctl create failed (rejected)" in err
-    assert "pwned" not in err
+    assert "pwned!" not in err
     for name, raw in state_files(env).items():
         assert b"\x1b" not in raw and b"\\u001b" not in raw.lower(), name
-        assert b"pwned" not in raw and b"rtl" not in raw, name  # provider text is never stored
+        # provider text is never stored; the probes hold "!" and a space, which no random id,
+        # hash or base64url value can contain
+        assert b"pwned!" not in raw and b"rtl probe!" not in raw, name
         for line in raw.decode().splitlines():
             for text in strings_of(json.loads(line)):
                 assert_no_control_text(text)
+
+
+def test_the_provider_text_probes_cannot_match_a_random_id() -> None:
+    # A real attempt id once held "rtl" by chance and failed the grep for the old probe (#116).
+    stored = b'{"attempt_id":"oVrtlfZidJqDBedupRyPBw","hash":"pwnedAbC-_9"}'
+    assert b"rtl" in stored and b"pwned" in stored  # the old probes collide
+    assert b"rtl probe!" not in stored and b"pwned!" not in stored  # the new probes do not
 
 
 def test_a_hostile_key_or_url_is_not_a_created_ticket(env: Env) -> None:
