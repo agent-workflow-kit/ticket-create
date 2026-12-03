@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from tests import golden
+from tests import golden, links_design
 from tests.records_support import AUDIT_ENTRY, DRAFT_ID, SHA_A, fixed_clock
 from ticket_create import audit
 from ticket_create.records import RecordInvalid
@@ -364,7 +364,10 @@ def test_the_shared_patterns_equal_the_ones_in_defs_json() -> None:
     for name, pattern in records.DEF_PATTERNS.items():
         assert defs[name]["pattern"] == pattern, name
     for name, values in records.DEF_ENUMS.items():
-        assert defs[name]["enum"] == list(values), name
+        pending = links_design.PENDING_WORDS.get(name, frozenset())
+        assert not pending & set(values), name  # a pending word the code has is no longer pending
+        assert [w for w in defs[name]["enum"] if w not in pending] == list(values), name
+    assert not links_design.PENDING_AUDIT_ACTIONS & set(audit.ACTIONS)
 
 
 def test_the_worst_case_record_fits_the_size_cap(state: Path) -> None:

@@ -1,0 +1,12 @@
+{
+  "action": "link_add",
+  "actor": "human:tester",
+  "changes": [],
+  "dedupe_key": null,
+  "dedupe_match": null,
+  "key": "DEMO-4",
+  "plan_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+  "site": "main",
+  "steps": [],
+  "warnings": []
+}

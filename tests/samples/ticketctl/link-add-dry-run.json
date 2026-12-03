@@ -1,0 +1,25 @@
+{
+  "action": "link_add",
+  "actor": "human:tester",
+  "changes": [
+    {
+      "from": [],
+      "name": "links",
+      "to": "Blocks: DEMO-4 blocks DEMO-1"
+    }
+  ],
+  "dedupe_key": null,
+  "dedupe_match": null,
+  "key": "DEMO-4",
+  "plan_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+  "site": "main",
+  "steps": [
+    {
+      "direction": "outward",
+      "kind": "add_link",
+      "link_type": "Blocks",
+      "other": "DEMO-1"
+    }
+  ],
+  "warnings": []
+}

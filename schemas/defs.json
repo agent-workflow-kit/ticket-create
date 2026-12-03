@@ -146,9 +146,10 @@
         "abandoned",
         "created",
         "sprint_failed",
+        "links_failed",
         "unknown"
       ],
-      "description": "Stored draft status."
+      "description": "Stored draft status. links_failed: the ticket exists, the sprint step is done or was not requested, and a requested link step failed or did not finish."
     },
     "list_status": {
       "enum": [
@@ -158,6 +159,7 @@
         "abandoned",
         "created",
         "sprint_failed",
+        "links_failed",
         "unknown",
         "orphan"
       ],
@@ -227,7 +229,8 @@
         "schema",
         "draft_id",
         "run_token",
-        "field"
+        "field",
+        "link"
       ]
     },
     "failure": {
@@ -342,6 +345,200 @@
       ],
       "description": "none: no sprint requested; pending: the ticket exists and the sprint step has not finished; done; failed."
     },
+    "link_type": {
+      "$ref": "#/$defs/type_name",
+      "not": {
+        "pattern": "\\n"
+      },
+      "description": "A link type name as the draft holds it: the type_name rule (letters, digits, spaces and _ . - ( ) & / +, no colon). Model-written or typed by the human; ticketctl resolves it to the provider's canonical name only once the ticket exists. Full match: Python's $ accepts a final newline, so the not keyword refuses any newline."
+    },
+    "link_direction": {
+      "enum": [
+        "inward",
+        "outward"
+      ],
+      "description": "Relative to the new ticket, as in ticketctl's ticket object: outward means the new ticket is the source of the type's outward phrase (for Blocks, it blocks the other ticket). There is no default."
+    },
+    "link_other": {
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9_]{0,31}-[0-9]{1,12}$",
+      "not": {
+        "pattern": "\\n"
+      },
+      "description": "The other end of a link: an existing ticket key, upper case, no URL. Full match: Python's $ accepts a final newline, so the not keyword refuses any newline."
+    },
+    "link_step": {
+      "enum": [
+        "none",
+        "pending",
+        "done",
+        "failed"
+      ],
+      "description": "One link's state, as sprint_step is the sprint's: none: the ticket does not exist yet; pending: the ticket exists and the link was not written; done (ticketctl said ok or unchanged); failed (a definite refusal, or an outcome that is not known: the retry reads the ticket first)."
+    },
+    "link": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/link_type"
+        },
+        "direction": {
+          "$ref": "#/$defs/link_direction"
+        },
+        "other": {
+          "$ref": "#/$defs/link_other"
+        }
+      },
+      "required": [
+        "type",
+        "direction",
+        "other"
+      ],
+      "additionalProperties": false,
+      "x-untrusted": true,
+      "description": "One link the artifact proposes: model-written, validated by closed grammars, and shown to the human before anything is written."
+    },
+    "links": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/link"
+      },
+      "maxItems": 5,
+      "description": "At most 5 links. Two links with the same direction and other key and the same type (case-insensitively) are refused (artifact_invalid, detail link), and so is an other key whose project differs from the draft's project; neither rule is expressible here."
+    },
+    "link_state": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/link_type"
+        },
+        "direction": {
+          "$ref": "#/$defs/link_direction"
+        },
+        "other": {
+          "$ref": "#/$defs/link_other"
+        },
+        "step": {
+          "$ref": "#/$defs/link_step"
+        }
+      },
+      "required": [
+        "type",
+        "direction",
+        "other",
+        "step"
+      ],
+      "additionalProperties": false,
+      "description": "A link as the draft stores it, with its step."
+    },
+    "draft_links": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/link_state"
+      },
+      "maxItems": 5,
+      "description": "The draft's links in order; the position is the link number n (from 1). Absent means none."
+    },
+    "link_counts": {
+      "type": "object",
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5
+        },
+        "done": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5
+        }
+      },
+      "required": [
+        "total",
+        "done"
+      ],
+      "additionalProperties": false
+    },
+    "plan_link": {
+      "type": "object",
+      "properties": {
+        "n": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "type": {
+          "$ref": "#/$defs/link_type"
+        },
+        "direction": {
+          "$ref": "#/$defs/link_direction"
+        },
+        "other": {
+          "$ref": "#/$defs/link_other"
+        },
+        "other_ticket": {
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "maxLength": 64,
+                  "x-untrusted": true
+                },
+                "title": {
+                  "type": "string",
+                  "maxLength": 255,
+                  "x-untrusted": true
+                }
+              },
+              "required": [
+                "type",
+                "title"
+              ],
+              "additionalProperties": false,
+              "description": "The other ticket's type and title as ticketctl get read them for this round (provider text, shown in the gutter zone only)."
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "plan_sha256": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sha256"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The link add plan's hash; null until the plan exists (a full create plans each link after the ticket exists)."
+        },
+        "phrase": {
+          "oneOf": [
+            {
+              "type": "string",
+              "maxLength": 512,
+              "x-untrusted": true
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The provider's resolved phrase from the plan's links change (for example Blocks: KEY blocks OTHER); null before the ticket exists."
+        }
+      },
+      "required": [
+        "n",
+        "type",
+        "direction",
+        "other",
+        "other_ticket"
+      ],
+      "additionalProperties": false,
+      "description": "One link of a create plan. Provider-resolved text (other_ticket, phrase) is untrusted."
+    },
     "attempt_outcome": {
       "enum": [
         "created",
@@ -369,10 +566,11 @@
           "assignee",
           "labels",
           "sprint",
-          "fields"
+          "fields",
+          "links"
         ]
       },
-      "maxItems": 10,
+      "maxItems": 11,
       "uniqueItems": true,
       "description": "What the human changed: the closed list of names."
     },
@@ -567,7 +765,8 @@
             "profile_missing_deny",
             "skill_unchecked",
             "version_unreadable",
-            "teardown_failed"
+            "teardown_failed",
+            "link_cross_project"
           ]
         },
         {
@@ -919,6 +1118,9 @@
             "$ref": "#/$defs/attempt"
           },
           "maxItems": 1000
+        },
+        "links": {
+          "$ref": "#/$defs/draft_links"
         }
       },
       "required": [
@@ -1456,6 +1658,14 @@
               "type": "null"
             }
           ]
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/plan_link"
+          },
+          "maxItems": 5,
+          "description": "The links the plan covers, in link order; absent when the draft holds none."
         }
       },
       "required": [
@@ -1506,7 +1716,9 @@
       "enum": [
         "create",
         "sprint_dry_run",
-        "sprint_add"
+        "sprint_add",
+        "link_dry_run",
+        "link_add"
       ]
     },
     "hook_name": {
@@ -1618,7 +1830,7 @@
             "x-untrusted": true
           },
           "maxItems": 200,
-          "description": "Draft ids, or sites, boards or sprints; for skill_not_found, the plugin directories searched."
+          "description": "Draft ids, or sites, boards or sprints; for skill_not_found, the plugin directories searched; for a failed link step, the link type names ticketctl knows."
         },
         "required_fields": {
           "type": "array",

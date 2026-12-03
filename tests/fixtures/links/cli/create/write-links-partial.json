@@ -1,0 +1,154 @@
+{
+  "draft": {
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "status": "links_failed",
+    "origin": "interactive",
+    "site": "main",
+    "project": "DEMO",
+    "type": "Task",
+    "created_key": "DEMO-4",
+    "created_url": "https://tracker.example.test/browse/DEMO-4",
+    "attempts": [
+      {
+        "n": 1,
+        "generation": 0,
+        "key": "ticket-create:0123456789abcdef0123456789abcdef",
+        "site": "main",
+        "project": "DEMO",
+        "plan_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "body_sha256": "7b1d654faf6262fada4995ccd68f3a11b8ec3e39f7ad16770e5371c1997f35fa",
+        "started_at": "2026-01-02T03:04:05.123456Z",
+        "outcome": "created",
+        "attempt_id": "AAAAAAAAAAAAAAAAAAAAAA",
+        "ticketctl_attempt_id": "0123456789abcdef",
+        "ticket_key": "DEMO-4"
+      }
+    ]
+  },
+  "ticket": {
+    "key": "DEMO-4",
+    "url": "https://tracker.example.test/browse/DEMO-4",
+    "reused": false
+  },
+  "sprint_step": "none",
+  "link_step": "failed",
+  "links": [
+    {
+      "type": "Blocks",
+      "direction": "outward",
+      "other": "DEMO-1",
+      "step": "done"
+    },
+    {
+      "type": "Relates",
+      "direction": "inward",
+      "other": "DEMO-2",
+      "step": "failed"
+    },
+    {
+      "type": "Duplicate",
+      "direction": "outward",
+      "other": "DEMO-3",
+      "step": "pending"
+    }
+  ],
+  "sprint": null,
+  "attempt": {
+    "n": 1,
+    "generation": 0,
+    "key": "ticket-create:0123456789abcdef0123456789abcdef",
+    "site": "main",
+    "project": "DEMO",
+    "plan_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "body_sha256": "7b1d654faf6262fada4995ccd68f3a11b8ec3e39f7ad16770e5371c1997f35fa",
+    "started_at": "2026-01-02T03:04:05.123456Z",
+    "outcome": "created",
+    "attempt_id": "AAAAAAAAAAAAAAAAAAAAAA",
+    "ticketctl_attempt_id": "0123456789abcdef",
+    "ticket_key": "DEMO-4"
+  },
+  "dry_run": false,
+  "plan": {
+    "state": "ready",
+    "plan_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+    "site": "main",
+    "project": "DEMO",
+    "repo": null,
+    "type": "Task",
+    "title": "Stored title",
+    "parent": null,
+    "assignee": null,
+    "ticket_labels": [],
+    "field_names": [],
+    "sprint": null,
+    "overridden": [
+      "links"
+    ],
+    "origin": "interactive",
+    "generation": 0,
+    "dedupe_key": "ticket-create:0123456789abcdef0123456789abcdef",
+    "existing_key": null,
+    "existing_ticket": null,
+    "blocked": null,
+    "links": [
+      {
+        "n": 1,
+        "type": "Blocks",
+        "direction": "outward",
+        "other": "DEMO-1",
+        "other_ticket": {
+          "type": "Story",
+          "title": "The other ticket"
+        },
+        "plan_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "phrase": "Blocks: DEMO-4 blocks DEMO-1"
+      },
+      {
+        "n": 2,
+        "type": "Relates",
+        "direction": "inward",
+        "other": "DEMO-2",
+        "other_ticket": {
+          "type": "Bug",
+          "title": "A bug elsewhere"
+        },
+        "plan_sha256": null,
+        "phrase": null
+      },
+      {
+        "n": 3,
+        "type": "Duplicate",
+        "direction": "outward",
+        "other": "DEMO-3",
+        "other_ticket": {
+          "type": "Task",
+          "title": "A third ticket"
+        },
+        "plan_sha256": null,
+        "phrase": null
+      }
+    ]
+  },
+  "warnings": [],
+  "error": {
+    "code": "partial",
+    "message": "the ticket DEMO-4 was created but adding a link failed (invalid_value); link 1 is done, links 2 and 3 are not; run create again to retry the link step",
+    "reason": null,
+    "retryable": false,
+    "outcome_unknown": false,
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "details": {
+      "key": "DEMO-4",
+      "step": "link_dry_run",
+      "candidates": [
+        "Blocks",
+        "Cloners",
+        "Duplicate"
+      ],
+      "lower_error": {
+        "code": "invalid_value",
+        "message": "provider text"
+      }
+    }
+  }
+}
