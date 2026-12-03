@@ -1,0 +1,32 @@
+{
+  "tool": "ticket-create",
+  "hook": "pre-create",
+  "object_type": "draft",
+  "object_id": "0123456789abcdef0123456789abcdef",
+  "origin": "headless",
+  "site": "site-a",
+  "project": "PROJ",
+  "type": "Bug",
+  "generation": 1,
+  "again": true,
+  "attempt_count": 2,
+  "prior_outcomes": [
+    "failed",
+    "unknown"
+  ],
+  "plan_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "dedupe_key": "ticket-create:0123456789abcdef0123456789abcdef:1",
+  "overrides": [
+    "assignee",
+    "type"
+  ],
+  "warnings": [
+    "duplicate_candidates",
+    "previous_attempt_unknown"
+  ],
+  "sprint_requested": true,
+  "actor": "human:alex",
+  "event_id": "ev-abcdefghijklmnop",
+  "reads_third_party": false,
+  "tainted": false
+}

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "ticket-create/hooks/post-create.json",
   "title": "post-create hook payload (stdin)",
-  "description": "After the create, accept and sprint steps; not run for a declined, blocked, needs_human, dry-run or error-before-the-write call. attempt and dedupe_key are null for a sprint-only run and for accept. event_id is fresh per invocation. No repo or labels key (the draft has a repo; it is not part of the payload). No title, body, notes or other model text.",
+  "description": "After the create, accept and sprint steps; not run for a declined, blocked, needs_human, dry-run or error-before-the-write call. attempt and dedupe_key are null for a sprint-only run and for accept. event_id is fresh per invocation. No repo or labels key (the draft has a repo; it is not part of the payload). No title, body, notes or other model text. link_step and link_counts (total and done, the draft's links) follow sprint_step; no link type, key or other text is in the payload.",
   "type": "object",
   "properties": {
     "tool": {
@@ -91,6 +91,17 @@
     },
     "tainted": {
       "const": false
+    },
+    "link_step": {
+      "enum": [
+        "none",
+        "done",
+        "failed"
+      ],
+      "description": "none: no links requested; done: every link done; failed: any link failed or was not run. Always sent from the links release."
+    },
+    "link_counts": {
+      "$ref": "../defs.json#/$defs/link_counts"
     }
   },
   "required": [

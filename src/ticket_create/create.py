@@ -66,7 +66,7 @@ from .grammars import MAX_DECISION_IDS
 from .records import RecordInvalid
 from .review import FactValues, Item, build_facts, build_items, render_screen, suggested_value
 from .runtime import Context, Outcome, normalize_actor_name
-from .sanitize import sanitize
+from .sanitize import CUT_MARKER, sanitize
 from .screen_state import ScreenState, check_freeze, existing_ticket, plan_and_screen, prompt_line
 from .state import StateError, Store, open_store
 from .terminal import (
@@ -124,6 +124,7 @@ class Approved:
     plan_sha256: str
     actor: str
     again: bool
+    pre_create_override: bool = False  # the human overrode an escalation of a pre-create hook
 
 
 @dataclass(frozen=True)
@@ -834,6 +835,7 @@ def _plan_inputs(
         "overrides": list(row.overrides),
         "override_count": len(row.overrides),
         "override_escalation": "ticketctl" if override else None,
+        **({"pre_create_override": True} if approved.pre_create_override else {}),
     }
 
 
@@ -1164,12 +1166,16 @@ def sprint_after_create(
     )
 
 
-def _override_question(review: Review, planned: Planned, escalation: tc.Escalation) -> bool:
+def _override_question(
+    review: Review, planned: Planned, escalation: tc.Escalation, *, cut: bool = False
+) -> bool:
     """The second question; ``y`` only when the whole reason and the hook names were shown.
 
     The screen holds the hook names and the reason (a gutter item each) and the facts; the
     prompt line is the closed text. A size change since the draw drops the answer and draws again,
-    a refused or cut layout offers no ``y``, and anything but ``y`` or ``yes`` declines.
+    a refused or cut layout offers no ``y``, and anything but ``y`` or ``yes`` declines. ``cut``
+    says the reason was already cut before the screen was made (a hook's long stderr): ``y`` is
+    refused then too.
     """
     tty = review.tty
     if tty is None:
@@ -1192,7 +1198,7 @@ def _override_question(review: Review, planned: Planned, escalation: tc.Escalati
             answer = read_answer(tty, drawn.prompt)
             if window_size(tty) == size:
                 break
-    return answer in ("y", "yes") and not drawn.refused and drawn.cut == 0
+    return answer in ("y", "yes") and not cut and not drawn.refused and drawn.cut == 0
 
 
 def _ask_override(review: Review, approved: Approved, asked: _Escalated) -> bool:
@@ -1221,6 +1227,79 @@ def write_step(call: CreateCall, review: Review, approved: Approved) -> Outcome:
                 raise asked.error from None
             escalation = asked.escalation
     raise CliError("internal", "the write ended without a result")  # pragma: no cover
+
+
+# --- the pre-create hook (D-39; Create order, step 5a; issue #51) ----------------------------
+
+_WARNING_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_MAX_PRIOR_OUTCOMES = 16
+_MAX_PAYLOAD_WARNINGS = 32
+
+
+def _pre_create_fields(review: Review, approved: Approved) -> dict[str, Any]:
+    """The closed field set of a ``pre-create`` payload: draft state, never ticket text."""
+    planned = approved.planned
+    draft_id = review.entered.row.draft_id
+    stored = drafts.get_draft(review.store.conn, draft_id)
+    if stored is None:
+        raise CliError("draft_not_found", "the draft is gone", draft_id=draft_id)
+    draft = planned.draft
+    codes = {w["code"] for w in _warning_list(planned) if _WARNING_CODE.fullmatch(w["code"])}
+    return {
+        "origin": draft.origin,
+        "site": draft.site,
+        "project": draft.project,
+        "type": draft.type,
+        "generation": planned.generation,
+        "again": approved.again,
+        "attempt_count": len(stored.attempts),
+        "prior_outcomes": [a.outcome for a in stored.attempts][-_MAX_PRIOR_OUTCOMES:],
+        "plan_sha256": approved.plan_sha256,
+        "dedupe_key": planned.dedupe_key,
+        "overrides": list(draft.overrides),
+        "warnings": sorted(codes)[:_MAX_PAYLOAD_WARNINGS],
+        "sprint_requested": draft.sprint.selector is not None,
+        "actor": approved.actor,
+    }
+
+
+def _pre_create_step(res: _Resources, review: Review, approved: Approved) -> Approved:
+    """Step 5a: run the ``pre-create`` hooks once, after the human's yes and before the write.
+
+    Nothing exists to undo: no work-directory check, no ``attempted`` record, no signal deferral
+    and no attempt yet. A veto exits 11 and an escalation the human does not override exits 13,
+    both with the draft as it was. An escalation asks the second question once and, on yes,
+    returns the approval marked ``pre_create_override`` (audited on the call's records). Any other
+    error (a payload that fails its field set, a lost draft) ends the call before the write too:
+    the hook cannot be skipped.
+    """
+    runner = res.runner
+    if runner is None:  # the runner is made before this step: a missing one must not skip a gate
+        raise CliError("internal", "the hook runner is missing; nothing was written")
+    if not runner.configured("pre-create"):
+        return approved
+    draft_id = review.entered.row.draft_id
+    lease = review.entered.lease
+    try:
+        fields = _pre_create_fields(review, approved)
+        with lease.renewing() if lease is not None else nullcontext():
+            runner.pre("pre-create", draft_id, fields)
+    except CliError as err:
+        doc = _result_doc(review, approved.planned)
+        if err.code != "escalated":
+            raise _with(err, review, doc) from None
+        reason = str(err.details.get("hook_stderr", "")) if err.details else ""
+        escalation = tc.Escalation(hooks=("pre-create",), decision_ids=(), reason=reason)
+        with lease.renewing() if lease is not None else nullcontext():
+            # a cut reason (the runner marks it) refuses `y` exactly as a cut screen does
+            overridden = _override_question(
+                review, approved.planned, escalation, cut=CUT_MARKER in reason
+            )
+        if not overridden:
+            raise _with(err, review, doc) from None
+    else:
+        return approved
+    return replace(approved, pre_create_override=True)
 
 
 def _accept_check_row(row: Draft, planned: Planned, again: bool) -> None:
@@ -1474,6 +1553,7 @@ def _steps(
         raise _declined(decision, row.draft_id)
     if isinstance(decision, AcceptChosen):
         return accept_step(call, review, decision)
+    decision = _pre_create_step(res, review, decision)
     return write_step(call, review, decision)
 
 

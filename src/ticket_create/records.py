@@ -108,7 +108,7 @@ DEF_ENUMS: Mapping[str, tuple[str, ...]] = {
         "validate",
         "export",
     ),
-    "hook_name": ("pre-draft", "post-draft", "post-create"),
+    "hook_name": ("pre-draft", "pre-create", "post-draft", "post-create"),
     "session_phase": ("launch", "session"),
     "session_outcome": (
         "done",

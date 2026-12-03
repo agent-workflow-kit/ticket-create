@@ -40,3 +40,13 @@ Checked: every code above appears in `src/ticket_create/` and, where the schema 
 - Missing from the first list and added here (and to `docs/interface.md` in the same change): the log reasons `draft_started`, `draft_continued` and `done` or the outcome's error code; the lower_call values `kind_check`, `launch` and `teardown`; the `sprint_add` failed codes `sprint_closed` and `stale_ticket`.
 - `stale_ticket` is a sprint-step audit code only: for `create` it falls under `lower_failed` (T13), as the interface says. `sprint_closed` is likewise a sprint-step code (and the exit 20 reason of the same name).
 - `schemas/log.json` and `schemas/audit.json` do not enumerate any of the log reasons or failed codes (pattern only); the interface and the tests are the authority for the word lists.
+
+## Links release (designed in D-38, stage 7 of the plan)
+
+Not implemented yet; the words below are in `docs/interface.md` and `schemas/` and become part of the registry row when the links release ships.
+
+- Command: `create` gains `--link TYPE:DIRECTION:KEY` (repeatable, `--link ''` drops the links that are not done). The artifact gains the optional key `links` (at most 5 of `{type, direction, other}`).
+- Status `links_failed` (list adds nothing else), transitions T20 to T26 and a Gate row; override name `links`; artifact failure detail `link`; warning code `link_cross_project`; error `details.step` values `link_dry_run` and `link_add`; the `blocked` reason `link_not_found`.
+- Audit action `link_add` with the input `link` (`n`, `direction`, `other`, `type_sha256`); its `failed` codes are those of `sprint_add` without `sprint_closed`, plus `link_invalid` and `not_found`. Log `lower_call` value `link_add`, `draft_state` reasons `links_done` and `links_failed`, log warning `link_step_not_recorded`.
+- Hook `post-create` payload gains `link_step` and `link_counts`.
+- Dependency: ticketctl 0.37.0 for a draft that holds links (the table minimum stays 0.30.0). State database migration 4.

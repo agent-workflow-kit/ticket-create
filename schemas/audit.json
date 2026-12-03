@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "ticket-create/audit.json",
   "title": "ticket-create audit.jsonl record",
-  "description": "Public, append-only. An attempted record before each ticketctl create --yes and sprint add --yes call and an outcome record after it, paired by attempt_id (ticket-create's own; null on a draft run record), plus one outcome record per draft run. No title, body, notes or model text, no secrets.",
+  "description": "Public, append-only. An attempted record before each ticketctl create --yes, sprint add --yes and link add --yes call and an outcome record after it, paired by attempt_id (ticket-create's own; null on a draft run record), plus one outcome record per draft run. No title, body, notes or model text, no secrets.",
   "type": "object",
   "properties": {
     "ts": {
@@ -48,6 +48,7 @@
       "enum": [
         "create",
         "sprint_add",
+        "link_add",
         "draft"
       ]
     },
@@ -101,8 +102,39 @@
             }
           ]
         },
+        "pre_create_override": {
+          "const": true,
+          "description": "Present only when the human overrode an escalation of a pre-create hook."
+        },
         "agent_id": {
           "$ref": "defs.json#/$defs/agent_id"
+        },
+        "link": {
+          "type": "object",
+          "properties": {
+            "n": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            },
+            "direction": {
+              "$ref": "defs.json#/$defs/link_direction"
+            },
+            "other": {
+              "$ref": "defs.json#/$defs/link_other"
+            },
+            "type_sha256": {
+              "$ref": "defs.json#/$defs/sha256"
+            }
+          },
+          "required": [
+            "n",
+            "direction",
+            "other",
+            "type_sha256"
+          ],
+          "additionalProperties": false,
+          "description": "link_add records only: the link number, its direction, the other ticket's key and the sha256 of the stored type name (the name itself is model text and is never recorded)."
         }
       },
       "required": [],

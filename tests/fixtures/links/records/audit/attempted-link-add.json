@@ -1,0 +1,26 @@
+{
+  "ts": "2026-01-02T03:04:05.123456Z",
+  "seq": 9,
+  "phase": "attempted",
+  "attempt_id": "FFFFFFFFFFFFFFFFFFFFFF",
+  "actor": "human:tester",
+  "decision_id": [
+    "decision-1"
+  ],
+  "action": "link_add",
+  "target": "site-a/DEMO",
+  "inputs": {
+    "draft_id": "0123456789abcdef0123456789abcdef",
+    "plan_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+    "override_escalation": null,
+    "link": {
+      "n": 1,
+      "direction": "outward",
+      "other": "DEMO-1",
+      "type_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    }
+  },
+  "result": {
+    "outcome": "attempted"
+  }
+}
