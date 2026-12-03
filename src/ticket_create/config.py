@@ -59,7 +59,7 @@ REPO_KEYS = (
 REPO_FORBIDDEN = ("hooks", "ticketctl", "editor", "credential_env")
 FLAG_KEYS = tuple(k for k in REPO_KEYS if k != "templates") + ("mode", "timeout")
 
-HOOK_NAMES = ("pre-draft", "post-draft", "post-create")
+HOOK_NAMES = ("pre-draft", "pre-create", "post-draft", "post-create")
 
 
 class ConfigError(Exception):
@@ -83,6 +83,7 @@ class Hook:
 @dataclass(frozen=True)
 class Hooks:
     pre_draft: tuple[Hook, ...] = ()
+    pre_create: tuple[Hook, ...] = ()
     post_draft: tuple[Hook, ...] = ()
     post_create: tuple[Hook, ...] = ()
 
@@ -389,7 +390,7 @@ def _hooks(value: Any, key: str) -> Hooks:
             raise _fail(sub, "unknown hook; use " + ", ".join(HOOK_NAMES))
         if not isinstance(entries, list):
             raise _fail(sub, "must be a list")
-        allowed = {"cmd", "timeout"} | ({"async"} if name != "pre-draft" else set())
+        allowed = {"cmd", "timeout"} | ({"async"} if name.startswith("post-") else set())
         hooks: list[Hook] = []
         for i, entry in enumerate(entries):
             at = f"{sub}[{i}]"
@@ -409,6 +410,7 @@ def _hooks(value: Any, key: str) -> Hooks:
         parsed[name] = tuple(hooks)
     return Hooks(
         pre_draft=parsed.get("pre-draft", ()),
+        pre_create=parsed.get("pre-create", ()),
         post_draft=parsed.get("post-draft", ()),
         post_create=parsed.get("post-create", ()),
     )

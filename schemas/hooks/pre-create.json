@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ticket-create/hooks/pre-create.json",
+  "title": "pre-create hook payload (stdin)",
+  "description": "After the human's yes and before the write (Create order step 5a), once per create call; not run for a dry-run, a declined or blocked screen, accept, a sprint-only run or the second write of an escalation override. Exit 13 escalates (the human is asked once more), any other non-zero exit vetoes (a timeout is a veto); nothing is written either way. Draft state only: no title, body, notes, field values, labels, parent, assignee, repo or other ticket or model text, no run token. event_id is fresh per invocation.",
+  "type": "object",
+  "properties": {
+    "tool": {
+      "const": "ticket-create"
+    },
+    "hook": {
+      "const": "pre-create"
+    },
+    "object_type": {
+      "const": "draft"
+    },
+    "object_id": {
+      "$ref": "../defs.json#/$defs/draft_id"
+    },
+    "origin": {
+      "$ref": "../defs.json#/$defs/origin"
+    },
+    "site": {
+      "$ref": "../defs.json#/$defs/site"
+    },
+    "project": {
+      "$ref": "../defs.json#/$defs/project"
+    },
+    "type": {
+      "oneOf": [
+        {
+          "$ref": "../defs.json#/$defs/type_name"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "generation": {
+      "$ref": "../defs.json#/$defs/generation",
+      "description": "The generation this write makes: the stored one, plus 1 under --again."
+    },
+    "again": {
+      "type": "boolean"
+    },
+    "attempt_count": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Stored attempts before this call."
+    },
+    "prior_outcomes": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs.json#/$defs/attempt_outcome"
+      },
+      "maxItems": 16,
+      "description": "The outcomes of the last 16 earlier attempts, oldest first."
+    },
+    "plan_sha256": {
+      "$ref": "../defs.json#/$defs/sha256",
+      "description": "The hash of the plan the human said yes to."
+    },
+    "dedupe_key": {
+      "$ref": "../defs.json#/$defs/dedupe_key"
+    },
+    "overrides": {
+      "$ref": "../defs.json#/$defs/overrides"
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs.json#/$defs/warning_code"
+      },
+      "maxItems": 32,
+      "uniqueItems": true,
+      "description": "The closed warning codes of the screen, each once, sorted."
+    },
+    "sprint_requested": {
+      "type": "boolean"
+    },
+    "actor": {
+      "$ref": "../defs.json#/$defs/actor"
+    },
+    "event_id": {
+      "$ref": "../defs.json#/$defs/event_id"
+    },
+    "reads_third_party": {
+      "const": false
+    },
+    "tainted": {
+      "const": false
+    }
+  },
+  "required": [
+    "tool",
+    "hook",
+    "object_type",
+    "object_id",
+    "origin",
+    "site",
+    "project",
+    "type",
+    "generation",
+    "again",
+    "attempt_count",
+    "prior_outcomes",
+    "plan_sha256",
+    "dedupe_key",
+    "overrides",
+    "warnings",
+    "sprint_requested",
+    "actor",
+    "event_id",
+    "reads_third_party",
+    "tainted"
+  ],
+  "additionalProperties": false
+}

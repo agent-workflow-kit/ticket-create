@@ -1,4 +1,5 @@
-"""Hook execution: ``pre-draft``, ``post-draft`` and ``post-create`` (interface: Hooks; D-12, D-27).
+"""Hook execution: ``pre-draft``, ``pre-create``, ``post-draft`` and ``post-create`` (interface:
+Hooks; D-12, D-27, D-39).
 
 Public API:
 
@@ -11,9 +12,9 @@ Public API:
     MAX_OUTPUT, MAX_REASON                                     the bounds on hook output
 
 ``HookRunner`` is the seam of every command that fires a hook: ``draft`` (``pre-draft`` and
-``post-draft``, issue #28) and ``create`` (``post-create``: ``CreateCall.finish`` calls
-``runner.post("post-create", draft_id, fields)`` exactly once). ``create`` has no ``pre-`` hook of
-its own (D-12).
+``post-draft``, issue #28) and ``create`` (``pre-create``: ``create._pre_create_step`` runs it once
+after the human's yes and before the write, D-39; ``post-create``: ``CreateCall.finish`` calls
+``runner.post("post-create", draft_id, fields)`` exactly once).
 
 Rules, all enforced here and nowhere else:
 
@@ -52,7 +53,7 @@ from .config import Hook, Hooks, scrub_credential_env
 from .errors import CliError
 from .log import LogWriter
 from .records import RecordInvalid
-from .sanitize import clip, sanitize
+from .sanitize import CUT_MARKER, clip, sanitize
 
 __all__ = ["MAX_OUTPUT", "MAX_REASON", "HookRunner", "build_payload", "new_event_id"]
 
@@ -72,6 +73,11 @@ _OBJECT_TYPE = "draft"
 _FIELDS: Mapping[str, tuple[str, ...]] = {
     "pre-draft": (
         "origin", "site", "project", "type", "mode", "skill", "has_seed", "seed_bytes", "continue",
+    ),
+    "pre-create": (
+        "origin", "site", "project", "type", "generation", "again", "attempt_count",
+        "prior_outcomes", "plan_sha256", "dedupe_key", "overrides", "warnings",
+        "sprint_requested", "actor", "event_id",
     ),
     "post-draft": (
         "origin", "status", "failure", "outcome", "site", "project", "type", "sizes",
@@ -104,9 +110,10 @@ def build_payload(
 ) -> dict[str, Any]:
     """The payload of ``hook``: the closed ``fields`` of its table, with the common keys.
 
-    ``post-`` payloads carry an ``event_id`` (a fresh one unless ``event_id`` is given, for a
-    golden file). Raises ``ValueError`` for an unknown hook and for a field set that differs from
-    the table, so title, body, notes, a token or any other key cannot be added by a caller.
+    ``post-`` payloads and ``pre-create`` carry an ``event_id`` (a fresh one unless ``event_id``
+    is given, for a golden file). Raises ``ValueError`` for an unknown hook and for a field set
+    that differs from the table, so title, body, notes, a token or any other key cannot be added
+    by a caller.
     """
     order = _FIELDS.get(hook)
     if order is None:
@@ -168,10 +175,18 @@ def _decision_ids(res: gateway.GatewayResult) -> tuple[str, ...]:
     return tuple(dict.fromkeys(items))
 
 
+def _fit(text: str, *, cut: bool = False) -> str:
+    """``text`` within ``MAX_REASON``; a text that was or is cut ends with ``CUT_MARKER``, so
+    nobody reads a clipped reason as the whole one (a line cut already holds the marker)."""
+    if len(text) <= MAX_REASON and (not cut or text.endswith(CUT_MARKER)):
+        return text
+    return clip(text, MAX_REASON - len(CUT_MARKER)) + CUT_MARKER
+
+
 def _reason(res: gateway.GatewayResult) -> str:
     head = res.stderr[: 4 * MAX_REASON]
     text = sanitize(head, cut_lines=True).strip()
-    return clip(text, MAX_REASON)
+    return _fit(text, cut=len(res.stderr) > len(head))
 
 
 class HookRunner:
@@ -187,6 +202,7 @@ class HookRunner:
     ) -> None:
         self._lists: Mapping[str, tuple[Hook, ...]] = {
             "pre-draft": configured.pre_draft,
+            "pre-create": configured.pre_create,
             "post-draft": configured.post_draft,
             "post-create": configured.post_create,
         }
@@ -232,6 +248,10 @@ class HookRunner:
             self._log(name, object_id, async_run, result, vetoed=False)
 
     # --- running -----------------------------------------------------------------------------
+
+    def configured(self, name: str) -> bool:
+        """Whether any hook is configured under ``name``."""
+        return bool(self._lists[name])
 
     def pre(self, name: str, object_id: str, fields: Mapping[str, Any]) -> tuple[str, ...]:
         """Run the ``pre-`` hooks of ``name`` in order; return the decision ids they printed.
@@ -328,7 +348,7 @@ class HookRunner:
                 if cancel is not None and cancel.is_set()
                 else f"timed out after {hook.timeout_s:g} seconds"
             )
-            reason = clip(what + (f": {reason}" if reason else ""), MAX_REASON)
+            reason = _fit(what + (f": {reason}" if reason else ""), cut=reason.endswith(CUT_MARKER))
         return _Result(
             exit_code=res.returncode,
             timed_out=res.timed_out,

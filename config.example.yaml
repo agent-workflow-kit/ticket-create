@@ -64,14 +64,18 @@ limits:
   title_chars: 255              # title length cap, 1 to 255
 
 # Hooks (design guide section 8): lists of shell commands, each given one JSON document on stdin. Default: none. Not settable per repo.
-# pre-draft may veto (exit 11) or escalate (exit 13); the post hooks cannot undo anything and may run async.
+# The pre hooks (pre-draft, pre-create) may veto (exit 11) or escalate (exit 13); the post hooks cannot undo anything and may run async.
 # Each entry takes cmd (required), timeout (1 to 600 seconds or a duration such as 30s; default 30) and, on the post hooks only, async (default false).
 hooks:
   pre-draft: []                 # runs before the session starts
+  pre-create: []                # runs after your yes and before anything is written; it sees draft state only, never ticket text
   post-draft: []                # runs after every run that ends ready, failed or abandoned
   post-create: []               # runs after the create and sprint steps
   # pre-draft:
   #   - cmd: "example-gate check draft-ticket"
+  #     timeout: 30
+  # pre-create:
+  #   - cmd: "example-gate check create"
   #     timeout: 30
   # post-create:
   #   - cmd: "example-notify send --stdin-json"

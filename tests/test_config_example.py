@@ -242,7 +242,7 @@ def _uncommented_example() -> str:
     """The example with its commented sample blocks switched on."""
     out = []
     for line in _example_text().splitlines():
-        if re.match(r"^  (pre-draft|post-create): \[\]", line):
+        if re.match(r"^  (pre-draft|pre-create|post-create): \[\]", line):
             continue  # the commented sample below defines the key itself
         line = re.sub(r"^((?:templates|projects|repos):) (?:\{\}|\[\])", r"\1", line)
         if re.match(r"^#  +\S", line):
@@ -263,6 +263,7 @@ def test_the_commented_samples_are_valid_config(tmp_path: Path) -> None:
     for section in ("templates", "projects", "repos", "hooks"):
         assert document[section], section
     assert document["hooks"]["pre-draft"] and document["hooks"]["post-create"]
+    assert document["hooks"]["pre-create"]
     assert set(document["repos"]["git.example.test/team/service"]) == set(
         schema["properties"]["repos"]["additionalProperties"]["properties"]
     )

@@ -96,6 +96,7 @@ INPUTS = Shape(
         "overrides": array(one_of(*OVERRIDES), max_items=10, unique=True),
         "override_count": whole(0, 64),
         "override_escalation": nullable(one_of("ticketctl")),
+        "pre_create_override": lambda v: v is True,
         "agent_id": text("agent_id"),
     },
 )

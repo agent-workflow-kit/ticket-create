@@ -1512,6 +1512,7 @@
     "hook_name": {
       "enum": [
         "pre-draft",
+        "pre-create",
         "post-draft",
         "post-create"
       ]
