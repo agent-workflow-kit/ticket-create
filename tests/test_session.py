@@ -366,6 +366,12 @@ def test_the_launch_flags_equal_the_interface_table() -> None:
         used |= flags_of(
             session.build_argv(make_launch(mode=mode, **full), result_file=Path("/r/f.json"))
         )
+    used |= flags_of(
+        session.build_argv(
+            make_launch(mode="interactive", placement="window", term_placement="side", **full),
+            result_file=Path("/r/f.json"),
+        )
+    )
     expected = table_flags()
     assert used == expected
     for never in ("--ephemeral", "--wait-timeout", "--yes", "--force", "--override-escalation"):
@@ -1407,3 +1413,223 @@ def test_build_argv_refuses_a_repo_id_over_255_characters() -> None:
     with pytest.raises(ValueError) as e:
         session.build_argv(make_launch(repo=ok + "a"), result_file=Path("/r/f.json"))
     assert "255" in str(e.value) and "aaaa" not in str(e.value)
+
+
+# --- window placement (#47) ----
+
+
+def window_launch(**kw: Any) -> Launch:
+    kw.setdefault("actor", "human:me")
+    return make_launch(mode="interactive", placement="window", **kw)
+
+
+def test_the_window_argv_places_a_window_waits_and_passes_the_term_placement() -> None:
+    argv = session.build_argv(window_launch(term_placement="side"), result_file=Path("/r/f.json"))
+    assert argv[:11] == [
+        "launch", "--kind", "draft-ticket", "--mode", "interactive", "--placement", "window",
+        "--wait", "--term-placement", "side", "--skill",
+    ]  # fmt: skip
+    for flag in ("--no-implicit-done", "--cwd", "--wait-timeout"):
+        assert flag not in argv
+    assert argv[argv.index("--actor") + 1] == "human:me"
+
+
+def test_a_window_without_a_term_placement_passes_none() -> None:
+    argv = session.build_argv(window_launch(), result_file=Path("/r/f.json"))
+    assert argv[argv.index("--placement") + 1] == "window" and "--wait" in argv
+    assert "--term-placement" not in argv
+
+
+def test_the_default_placement_is_here_and_the_argv_is_unchanged() -> None:
+    assert make_launch(mode="interactive").placement == "here"
+    argv = session.build_argv(make_launch(mode="interactive"), result_file=Path("/r/f.json"))
+    assert argv[argv.index("--placement") + 1] == "here" and "--wait" not in argv
+
+
+def test_a_headless_argv_never_carries_a_placement() -> None:
+    spec = make_launch(placement="window", term_placement="side")
+    for argv in (
+        session.build_argv(spec, result_file=Path("/r/f.json")),
+        session.build_resume_argv(spec, AGENT, result_file=Path("/r/f.json")),
+    ):
+        assert "--placement" not in argv and "--term-placement" not in argv
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["-x", "--evil", "a b", "a/b", "a\nb", "x" * 65, "", "日本", "a;b", "$(id)", "a=b"],
+)
+def test_a_term_placement_that_fails_its_grammar_never_reaches_the_argv(bad: str) -> None:
+    with pytest.raises(ValueError):
+        session.build_argv(window_launch(term_placement=bad), result_file=Path("/r/f.json"))
+    with pytest.raises(ValueError):
+        session.build_resume_argv(
+            window_launch(term_placement=bad), AGENT, result_file=Path("/r/f.json")
+        )
+
+
+@pytest.mark.parametrize("bad", ["tab", "", "Window", "window ", "--wait"])
+def test_a_placement_that_is_not_here_or_window_is_refused(bad: str) -> None:
+    with pytest.raises(ValueError):
+        session.build_argv(
+            make_launch(mode="interactive", placement=bad), result_file=Path("/r/f.json")
+        )
+
+
+def test_a_term_placement_with_the_placement_here_is_refused() -> None:
+    spec = make_launch(mode="interactive", term_placement="side")
+    with pytest.raises(ValueError):
+        session.build_argv(spec, result_file=Path("/r/f.json"))
+
+
+def test_the_window_kind_check_argv_is_the_dry_run_and_names_the_placement() -> None:
+    argv = session.build_argv(window_launch(), dry_run=True)
+    assert "--dry-run" in argv and "--result-file" not in argv
+
+
+def test_a_window_resume_passes_placement_wait_and_the_term_placement() -> None:
+    argv = session.build_resume_argv(
+        window_launch(term_placement="side"), AGENT, result_file=Path("/state/results/r.json")
+    )
+    assert argv[argv.index("--mode") + 1] == "interactive"
+    assert argv[argv.index("--placement") + 1] == "window"
+    assert "--wait" in argv and argv[argv.index("--term-placement") + 1] == "side"
+    assert "--no-implicit-done" not in argv
+    plain = session.build_resume_argv(
+        window_launch(), AGENT, result_file=Path("/state/results/r.json")
+    )
+    assert "--term-placement" not in plain and "--wait" in plain
+
+
+def test_a_window_launch_passes_placement_wait_and_the_term_placement(
+    sc: Scenario, paths: state.StatePaths
+) -> None:
+    add_launch(sc, done_result())
+    session.launch(window_launch(term_placement="side"), spawn_for(sc), paths)
+    argv = sc.calls("agent-spawn")[0]["argv"]
+    assert argv[argv.index("--placement") + 1] == "window" and "--wait" in argv
+    assert argv[argv.index("--term-placement") + 1] == "side"
+
+
+def test_a_window_launch_needs_no_terminal_and_reads_the_result_file(
+    sc: Scenario, paths: state.StatePaths
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def run(argv: list[str], **kw: Any) -> gateway.GatewayResult:
+        seen.update(kw)
+        Path(argv[argv.index("--result-file") + 1]).write_text(json.dumps(done_result()))
+        return gateway.GatewayResult(tuple(argv), 0, "", "")
+
+    got = session.launch(window_launch(), spawn_for(sc, run=run), paths)  # no tty
+    assert (got.source, got.run.outcome, got.exit_code) == ("result_file", "done", 0)
+    assert seen["timeout"] is None  # a human works in the window: no bound without a timeout
+    assert set(seen["forward_signals"]) == {signal.SIGTERM, signal.SIGHUP, signal.SIGINT}
+    assert not seen["ignore_signals"]
+    assert list(paths.subdir("results").iterdir()) == []
+
+
+def test_a_window_launch_with_a_timeout_is_bounded_by_it_plus_the_grace(
+    sc: Scenario, paths: state.StatePaths
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def run(argv: list[str], **kw: Any) -> gateway.GatewayResult:
+        seen.update(kw)
+        Path(argv[argv.index("--result-file") + 1]).write_text(json.dumps(done_result()))
+        return gateway.GatewayResult(tuple(argv), 0, "", "")
+
+    session.launch(window_launch(timeout_s=90.0), spawn_for(sc, run=run), paths)
+    assert seen["timeout"] == 90.0 + session.WAIT_GRACE
+
+
+def test_a_window_launch_never_snapshots_a_terminal_it_was_given(
+    sc: Scenario, paths: state.StatePaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("the terminal session must not open for a window")
+
+    monkeypatch.setattr(session, "terminal_session", boom)
+    add_launch(sc, done_result())
+    got = session.launch(window_launch(), spawn_for(sc), paths, tty=None)
+    assert got.run.outcome == "done"
+
+
+TERMCTL_FAILURES = [
+    (12, "failed", {"lower_code": "tmux_missing"}),
+    (12, "failed", {"lower_code": "tmux_too_old"}),
+    (12, "failed", {"lower_code": "server_unavailable"}),
+    (12, "tool_missing", {}),
+    (2, "usage", {"lower_code": "not_supported"}),
+]
+LOWER_TEXT = "SECRET-lower-text <b>install tmux with sudo apt</b>"
+
+
+def _termctl_envelope(code: str, extra: dict[str, Any]) -> dict[str, Any]:
+    return envelope(
+        code,
+        tool="termctl",
+        message=LOWER_TEXT,
+        lower_error={"code": "x", "message": LOWER_TEXT},
+        **extra,
+    )
+
+
+@pytest.mark.parametrize(("exit_code", "code", "extra"), TERMCTL_FAILURES)
+def test_a_termctl_failure_in_a_window_is_one_fixed_error_without_lower_text(
+    sc: Scenario, paths: state.StatePaths, exit_code: int, code: str, extra: dict[str, Any]
+) -> None:
+    sc.add(
+        "agent-spawn",
+        match=["launch"],
+        forbid=["--dry-run"],
+        exit=exit_code,
+        stdout_json=_termctl_envelope(code, extra),
+        schema=ERROR_SCHEMA,
+    )
+    with pytest.raises(LaunchError) as caught:
+        session.launch(window_launch(), spawn_for(sc), paths)
+    err = caught.value
+    assert (err.code, err.no_run) == ("lower_failed", True)
+    assert err.details == {"tool": "termctl"}
+    assert "--placement here" in err.message and "--mode headless" in err.message
+    assert "SECRET" not in err.message and "SECRET" not in json.dumps(err.details)
+
+
+@pytest.mark.parametrize(("exit_code", "code", "extra"), TERMCTL_FAILURES)
+def test_the_window_resume_check_maps_a_termctl_failure_the_same_way(
+    sc: Scenario, exit_code: int, code: str, extra: dict[str, Any]
+) -> None:
+    sc.add(
+        "agent-spawn",
+        match=["resume", "--dry-run"],
+        exit=exit_code,
+        stdout_json=_termctl_envelope(code, extra),
+        schema=ERROR_SCHEMA,
+    )
+    with pytest.raises(LaunchError) as caught:
+        session.kind_check_resume(window_launch(), AGENT, spawn_for(sc))
+    assert (caught.value.code, caught.value.details) == ("lower_failed", {"tool": "termctl"})
+    assert "SECRET" not in caught.value.message
+
+
+def test_the_same_failure_without_a_window_is_the_ordinary_lower_failed(
+    sc: Scenario, paths: state.StatePaths
+) -> None:
+    sc.add("agent-spawn", match=["launch"], forbid=["--dry-run"], exit=12,
+           stdout_json=_termctl_envelope("failed", {"lower_code": "tmux_missing"}),
+           schema=ERROR_SCHEMA)  # fmt: skip
+    with pytest.raises(LaunchError) as caught:
+        session.launch(make_launch(), spawn_for(sc), paths)  # headless: no window
+    err = caught.value
+    assert err.code == "lower_failed" and err.details["tool"] == "agent-spawn"
+    assert "lower_error" in err.details
+
+
+def test_a_termctl_veto_in_a_window_stays_a_veto(sc: Scenario, paths: state.StatePaths) -> None:
+    sc.add("agent-spawn", match=["launch"], forbid=["--dry-run"], exit=11,
+           stdout_json=envelope("vetoed", hook="pre-launch", agent_id=AGENT),
+           schema=ERROR_SCHEMA)  # fmt: skip
+    with pytest.raises(LaunchError) as caught:
+        session.launch(window_launch(), spawn_for(sc), paths)
+    assert caught.value.code == "vetoed"

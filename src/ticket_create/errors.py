@@ -122,7 +122,7 @@ _STRING_DETAILS: Mapping[str, int | None] = {
     "step": None,
 }
 _MAPPING_DETAILS = frozenset({"plan", "attempt", "lower_error"})
-_TOOLS = frozenset({"ticketctl", "agent-spawn", "claude-session", "wtctl"})
+_TOOLS = frozenset({"ticketctl", "agent-spawn", "claude-session", "wtctl", "termctl"})
 _KEY_DETAILS = frozenset({"existing_key", "key"})
 # schemas/defs.json: ticket_key pattern "^[A-Z][A-Z0-9_]*-[0-9]+$" (full match, maxLength 160).
 # Not ``$``: it would also match before a trailing newline.

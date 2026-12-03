@@ -46,6 +46,7 @@ LIST_STATUSES = (
 )
 ORIGINS = ("interactive", "headless")
 MODES = ("interactive", "headless")
+PLACEMENTS = ("here", "window")
 
 
 @dataclass(frozen=True)
@@ -109,6 +110,17 @@ def _add_draft(p: argparse.ArgumentParser) -> None:
     p.add_argument("--site", metavar="S", type=grammars.site)
     _ticket_label(p, "fixed ticket label (repeatable)")
     p.add_argument("--mode", choices=MODES)
+    p.add_argument(
+        "--placement",
+        choices=PLACEMENTS,
+        help="where an interactive session runs: here (this terminal) or window (a tmux window)",
+    )
+    p.add_argument(
+        "--term-placement",
+        metavar="NAME",
+        type=grammars.term_placement,
+        help="the termctl placement name for a window (only with --placement window)",
+    )
     p.add_argument("--skill", metavar="NAME", type=grammars.skill)
     p.add_argument("--model", metavar="M")
     p.add_argument("--timeout", metavar="D")
@@ -119,7 +131,14 @@ def _add_draft(p: argparse.ArgumentParser) -> None:
 
 
 def _draft_config_flags(args: argparse.Namespace) -> Mapping[str, object]:
-    return {"mode": args.mode, "model": args.model, "timeout": args.timeout, "skill": args.skill}
+    return {
+        "mode": args.mode,
+        "model": args.model,
+        "timeout": args.timeout,
+        "skill": args.skill,
+        "placement": args.placement,
+        "term_placement": args.term_placement,
+    }
 
 
 def _check_draft(ctx: Context, args: argparse.Namespace) -> None:
@@ -143,6 +162,22 @@ def _check_draft(ctx: Context, args: argparse.Namespace) -> None:
             )
     if args.idea_file == "-" and ctx.config().mode != "headless":
         raise usage_error("stdin_conflict", "--idea-file - needs --mode headless")
+    _check_placement_flags(ctx, args)
+
+
+def _check_placement_flags(ctx: Context, args: argparse.Namespace) -> None:
+    """A placement flag needs an interactive run, and a term placement needs a window. For a
+    continuation the placement may come from the stored draft, so that is decided when it is
+    prepared (a term placement with a stored ``here`` is refused there)."""
+    if args.placement is None and args.term_placement is None:
+        return
+    if ctx.config().mode == "headless":
+        raise usage_error(
+            "invalid_combination", "--placement and --term-placement need an interactive run"
+        )
+    if args.continue_id is None and args.term_placement is not None:
+        if ctx.config().placement != "window":
+            raise usage_error("invalid_combination", "--term-placement needs the placement window")
 
 
 # --- create --------------------------------------------------------------------
