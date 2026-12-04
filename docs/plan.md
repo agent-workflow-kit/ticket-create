@@ -82,7 +82,7 @@ This plan implements [interface.md](interface.md) and [design.md](design.md). Ea
 **Goal**: Everything verified live that can be, and the release checklist.
 **Success Criteria**: V-12 to V-15 and V-17 to V-19 are verified against the released ticketctl and memoctl and the design's table is updated; the macOS checklist (V-16) is done; the README's setup steps are tested on a clean machine.
 **Tests**: the `live` suite (a real draft and a real create against a throwaway project the maintainer designates, a wrong skill, a missing artifact, secret stripping, the trust dialog in a session directory, a draft session with a stub MCP server configured at user level, a shell profile exporting a canary variable with a Bash call from the session, and a check that `validate` lists the profile's denies and warns `profile_missing_deny` for a profile without them); the macOS checklist.
-**Status**: In progress. Offline part done (#44): README, annotated `config.example.yaml` with its tests, the V-n table with accepted defaults, and the registry entry draft in `docs/registry-entry-draft.md`. Still open: the live runs (#19, #41, #42, #43), the macOS checklist and the clean-machine README run.
+**Status**: In progress. Offline part done (#44): README, annotated `config.example.yaml` with its tests, the V-n table with accepted defaults, and the registry entry draft in `docs/registry-entry-draft.md`. The maintainer confirmed the accepted defaults of V-13, V-14, V-15, V-18 and V-19 on 2026-12-02 (D-42): V-14 and V-15 may ship unverified for 0.1.0, the V-18 and V-19 fallbacks are pre-approved as 0.x changes if their live runs fail, and the README's clean-machine note stays through 0.1.0; nothing is verified live by that. Still open: the live runs (#19, #41, #42, #43), the macOS checklist and the clean-machine README run.
 
 ## Stage 7: link creation (1.x, issue #50)
 
@@ -101,6 +101,6 @@ This plan implements [interface.md](interface.md) and [design.md](design.md). Ea
 ## Version roadmap
 
 - **0.x**: stages 0 to 6.
-- **1.0** requires: the live suite green against released ticketctl, agent-spawn and claude-session; the interface unchanged for two minor releases; V-12 to V-19 settled, and V-21 settled (ticketctl's W22 run, or one live case of ours) before link creation is enabled.
+- **1.0** requires: the live suite green against released ticketctl, agent-spawn and claude-session; the interface unchanged for two minor releases; V-12 to V-19 settled (shipping 0.1.0 with V-14 and V-15 unverified does not change this, D-42), and V-21 settled (ticketctl's W22 run, or one live case of ours) before link creation is enabled.
 - **1.x** (additive): window placement for interactive drafts; a gated automatic create (a config opt-in plus an enforced gate, never a bare `--yes`); sprint and epic lists in the prefetch; link creation (ticketctl offers `link add` since 0.37.0; designed in D-38, stage 7); a `pre-create` hook (D-39: built on the maintainer's decision, for gates that need draft state ticketctl's own hook cannot see; issue #51, done: interface, schema, tests and code); a `reconcile` command if label lookup in `list` proves too lazy; a TUI picker for drafts (D-41, stage 8, issue #53).
 - **2.0**: nothing planned.
